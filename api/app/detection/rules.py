@@ -1,10 +1,14 @@
 """Turning a model's Sigma draft into a rule of record: metadata the platform owns is set here, never by the model."""
 
+import re
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
 import yaml
 from sigma.rule.base import SigmaYAMLLoader
+
+from app.detection.sigma import parse_sigma
 
 # Sigma's conventional key order, so stored and exported YAML reads naturally.
 KEY_ORDER = [
@@ -60,8 +64,14 @@ def pin_platform_fields(sigma_yaml: str, *, rule_id: str, reference_url: str) ->
     return yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=120)
 
 
-def finalize_sigma(sigma_yaml: str, *, rule_id: str, reference_url: str, today: date) -> str:
-    """Set id, status, references and date on a single-rule draft.
+ATTACK_TECHNIQUE_TAG = re.compile(r"^attack\.t\d{4}(\.\d{3})?$", re.IGNORECASE)
+
+
+def finalize_sigma(
+    sigma_yaml: str, *, rule_id: str, reference_url: str, today: date, techniques: Sequence[str] | None = None,
+) -> str:
+    """Set id, status, references and date on a single-rule draft. With `techniques` (checked ATT&CK ids), its
+    `attack.tNNNN` tags become exactly those; other tags (tactics, cve, ...) are kept.
 
     Loads with pySigma's own loader (which rejects duplicate keys) and tolerates empty extra documents. Anything that
     is not exactly one mapping, or has duplicate keys, is returned unchanged so the validator reports it and the
@@ -78,6 +88,24 @@ def finalize_sigma(sigma_yaml: str, *, rule_id: str, reference_url: str, today: 
     document.update(
         {"id": rule_id, "status": "experimental", "references": [reference_url], "date": today.isoformat()}
     )
+    if techniques is not None:
+        tags = document.get("tags") if isinstance(document.get("tags"), list) else []
+        kept = [tag for tag in tags if not (isinstance(tag, str) and ATTACK_TECHNIQUE_TAG.match(tag))]
+        document["tags"] = [f"attack.{technique.lower()}" for technique in dict.fromkeys(techniques)] + kept
+        if not document["tags"]:
+            del document["tags"]
     ordered: dict[str, Any] = {key: document[key] for key in KEY_ORDER if key in document}
     ordered.update({key: value for key, value in document.items() if key not in ordered})
     return yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=120)
+
+
+def validate_draft(
+    sigma_yaml: str, *, rule_id: str, reference_url: str, today: date, techniques: Sequence[str] | None = None,
+):
+    """A model's draft with the platform's metadata applied, its parsed rule (None when invalid) and the errors.
+    Valid means it can be stored as the rule `rule_id` as it stands."""
+    sigma = finalize_sigma(sigma_yaml, rule_id=rule_id, reference_url=reference_url, today=today, techniques=techniques)
+    parsed = parse_sigma(sigma)
+    if parsed.rule is not None and (mismatch := identity_error(parsed.rule, rule_id, sigma)):
+        return sigma, None, [*parsed.errors, mismatch]
+    return sigma, parsed.rule, parsed.errors

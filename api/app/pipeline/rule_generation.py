@@ -22,8 +22,7 @@ from app.config import Settings
 from app.detection.kql import KqlResult, to_defender_xdr_kql
 from app.detection.kql_schema import check_kql
 from app.detection.lint import lint_kql, literal_star_warnings
-from app.detection.rules import finalize_sigma, identity_error
-from app.detection.sigma import parse_sigma
+from app.detection.rules import validate_draft
 from app.llm.client import LLMClient, LLMError, LLMRefusal, LLMUsage
 from app.models import DetectionRule, Observable, RuleQuery
 from app.profiles.compile import (
@@ -192,11 +191,7 @@ def _resubmission(request: str, problem: str, details: list[str], previous_yaml:
 def _validated(draft: SigmaDraft, *, rule_id, url, today):
     """The draft with platform metadata applied, its parsed rule (None when invalid), and the validation errors."""
     # The request escaped "<" so article text couldn't pose as markup; values copied from it come back escaped.
-    sigma = finalize_sigma(unescape_markup(draft.sigma_yaml), rule_id=rule_id, reference_url=url, today=today)
-    parsed = parse_sigma(sigma)
-    if parsed.rule is not None and (mismatch := identity_error(parsed.rule, rule_id, sigma)):
-        return sigma, None, [*parsed.errors, mismatch]
-    return sigma, parsed.rule, parsed.errors
+    return validate_draft(unescape_markup(draft.sigma_yaml), rule_id=rule_id, reference_url=url, today=today)
 
 
 def _lint_repair(llm, settings, result, request, outcome, totals, on_progress, *, draft, sigma, parsed_rule, rule_id, url, today):

@@ -11,6 +11,7 @@ from app.models import Article, DetectionRule, PipelineRun, ProfileVersion, Rule
 from app.pipeline.rule_generation import sigma_digest
 from app.profiles.seed import seed_profiles
 from app.rules.sync import MANIFEST, RulesDirMissing, sync_rules
+from tests.helpers import coverage_run
 
 ARTICLE_URL = "https://r.example.com/lantern"
 SIGMA = """title: {title}
@@ -50,11 +51,13 @@ def add_rule(db_session):
     db_session.commit()
     positions = iter(range(100))
 
-    def add(status="approved", title="Scheduled Task Rule", sigma=None, queries=()):
+    def add(status="approved", title="Scheduled Task Rule", sigma=None, queries=(), behaviour=None):
         rule_id = str(uuid.uuid4())
         text = (sigma or SIGMA).format(id=rule_id, title=title, value="schtasks.exe")
+        origin = {"run_id": run.id} if behaviour is None else {
+            "run_id": None, "workflow_run_id": coverage_run(db_session, article.id), "behaviour": behaviour}
         rule = DetectionRule(
-            id=rule_id, run_id=run.id, article_id=article.id, position=next(positions), group_key={}, observable_ids=[],
+            id=rule_id, **origin, article_id=article.id, position=next(positions), group_key={}, observable_ids=[],
             title=title, level="high", sigma_yaml=text, sigma_hash=sigma_digest(text), rationale="r", status=status,
         )
         for origin, status_, query_text, stale in queries:
@@ -260,3 +263,20 @@ def test_reviewer_notes_can_be_left_out(db_session, add_rule, tmp_path):
 
     (meta_path,) = tmp_path.rglob("*.meta.json")
     assert json.loads(meta_path.read_text(encoding="utf-8"))["reviewer_note"] is None
+
+
+def test_a_rule_drafted_by_a_coverage_run_says_so_and_pipeline_rules_are_unchanged(db_session, add_rule, tmp_path):
+    pipeline = add_rule(title="Pipeline Rule")
+    draft = add_rule(title="Drafted Rule", behaviour={
+        "index": 2, "summary": "curl downloads a payload", "quote": "curl.exe -o x", "techniques": ["T1105"],
+        "platform": "windows", "verdict": "not_covered", "reason": "Nothing watches curl."})
+
+    sync_rules(db_session, tmp_path)
+
+    folder = tmp_path / "windows" / "process_creation"
+    drafted = json.loads((folder / f"drafted-rule-{draft.id[:8]}.meta.json").read_text(encoding="utf-8"))
+    generated = json.loads((folder / f"pipeline-rule-{pipeline.id[:8]}.meta.json").read_text(encoding="utf-8"))
+    assert drafted["run_id"] is None and drafted["profile"] is None
+    assert drafted["workflow"] == {"run_id": draft.workflow_run_id, "behaviour": {
+        "index": 2, "summary": "curl downloads a payload", "verdict": "not_covered", "techniques": ["T1105"]}}
+    assert "workflow" not in generated

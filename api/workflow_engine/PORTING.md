@@ -4,10 +4,11 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 3 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
+Status: **slice 4 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
 queued, run, cancelled, inspected and re-run from their failed steps. A tool or skill step can carry a `when`
 condition. Built-in tools verify quotes, check ATT&CK technique ids, search a detection catalog and build a coverage
-report. Agent steps and the assistant tool set are not built yet (see "What is not here yet").
+report. Drafting rules for coverage gaps is the host's (see "Drafting rules"). Agent steps and the assistant tool set
+are not built yet (see "What is not here yet").
 
 ## What this package is
 
@@ -105,7 +106,7 @@ fails if any other import appears, including one from the host application.
      too late and the run ends `succeeded`.
    - `POST /api/workflow-runs/{id}/rerun`: `store.queue_rerun` (202). It raises `LookupError` for an unknown run and
      `NotRerunnable` (a 409, with a message for people) unless the run is `failed`, `cancelled` or
-     `partially_succeeded`. See "Run and step statuses".
+     `partially_succeeded` and has not been re-run already. See "Run and step statuses".
    - `GET /api/workflow-runs?workflow=<slug>`: the newest runs of one workflow, for a run list. The source repository
      also filters on one run input field (`article_id`) in Python, because JSON columns are never queried by path.
    - `GET /api/workflow-schema`: serve `generate.json_schema()`. (Not under `/api/workflows/`, where it would hide
@@ -168,7 +169,8 @@ step (and each `for_each` item's sub-step) that succeeded or was skipped last ti
 records `reused_from` on the copy and charges it no tokens. Once one step executes again, every later step at the
 same level (or later in the same item) executes too, because its inputs may have changed. A `for_each` step's own
 row is always rebuilt from its items. Re-running a re-run works the same way, so failed items can be retried until
-they succeed.
+they succeed. A run can be re-run only once (`NotRerunnable` names its re-run): a second re-run of the same run would
+copy the same results and redo, and pay again for, what the first re-run already finished.
 
 ## Coverage
 
@@ -187,6 +189,32 @@ technique can match hundreds of rules in a real catalog, and the judge accepts a
 asks for at most 40 technique matches plus 8 text matches). The source repository's `article-coverage` workflow is the complete example, and
 `api/app/workflows/evaluation.py` with `eval/coverage-cases.json` measures how often the judge agrees with expected
 verdicts (it runs a real model, so it costs money).
+
+## Drafting rules
+
+The engine has no drafting code and no port for it: drafting needs a rule language's validator and converters (the
+source repository uses pySigma), which this package never imports. A host drafts with its own tools, registered like
+any other, and a skill that writes the rule. The source repository's `app/workflows/drafts.py` is the worked example:
+
+- `find_draft` (has this behaviour been drafted in this re-run chain?), `validate_sigma`, `draft_sigma_rule` (sets
+  the rule's id, status, date, reference and ATT&CK tags, validates it and hands it to a `DraftSink`), and
+  `convert_to_kql`. `DraftSink` is that host's interface, not the engine's: its review queue implements it, and an
+  enterprise host writes one that sends drafts wherever it reviews new rules.
+- The `article-coverage` workflow drafts in a second `for_each` over the report's behaviours: `existing` (`find_draft`),
+  then `write` (the `draft-sigma-rule` skill), `check` (`validate_sigma`), `fix` (the same skill, given the rule and
+  its errors, only when `check` says it is invalid) and `save` (`draft_sigma_rule`), each gated by a `when`.
+
+Two rules for any tool that proposes something outside the engine:
+
+- **Idempotent.** A re-run executes every step after the first one it runs again, so such a tool is called again for
+  items that already succeeded. Key what it writes by the first run of the re-run chain (follow `wf_runs.rerun_of`),
+  the item, and anything else that identifies it (the source repository adds the article), and return what it wrote
+  the first time.
+- **Gate the model calls too.** Idempotency stops duplicates, not spending: put a cheap lookup step first and gate
+  the skill steps on it, as `find_draft` does, or each re-run pays to redraft every item. The gate works because a
+  run is re-run only once, so each re-run's lookup sees what the previous one wrote.
+
+A proposing tool must never approve, deploy or push anything: workflows read and propose.
 
 ## ATT&CK data
 
@@ -234,7 +262,6 @@ no system driver.
 
 Planned, in order, with the document format extended rather than changed:
 
-- `DraftSink` (where drafted rules go for review).
 - Agent steps (tool calling with turn and token limits).
 - An assistant tool set: functions with JSON schemas that a chat assistant registers to draft and validate workflows.
 - Triggers other than manual, and export of definitions to files.

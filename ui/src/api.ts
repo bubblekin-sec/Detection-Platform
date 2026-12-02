@@ -130,8 +130,22 @@ export interface DetectionRule {
   duplicate_of?: { id: string; title: string; status: DetectionRule['status']; article_id: number; similarity: number } | null
 }
 
+/** The coverage gap a rule was drafted for (rules drafted by an `article-coverage` run). */
+export interface DraftBehaviour {
+  index: number
+  summary: string
+  quote: string
+  techniques: string[]
+  platform: string | null
+  verdict: 'partially_covered' | 'not_covered'
+  reason: string | null
+}
+
+/** A rule comes from exactly one run: a detection pipeline run (`run_id`) or a coverage run (`workflow_run_id`). */
 export interface RuleDetail extends DetectionRule {
-  run_id: number
+  run_id: number | null
+  workflow_run_id: number | null
+  behaviour: DraftBehaviour | null // with workflow_run_id
   reviewer_note: string | null
   reviewed_at: string | null
   created_at: string
@@ -244,7 +258,8 @@ export interface ReviewArticle {
   article: { id: number; title: string; url: string; source: { id: number; name: string } }
   priority: { score: number; band: Band } | null
   relevance: { score: number; min_score: number } | null
-  run_id: number
+  run_id: number | null // the pipeline run with its newest rules; null when every rule was drafted by a coverage run
+  workflow_run_id: number | null // the newest coverage run that drafted rules for it
   rules: Record<DetectionRule['status'], number>
   duplicates: number
   last_decided_at: string | null

@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+from workflow_engine.store import Run as WorkflowRun
 
 SOURCE_SLUG_CONSTRAINT = "uq_sources_slug"
 
@@ -175,13 +176,28 @@ RULE_STATUSES = ("pending_review", "approved", "rejected")
 
 
 class DetectionRule(Base):
-    """A Sigma rule of record. Its id is the Sigma `id`, stable across edits and exports."""
+    """A Sigma rule of record. Its id is the Sigma `id`, stable across edits and exports.
+
+    It comes from exactly one place: a detection pipeline run (`run_id`), or a coverage workflow run that drafted it
+    for a gap (`workflow_run_id`, with the behaviour it covers and the key that keeps re-runs from drafting it twice).
+    """
 
     __tablename__ = "detection_rules"
-    __table_args__ = (CheckConstraint(f"status IN {RULE_STATUSES}", name="ck_detection_rules_status"),)
+    __table_args__ = (
+        CheckConstraint(f"status IN {RULE_STATUSES}", name="ck_detection_rules_status"),
+        CheckConstraint("(run_id IS NULL) <> (workflow_run_id IS NULL)", name="ck_detection_rules_one_origin"),
+        UniqueConstraint("draft_key", name="uq_detection_rules_draft_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)  # UUID text, also the Sigma id
-    run_id: Mapped[int] = mapped_column(ForeignKey("pipeline_runs.id"), index=True)  # no cascade: rules are records
+    # No cascade from either origin: rules are records.
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_runs.id"), index=True)
+    workflow_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey(WorkflowRun.id, name="fk_detection_rules_workflow_run_id"), index=True)
+    # The behaviour a workflow draft covers, as the coverage report gave it: index, summary, quote, techniques,
+    # platform, verdict, reason.
+    behaviour: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
+    draft_key: Mapped[str | None] = mapped_column(String(100))  # unique; see app/workflows/drafts.py
     article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"), index=True)
     position: Mapped[int] = mapped_column(Integer, default=0)  # order within the run (largest group first)
     group_key: Mapped[dict[str, Any]] = mapped_column(JSONType)  # {"platform": ..., "telemetry_category": ...}

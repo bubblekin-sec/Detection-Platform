@@ -53,6 +53,23 @@ export const STEP_LABELS: Record<string, string> = {
   candidates: 'Find catalog rules',
   judge: 'Judge coverage',
   report: 'Report',
+  drafts: 'Draft rules for gaps',
+  existing: 'Look for an earlier draft',
+  write: 'Draft rule',
+  check: 'Validate Sigma',
+  fix: 'Repair rule',
+  save: 'Save draft for review',
+}
+
+/** The steps inside each for_each. Both loops run per behaviour, so their items share keys ('0', '1', ...). */
+const LOOP_STEPS: Record<string, readonly string[]> = {
+  assess: ['candidates', 'judge'],
+  drafts: ['existing', 'write', 'check', 'fix', 'save'],
+}
+
+function loopSteps(run: WorkflowRun, loop: string): WorkflowStep[] {
+  const inside = LOOP_STEPS[loop] ?? []
+  return run.steps.filter((step) => step.item_key !== '' && inside.includes(step.step_id))
 }
 
 export function stepLabel(stepId: string | null | undefined): string {
@@ -107,17 +124,65 @@ export interface Progress {
   total: number
 }
 
+/** Items of a loop that are done: their last step finished, or one of their steps failed. */
+function finishedItems(run: WorkflowRun, loop: string, last: string): number {
+  return new Set(
+    loopSteps(run, loop)
+      .filter((step) => step.status !== 'running')
+      .filter((step) => step.step_id === last || step.status === 'failed')
+      .map((step) => step.item_key),
+  ).size
+}
+
 /** How far the judging has got while the for_each runs; undefined before it starts. */
 export function judgingProgress(run: WorkflowRun): Progress | undefined {
   const items = outputOf<{ items: unknown[] }>(run, 'techniques')?.items
   if (!items || !topStep(run, 'assess')) return undefined
-  const finished = new Set(
-    run.steps
-      .filter((step) => step.item_key !== '' && step.status !== 'running')
-      .filter((step) => step.step_id === 'judge' || step.status === 'failed')
-      .map((step) => step.item_key),
-  )
-  return { done: finished.size, total: items.length }
+  return { done: finishedItems(run, 'assess', 'judge'), total: items.length }
+}
+
+/** How far drafting has got (every behaviour is looked at; only gaps are drafted); undefined before it starts. */
+export function draftingProgress(run: WorkflowRun): Progress | undefined {
+  const report = reportOf(run)
+  if (!report || !topStep(run, 'drafts')) return undefined
+  return { done: finishedItems(run, 'drafts', 'save'), total: report.behaviours.length }
+}
+
+/** What became of the rule drafted for one gap. */
+export type DraftState =
+  | { kind: 'drafting' } // not reached yet, or in progress
+  | { kind: 'saved'; ruleId: string; title: string | null; earlier: boolean; duplicateOf: string | null }
+  | { kind: 'invalid'; errors: string[] } // the Sigma failed validation even after the repair
+  | { kind: 'failed'; error: string } // a drafting step failed; Retry failed steps tries again
+
+interface SaveOutput {
+  outcome: 'drafted' | 'already_drafted' | 'invalid'
+  rule_id: string | null
+  title: string | null
+  errors: string[]
+  duplicate_of: string | null
+}
+
+const GAPS: readonly CoverageVerdict[] = ['partially_covered', 'not_covered']
+
+/** The draft for a behaviour (by its index in the report), or null when none was or will be drafted. */
+export function draftFor(run: WorkflowRun, report: CoverageReport, index: number): DraftState | null {
+  const position = report.behaviours.findIndex((behaviour) => behaviour.index === index)
+  const behaviour = report.behaviours[position]
+  if (!behaviour || !GAPS.includes(behaviour.verdict) || !topStep(run, 'drafts')) return null
+  const steps = loopSteps(run, 'drafts').filter((step) => step.item_key === String(position))
+  const failed = steps.find((step) => step.status === 'failed')
+  if (failed) return { kind: 'failed', error: failed.error ?? `${stepLabel(failed.step_id)} failed.` }
+  const save = steps.find((step) => step.step_id === 'save' && step.status === 'succeeded')?.output as SaveOutput | undefined
+  if (save?.outcome === 'invalid') return { kind: 'invalid', errors: save.errors }
+  if (save?.rule_id) {
+    return { kind: 'saved', ruleId: save.rule_id, title: save.title, earlier: save.outcome === 'already_drafted', duplicateOf: save.duplicate_of }
+  }
+  const existing = steps.find((step) => step.step_id === 'existing' && step.status === 'succeeded')?.output as
+    | { needed: boolean; rule_id: string | null }
+    | undefined
+  if (existing?.rule_id) return { kind: 'saved', ruleId: existing.rule_id, title: null, earlier: true, duplicateOf: null }
+  return isRunActive(run) ? { kind: 'drafting' } : null
 }
 
 function plural(count: number, word: string, many = `${word}s`): string {
@@ -146,6 +211,15 @@ export function stepSummary(step: WorkflowStep): string | null {
       const counts = (output as unknown as CoverageReport).counts
       return `${counts.not_covered} not covered, ${counts.partially_covered} partly covered`
     }
+    case 'drafts': {
+      const { items, failed } = output as unknown as ForEachOutput
+      const outcomes = items.map((item) => (item.outputs.save as SaveOutput | null | undefined)?.outcome)
+      const drafted = outcomes.filter((outcome) => outcome === 'drafted').length
+      const invalid = outcomes.filter((outcome) => outcome === 'invalid').length
+      return [`${plural(drafted, 'rule')} drafted`, invalid > 0 && `${invalid} invalid`, failed > 0 && `${failed} failed`]
+        .filter(Boolean)
+        .join(', ')
+    }
     default:
       return null
   }
@@ -153,14 +227,14 @@ export function stepSummary(step: WorkflowStep): string | null {
 
 /** Tokens a step used; a for_each's are its items' sub-steps. */
 export function stepTokens(run: WorkflowRun, step: WorkflowStep): number {
-  if (step.step_id !== 'assess') return step.tokens_used
-  return run.steps.filter((sub) => sub.item_key !== '').reduce((sum, sub) => sum + sub.tokens_used, step.tokens_used)
+  if (!(step.step_id in LOOP_STEPS) || step.item_key !== '') return step.tokens_used
+  return loopSteps(run, step.step_id).reduce((sum, sub) => sum + sub.tokens_used, step.tokens_used)
 }
 
 /** The model a step used; a for_each's is the one its items' skill steps used. */
 export function stepModel(run: WorkflowRun, step: WorkflowStep): string | null {
-  if (step.step_id !== 'assess') return step.model
-  return run.steps.find((sub) => sub.item_key !== '' && sub.model)?.model ?? null
+  if (!(step.step_id in LOOP_STEPS) || step.item_key !== '') return step.model
+  return loopSteps(run, step.step_id).find((sub) => sub.model)?.model ?? null
 }
 
 export function duration(from: string | null, to: string | null): string | null {

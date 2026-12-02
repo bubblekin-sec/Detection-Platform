@@ -3,10 +3,11 @@
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 from app import worker
 from app.llm.client import LLMError
-from app.models import Article, Source
+from app.models import Article, DetectionRule, Source
 from tests.fakes import ScriptedLLM
 from tests.test_workflow_skills_api import seed
 from tests.test_workflows_api import run_worker_once
@@ -35,6 +36,26 @@ def lantern(db_session) -> Article:
     return row
 
 
+def sigma(title, image, fragment):
+    return {"title": title, "rationale": "Keys on the binary and its arguments.", "sigma_yaml": f"""title: {title}
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    Image|endswith: '\\{image}'
+    CommandLine|contains: '{fragment}'
+  condition: selection
+falsepositives:
+  - Administration
+level: high
+"""}
+
+
+CERTUTIL = sigma("Certutil downloads to ProgramData", "certutil.exe", "-urlcache")
+WEVTUTIL = sigma("Wevtutil clears the Security log", "wevtutil.exe", " cl Security")
+
+
 def judged(verdict, *rules, reason="r"):
     return {"verdict": verdict, "reason": reason, "rules": [{"id": i, "coverage": c, "reason": "why"} for i, c in rules]}
 
@@ -43,6 +64,7 @@ def test_coverage_is_judged_per_behaviour_checked_and_rolled_up_and_a_failed_jud
         db_client, db_session, lantern, monkeypatch, test_settings):
     seed(db_session, test_settings)
     llm = ScriptedLLM()
+    llm.default("DraftSigmaRuleOutput", WEVTUTIL)  # drafting is tested below
     llm.queue("ExtractBehavioursOutput", BEHAVIOURS)
     llm.queue("JudgeCoverageOutput",
               judged("covered", ("DET-0005", "full")),
@@ -78,3 +100,51 @@ def test_coverage_is_judged_per_behaviour_checked_and_rolled_up_and_a_failed_jud
     assert [call["schema"] for call in llm.calls].count("JudgeCoverageOutput") == 4  # only the failed one again
     report = next(step for step in again["steps"] if step["step_id"] == "report")["output"]
     assert report["counts"] == {"covered": 1, "partially_covered": 1, "not_covered": 1, "not_assessed": 0}
+
+
+def test_gaps_are_drafted_for_review_repaired_when_invalid_and_a_rerun_drafts_only_what_failed(
+        db_client, db_session, lantern, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    llm = ScriptedLLM()
+    llm.queue("ExtractBehavioursOutput", BEHAVIOURS)
+    llm.queue("JudgeCoverageOutput", judged("covered", ("DET-0005", "full")),
+              judged("partially_covered", ("DET-0008", "partial"), reason="Misses the -split form."),
+              judged("not_covered", reason="Nothing watches wevtutil."))
+    llm.queue("DraftSigmaRuleOutput", {**CERTUTIL, "sigma_yaml": "title: broken\n"}, CERTUTIL,
+              LLMError("The model is overloaded."))
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+    run_id = db_client.post("/api/workflows/article-coverage/runs", json={"input": {"article_id": lantern.id}}).json()["id"]
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{run_id}").json()
+    assert run["status"] == "partially_succeeded"
+    report = next(step for step in run["steps"] if step["step_id"] == "report")["output"]
+    assert report["counts"] == {"covered": 1, "partially_covered": 1, "not_covered": 1, "not_assessed": 0}
+    drafting = {(s["step_id"], s["item_key"]): s for s in run["steps"] if s["step_id"] in ("existing", "write", "check", "fix", "save")}
+    assert (drafting["existing", "0"]["output"]["needed"], drafting["write", "0"]["status"]) == (False, "skipped")
+    assert (drafting["check", "1"]["output"]["valid"], drafting["fix", "1"]["status"]) == (False, "succeeded")
+    assert drafting["save", "1"]["output"]["outcome"] == "drafted"
+    assert drafting["write", "2"]["status"] == "failed"
+    draft_inputs = [call["user"] for call in llm.calls if call["schema"] == "DraftSigmaRuleOutput"]
+    assert "DET-0008" in draft_inputs[0] and "Misses the -split form." in draft_inputs[0]
+    assert "title: broken" in draft_inputs[1]  # the repair sees the rule that failed and why
+
+    (rule,) = db_session.scalars(select(DetectionRule)).all()
+    assert (rule.status, rule.run_id, rule.workflow_run_id, rule.behaviour["index"]) == ("pending_review", None, run_id, 1)
+    assert rule.title == "Certutil downloads to ProgramData"
+    queue = db_client.get("/api/rules/by-article").json()
+    assert [(a["article"]["id"], a["run_id"], a["workflow_run_id"], a["rules"]) for a in queue] == [
+        (lantern.id, None, run_id, {"pending_review": 1, "approved": 0, "rejected": 0})]
+
+    llm.queue("DraftSigmaRuleOutput", WEVTUTIL)
+    rerun = db_client.post(f"/api/workflow-runs/{run_id}/rerun").json()
+    run_worker_once(monkeypatch, test_settings)
+
+    again = db_client.get(f"/api/workflow-runs/{rerun['id']}").json()
+    assert again["status"] == "succeeded"
+    assert [call["schema"] for call in llm.calls].count("DraftSigmaRuleOutput") == 4  # only the failed one again
+    db_session.expire_all()
+    rules = db_session.scalars(select(DetectionRule).order_by(DetectionRule.position)).all()
+    assert [(r.behaviour["index"], r.workflow_run_id, r.status) for r in rules] == [
+        (1, run_id, "pending_review"), (2, rerun["id"], "pending_review")]

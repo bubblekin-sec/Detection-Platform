@@ -1,7 +1,7 @@
 # Plan: Workflow builder
 
-Status: slices 1 (engine core), 2 (behaviours and catalog) and 3 (coverage workflow and run page) done on 2026-12-02;
-see their notes. Slice 4 is next.
+Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page) and 4 (gap drafts)
+done on 2026-12-02; see their notes. Slice 5 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -76,12 +76,13 @@ the enterprise.
 | --- | --- | --- | --- |
 | `ModelClient` | Structured output; tool calling from slice 6; tier to model mapping | Wraps `app/llm` | Foundry endpoint |
 | `CatalogProvider` | `by_technique(ids)` and `search(text, limit)` returning catalog hits (current ATT&CK ids compared) | Synthetic JSON file | The catalog JSON |
-| `DraftSink` | Receives a drafted rule with its run and behaviour references | Existing review queue | Wherever the enterprise reviews new rules |
+| `DraftSink` (host-side since slice 4, not an engine port) | Receives a drafted rule with its run and behaviour references | Existing review queue | Wherever the enterprise reviews new rules |
 | `Identity` | Returns the current author or run-starter string | Fixed local value | Signed-in user |
 | Assistant tool set | Functions with JSON schemas: list tools and skills, get schema, validate a definition, save a draft | Minimal chat panel | Registered in the existing assistant |
 
 `DraftSink` was not discussed in the planning session. It follows from decision 6 and the fact that the enterprise has
-its own rule review path; confirm it in slice 4.
+its own rule review path. Slice 4 made it a host interface (`app/workflows/drafts.py`) rather than an engine port:
+drafting needs pySigma, which the engine never imports (see "Slice 4 notes").
 
 ## Catalog entry
 
@@ -123,7 +124,9 @@ A skill:
 }
 ```
 
-The coverage workflow (illustrative; slice 1 fixes the exact field names):
+The coverage workflow (illustrative; slice 1 fixed the exact field names, and slice 4 replaced the `draft` step with
+a separate drafting loop after the report, see "Slice 4 notes"; the seeded definition is
+`api/app/workflows/seed/article-coverage.workflow.json`):
 
 ```json
 {
@@ -314,14 +317,58 @@ The original goal (coverage from an article, with suggested rules) is complete a
 - **Evaluation set.** 22 cases over two synthetic articles (`lantern-intrusion.txt`, `copper-kite.txt`) with expected
   verdicts decided by reading each candidate's query, in `app/workflows/eval/coverage-cases.json`. `cli eval-coverage`
   queues one `coverage-eval` run (catalog search, judge, report per case) and scores it; tests check every quote is in
-  its article and every expected rule is among the candidates the judge would see. Not yet run with a real model:
-  that spends money and needs the user's go-ahead.
+  its article and every expected rule is among the candidates the judge would see. First real run (run 4,
+  `claude-opus-5-5`): 22 of 22 agreed and every expected rule was cited, with no verdict lowered and no rule dropped;
+  64,934 tokens, about 2 minutes. The set is small and written alongside the judge, so 100% says the judge reads
+  queries as intended, not that it is right on a real catalog: write enterprise cases before trusting it there.
 - **Run page** (`ui/src/workflows/`): `/workflow-runs/:id`, gaps first by behaviour or by technique (`?by=technique`),
   progress while judging, Retry failed steps or Resume, and a coverage line on the article page that starts a check.
   The engine clears `current_step` when a run ends, so the page reads where a run stopped from its failed step or
   the step its error names.
 - **Local check without a model.** A worker with `LLM_PROVIDER=offline` fails a coverage run at `extract` with the
   explanation, and a retry reuses `article` from the failed run (`reused_from`), at no cost.
+
+## Slice 4 notes
+
+- **`DraftSink` is the host's**, in `app/workflows/drafts.py`, not an engine port: drafting needs pySigma. `submit`
+  is idempotent on the draft's key and `find` looks one up; `ReviewQueueSink` writes a `pending_review` rule with its
+  converted Defender KQL and flags near-duplicates (`mark_duplicates`). It never approves, writes `rules/` or pushes.
+- **Rule origin** (migration 0014): `detection_rules.run_id` is nullable, and a rule comes from exactly one of a
+  pipeline run or a workflow run (`workflow_run_id`, check `ck_detection_rules_one_origin`). A drafted rule also keeps
+  its `behaviour` (index, summary, quote, techniques, platform, verdict, reason) and a unique `draft_key`. The rule
+  API returns `workflow_run_id` and `behaviour`; `.meta.json` from `sync-rules` gains a `workflow` block for drafted
+  rules only, so pipeline rules' files are unchanged. The article status and the dashboard funnel stay pipeline-only.
+- **Drafting runs after the report**, in a second `for_each` over its behaviours (the report is where verdicts are
+  checked and lowered, so a judge's unsupported `covered` never skips a gap): `existing` (`find_draft`), `write`
+  (`draft-sigma-rule` skill, strong tier, 4,000 output tokens), `check` (`validate_sigma`), `fix` (the same skill
+  with the rule and its errors, only when invalid) and `save` (`draft_sigma_rule`). A draft that is still invalid is
+  reported (`outcome: invalid`) and not saved; it doesn't fail the item.
+- **Tags and metadata are the platform's.** `draft_sigma_rule` sets id, status `experimental`, date, the article as
+  reference and the behaviour's ATT&CK ids as `attack.tNNNN` tags (revoked ids become their successor), replacing any
+  technique tags the model wrote and keeping its tactic tags. Validation is the pipeline's (`validate_draft` in
+  `app/detection/rules.py`, which `rule_generation` now uses too).
+- **Re-runs.** The draft key is the first run of the re-run chain, the article and the behaviour's index, so one
+  chain drafts at most one rule per behaviour. A re-run executes every step after the first one it runs again, which
+  would redraft every gap; `find_draft` gates the skill steps so it pays only for gaps without a draft, and
+  `draft_sigma_rule` returns the chain's earlier rule before looking at a new draft. The gate relies on a new engine
+  rule: a run can be re-run only once (`NotRerunnable` names its re-run; the run page hides Retry on a run that has a
+  newer one), so each re-run's lookup sees what the one before it drafted. A fresh coverage run of the same article
+  drafts again; dedup flags the near-duplicates.
+- **Escapes.** The engine escapes `&` and `<` in skill input, and a model may copy `&amp;` into the rule, which would
+  then never match. The drafting tools unescape the Sigma before validating, as the pipeline does.
+- **A draft still invalid after its repair** is reported on the run page and not saved; the item succeeds, so Retry
+  doesn't try it again. A new coverage run does.
+- **Known gap.** A drafted rule's `.meta.json` names its coverage run but not the model; the run's `write` and `fix`
+  steps record it.
+- **No model fallback for KQL.** `convert_to_kql` and the saved rule's query are pySigma conversions only; a rule that
+  doesn't convert shows the error in Review, where the reviewer can write the KQL.
+- **UI.** The run page shows each gap's draft with its current review status (or why there is none), a line counting
+  drafted gaps with a link to the article's Rules view, and progress while drafting. The article's Rules view groups
+  drafted rules under their coverage run, and each card says which gap it fills. The review queue names the coverage
+  run.
+- **Existing installs.** `seed-workflows` adds `draft-sigma-rule` but never versions an existing workflow, so an
+  installation seeded before slice 4 keeps the old `article-coverage` until someone saves the seeded document again
+  (`PUT /api/workflows/article-coverage`).
 
 ## Keeping the handoff current
 
@@ -342,7 +389,7 @@ None of these blocks work here. Each is answered by looking at the enterprise co
 - Whether the backend uses SQLAlchemy and Alembic (decides between the migration and the SQL scripts).
 - The catalog's real field names, and whether an entry can hold both a KQL and an XQL query.
 - How the assistant registers tools.
-- Where a drafted rule should go for review.
+- Where a drafted rule should go for review (the `DraftSink` to write).
 - How the signed-in user is exposed to backend code.
 - Where the runner is hosted, and the restart behaviour that follows.
 - Whether the frontend can take `@xyflow/react`.

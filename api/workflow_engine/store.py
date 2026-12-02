@@ -210,13 +210,17 @@ class NotRerunnable(Exception):
 def queue_rerun(session: Session, run_id: int, *, started_by: str, token_budget: int, now: datetime) -> Run:
     """Queue a run of the same workflow version, input and skill versions as a finished run that failed, was
     cancelled or partially succeeded. Steps (and for_each items) that succeeded there are reused, not executed again.
-    It gets a fresh `token_budget`."""
+    It gets a fresh `token_budget`. A run is re-run at most once: after that, re-run the re-run, which knows what the
+    first retry finished (otherwise a second retry would repeat work, and any spending, the first one already did)."""
     source = session.get(Run, run_id)
     if source is None:
         raise LookupError(f"run {run_id} not found")
     if source.status not in RERUNNABLE:
         raise NotRerunnable(f"run {run_id} is {source.status}; only failed, cancelled or partially succeeded runs can be "
                             "run again from their failed steps")
+    newer = session.scalar(select(Run.id).where(Run.rerun_of == run_id).order_by(Run.id.desc()).limit(1))
+    if newer is not None:
+        raise NotRerunnable(f"run {run_id} was already re-run as run {newer}; re-run that one instead")
     run = Run(
         workflow_version_id=source.workflow_version_id, input=source.input, status=QUEUED, started_by=started_by,
         queued_at=now, token_budget=token_budget, tokens_used=0, cancel_requested=False,

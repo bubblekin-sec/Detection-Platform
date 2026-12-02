@@ -342,6 +342,8 @@ describe('ArticleReader run', () => {
 const pendingRule: RuleDetail = {
   id: 'rule-a',
   run_id: 7,
+  workflow_run_id: null,
+  behaviour: null,
   title: 'Scheduled Task Created Pointing to Public Folder',
   level: 'high',
   status: 'pending_review',
@@ -450,6 +452,32 @@ describe('ArticleReader stages', () => {
     expect(await screen.findByRole('heading', { name: 'Latest run (#8)' })).toBeInTheDocument()
     const earlier = screen.getByRole('heading', { name: 'Earlier run (#7)' }).parentElement!
     expect(within(earlier).getByRole('article', { name: pendingRule.title })).toBeInTheDocument()
+  })
+
+  it('groups rules drafted for coverage gaps by their coverage run, even when detection never ran', async () => {
+    const draft: RuleDetail = {
+      ...pendingRule,
+      id: 'rule-d',
+      title: 'Curl Writes to Public',
+      run_id: null,
+      workflow_run_id: 31,
+      behaviour: {
+        index: 1, summary: 'curl downloads an executable', quote: 'curl.exe -o x', techniques: ['T1105'], platform: 'windows',
+        verdict: 'not_covered', reason: 'Nothing watches curl.',
+      },
+    }
+    page({ 'GET /api/articles/10/runs': () => ({ status: 200, body: [] }) }, [draft])
+    const opened: number[] = []
+
+    renderReader('rules', { onOpenRun: (id) => opened.push(id) })
+
+    const heading = await screen.findByRole('heading', { name: 'Drafted by coverage run #31' })
+    expect(screen.queryByText(/#null/)).not.toBeInTheDocument()
+    const card = within(heading.parentElement!).getByRole('article', { name: draft.title })
+    expect(within(card).getByText(/Drafted for a coverage gap \(not covered\): curl downloads an executable/)).toBeInTheDocument()
+    expect(within(card).getByText('Nothing watches curl.')).toBeInTheDocument()
+    await userEvent.setup().click(within(card).getByRole('link', { name: 'Coverage run #31' }))
+    expect(opened).toEqual([31])
   })
 
   it('loads the new rules when a run finishes', async () => {

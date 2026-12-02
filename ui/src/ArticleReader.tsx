@@ -413,6 +413,7 @@ export function ArticleReader({
               rules={rules}
               error={rulesError}
               onOpenArticle={onOpenArticle}
+              onOpenRun={onOpenRun}
               onUpdated={(updated) => {
                 onRulesChanged()
                 decisions.current += 1
@@ -443,6 +444,7 @@ function RulesView({
   error,
   onUpdated,
   onOpenArticle,
+  onOpenRun,
 }: {
   onShowObservables: (ids: number[]) => void
   articleId: number
@@ -452,6 +454,7 @@ function RulesView({
   error: string | null
   onUpdated: (rule: RuleDetail) => void
   onOpenArticle: (id: number) => void
+  onOpenRun: (runId: number) => void // a coverage run that drafted rules
 }) {
   // After a decision, move focus to the next rule still waiting (or the "all decided" note): the buttons just used
   // may have changed or gone.
@@ -474,7 +477,13 @@ function RulesView({
   const note = generation?.output.note as string | undefined
   const latest = rules?.filter((rule) => rule.run_id === run?.id) ?? []
   const running = isActive(run)
-  const earlierRuns = [...new Set((rules ?? []).filter((rule) => rule.run_id !== run?.id).map((rule) => rule.run_id))]
+  const earlierRuns = [
+    ...new Set((rules ?? []).flatMap((rule) => (rule.run_id !== null && rule.run_id !== run?.id ? [rule.run_id] : []))),
+  ]
+  // Rules drafted for coverage gaps, by coverage run, newest first.
+  const coverageRuns = [...new Set((rules ?? []).flatMap((rule) => (rule.workflow_run_id !== null ? [rule.workflow_run_id] : [])))].sort(
+    (a, b) => b - a,
+  )
   const approved = rules?.filter((rule) => rule.status === 'approved').length ?? 0
 
   // Only the latest run's observables are listed, so only its rules can point at their sources.
@@ -487,6 +496,7 @@ function RulesView({
         onOpenArticle={onOpenArticle}
         onUpdated={(next) => updated(next, rule.status)}
         onShowObservables={latestRun ? () => onShowObservables(rule.observable_ids) : undefined}
+        onOpenRun={onOpenRun}
       />
     ))
   }
@@ -523,6 +533,17 @@ function RulesView({
           {generation && <GroupProblems output={generation.output} />}
         </div>
       )}
+      {coverageRuns.map((runId) => (
+        <div key={`coverage-${runId}`} className="rules">
+          <h3>
+            Drafted by{' '}
+            <a href={`/workflow-runs/${runId}`} onClick={(event) => followLink(event, () => onOpenRun(runId))}>
+              coverage run #{runId}
+            </a>
+          </h3>
+          {cards((rules ?? []).filter((rule) => rule.workflow_run_id === runId))}
+        </div>
+      ))}
       {run !== undefined && earlierRuns.map((runId) => (
         <div key={runId} className="rules">
           <h3>{run ? `Earlier run (#${runId})` : `Run #${runId}`}</h3>

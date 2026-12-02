@@ -129,6 +129,33 @@ const run31: WorkflowRun = {
   ],
 }
 
+/** run31 judged again, with the drafting loop: #1 not covered and drafted, #2 partly covered but its drafting failed. */
+function drafted(save: unknown = { outcome: 'drafted', rule_id: 'r1', title: 'Curl writes to Public', errors: [], kql_status: 'ok', duplicate_of: null }): WorkflowRun {
+  const judged: CoverageReport = {
+    ...report,
+    behaviours: [report.behaviours[0], report.behaviours[1], { ...report.behaviours[2], verdict: 'partially_covered', reason: 'Only the SYSTEM hive.' }],
+    counts: { covered: 1, partially_covered: 1, not_covered: 1, not_assessed: 0 },
+  }
+  const sub = (id: string, key: string, output: unknown, extra: Partial<WorkflowStep> = {}) => step(id, output, { item_key: key, ...extra })
+  return {
+    ...run31,
+    steps: [
+      ...run31.steps.slice(0, 8),
+      step('report', judged),
+      step('drafts', { items: [], succeeded: 2, failed: 1 }, { status: 'partially_succeeded' }),
+      sub('existing', '0', { needed: false, rule_id: null }),
+      sub('write', '0', null, { status: 'skipped' }),
+      sub('existing', '1', { needed: true, rule_id: null }),
+      sub('write', '1', { title: 'Curl', sigma_yaml: 'title: Curl', rationale: 'r' }, { model: 'claude-opus-5-5', tokens_used: 3000 }),
+      sub('check', '1', { valid: true, errors: [], title: 'Curl', logsource: null }),
+      sub('fix', '1', null, { status: 'skipped' }),
+      sub('save', '1', save),
+      sub('existing', '2', { needed: true, rule_id: null }),
+      sub('write', '2', null, { status: 'failed', error: 'The model is overloaded.' }),
+    ],
+  }
+}
+
 function routes(extra: Parameters<typeof fakeApi>[0] = {}) {
   return fakeApi({
     'GET /api/rules/counts': () => ({ status: 200, body: counts }),
@@ -267,6 +294,40 @@ describe('Coverage run page', () => {
     expect(screen.getAllByRole('button', { name: 'Cancel run' })).toHaveLength(1)
   })
 
+  it('shows the rule drafted for each gap with its review status, and why a gap got none', async () => {
+    routes({
+      'GET /api/workflow-runs/31': () => ({ status: 200, body: drafted() }),
+      'GET /api/rules?article_id=10': () => ({ status: 200, body: [{ id: 'r1', title: 'Curl writes to Public', status: 'approved' }] }),
+    })
+    openRun()
+
+    const gap = (await screen.findByText('curl downloads an executable')).closest('li')!
+    expect(await within(gap).findByText(/· Approved/)).toBeInTheDocument()
+    expect(within(gap).getByRole('link', { name: 'Curl writes to Public' })).toHaveAttribute('href', '/articles/10?view=rules')
+    const partial = screen.getByText('reg save exports the SAM hive').closest('li')!
+    expect(within(partial).getByText('No draft rule: The model is overloaded.')).toBeInTheDocument()
+    const covered = screen.getByText('rundll32 runs a DLL from C:\\Users\\Public').closest('li')!
+    expect(within(covered).queryByText(/Draft/)).not.toBeInTheDocument()
+
+    expect(screen.getByText(/1 gap of 2 got a draft rule/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: "Review the article's rules →" })).toHaveAttribute('href', '/articles/10?view=rules')
+    const outcome = screen.getByText(/got no draft rule because drafting failed/)
+    expect(outcome).toHaveTextContent(/^1 gap got no draft rule because drafting failed\. Finished steps are reused/)
+  })
+
+  it('says when a draft was not saved because its Sigma stayed invalid', async () => {
+    const invalid = { outcome: 'invalid', rule_id: null, title: 'Curl', errors: ['detection: missing condition'], kql_status: null, duplicate_of: null }
+    routes({
+      'GET /api/workflow-runs/31': () => ({ status: 200, body: drafted(invalid) }),
+      'GET /api/rules?article_id=10': () => ({ status: 200, body: [] }),
+    })
+    openRun()
+
+    const gap = (await screen.findByText('curl downloads an executable')).closest('li')!
+    expect(within(gap).getByText('Draft not saved: its Sigma is invalid (detection: missing condition).')).toBeInTheDocument()
+    expect(screen.getByText('No gap got a draft rule.')).toBeInTheDocument()
+  })
+
   it('points an older run at the newest one for the same article', async () => {
     routes({
       'GET /api/workflow-runs?workflow=article-coverage&article_id=10': () => ({ status: 200, body: [{ ...run31, id: 40 }, run31] }),
@@ -274,5 +335,8 @@ describe('Coverage run page', () => {
     openRun()
 
     expect(await screen.findByRole('link', { name: 'run #40 →' })).toHaveAttribute('href', '/workflow-runs/40')
+    // a run is re-run only once: carry on from the newer one
+    expect(screen.getByText(/Continue from the newer run\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry failed steps' })).not.toBeInTheDocument()
   })
 })

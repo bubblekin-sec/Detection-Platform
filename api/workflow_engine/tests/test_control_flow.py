@@ -197,6 +197,16 @@ def test_only_runs_that_did_not_fully_succeed_can_be_rerun(session_factory):
             queue_rerun(session, run_id, started_by="tester", token_budget=500, now=NOW)  # succeeded
 
 
+def test_a_run_is_rerun_once_and_then_its_rerun_is(session_factory):
+    registry = make_registry(fail={"bo"})
+    first = queue(session_factory, shout_each(), people("ada", "bo"), registry)
+    run_next(session_factory, registry)
+    with session_factory() as session:
+        second = queue_rerun(session, first, started_by="tester", token_budget=500, now=NOW).id
+        with pytest.raises(NotRerunnable, match=f"already re-run as run {second}"):
+            queue_rerun(session, first, started_by="tester", token_budget=500, now=NOW)
+
+
 def test_a_list_longer_than_max_items_fails_the_step_before_any_item_runs(session_factory):
     calls = []
     registry = make_registry(calls)

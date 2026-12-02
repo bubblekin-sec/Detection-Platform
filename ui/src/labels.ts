@@ -1,4 +1,4 @@
-import type { PipelineState } from './api'
+import type { DetectionRule, PipelineState } from './api'
 
 /** One wording for pipeline states, used by the queue filter and the row and dashboard badges alike. */
 export const PIPELINE_LABELS: Record<PipelineState, string> = {
@@ -8,4 +8,10 @@ export const PIPELINE_LABELS: Record<PipelineState, string> = {
   failed: 'Failed',
   no_rules: 'No rules',
   rules: 'Has rules',
+}
+
+export const RULE_STATUS_LABELS: Record<DetectionRule['status'], string> = {
+  pending_review: 'Pending review',
+  approved: 'Approved',
+  rejected: 'Rejected',
 }

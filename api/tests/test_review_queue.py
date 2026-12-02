@@ -6,10 +6,12 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.main import create_app
 from app.models import Article, ArticleScore, DetectionRule, PipelineRun, ProfileVersion, Source, StageResult
 from app.profiles.seed import seed_profiles
+from tests.helpers import coverage_run
 
 
 @pytest.fixture
@@ -115,3 +117,31 @@ def test_relevance_and_run_come_from_the_newest_run_and_duplicates_count_the_req
     assert (pending["run_id"], pending["relevance"]["score"]) == (newer.id, 8)
     assert pending["rules"] == {"pending_review": 2, "approved": 1, "rejected": 0}
     assert (pending["duplicates"], approved["duplicates"]) == (1, 0)
+
+
+def test_a_rule_drafted_by_a_coverage_run_is_reviewed_like_any_other(api, make, db_session):
+    article = make("drafted", [])
+    workflow_run = coverage_run(db_session, article.id)
+    behaviour = {"index": 3, "summary": "curl downloads a payload", "quote": "curl.exe -o x", "techniques": ["T1105"],
+                 "platform": "windows", "verdict": "not_covered", "reason": "Nothing watches curl."}
+    rule_id = str(uuid.uuid4())
+    db_session.add(DetectionRule(id=rule_id, run_id=None, workflow_run_id=workflow_run, behaviour=behaviour,
+                                 draft_key=f"wf:{workflow_run}:save:3", article_id=article.id, position=3, group_key={},
+                                 observable_ids=[], title="Curl download", sigma_yaml="title: x", sigma_hash="h"))
+    db_session.commit()
+
+    (queued,) = api.get("/api/rules/by-article").json()
+    (rule,) = api.get(f"/api/rules?article_id={article.id}").json()
+
+    assert (queued["run_id"], queued["workflow_run_id"], queued["relevance"]) == (None, workflow_run, None)
+    assert (rule["run_id"], rule["workflow_run_id"], rule["status"]) == (None, workflow_run, "pending_review")
+    assert rule["behaviour"] == behaviour
+    assert api.patch(f"/api/rules/{rule_id}", json={"status": "approved"}).json()["status"] == "approved"
+
+
+def test_a_rule_comes_from_exactly_one_kind_of_run(make, db_session):
+    article = make("orphan", [])
+    db_session.add(DetectionRule(id=str(uuid.uuid4()), run_id=None, article_id=article.id, group_key={},
+                                 observable_ids=[], title="nowhere", sigma_yaml="title: x", sigma_hash="h"))
+    with pytest.raises(IntegrityError, match="ck_detection_rules_one_origin"):
+        db_session.commit()

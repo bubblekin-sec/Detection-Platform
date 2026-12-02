@@ -163,14 +163,14 @@ describe('Reviewing by article', () => {
     word_count: 100, excerpt: '', source: { id: 1, slug: 's', name: 'Source' }, priority: null, content_text: 'Text.',
   })
   const rule = (id: string, articleId: number) => ({
-    id, run_id: 7, title: `Rule ${id}`, level: 'high', status: 'pending_review',
+    id, run_id: 7, workflow_run_id: null, behaviour: null, title: `Rule ${id}`, level: 'high', status: 'pending_review',
     group: { platform: 'windows', telemetry_category: 'process_creation' }, observable_ids: [],
     sigma_yaml: `title: Rule ${id}\n`, sigma_hash: 'a'.repeat(64), rationale: null, queries: [], reviewer_note: null,
     reviewed_at: null, created_at: '2026-11-21T12:00:00Z', article: { id: articleId, title: 'A', url: 'https://x' },
   })
   const row = (id: number, title: string) => ({
     article: { id, title, url: `https://r.example.com/${id}`, source: { id: 1, name: 'Source' } },
-    priority: null, relevance: null, run_id: 7, rules: { pending_review: 1, approved: 0, rejected: 0 }, duplicates: 0,
+    priority: null, relevance: null, run_id: 7, workflow_run_id: null, rules: { pending_review: 1, approved: 0, rejected: 0 }, duplicates: 0,
     last_decided_at: null,
   })
 
@@ -231,7 +231,7 @@ describe('Next article in queue', () => {
         status: 200,
         body: [{
           article: { id: 10, title: 'Only article', url: 'https://x', source: { id: 1, name: 'Source' } },
-          priority: null, relevance: null, run_id: 7, rules: { pending_review: 0, approved: 1, rejected: 0 }, duplicates: 0,
+          priority: null, relevance: null, run_id: 7, workflow_run_id: null, rules: { pending_review: 0, approved: 1, rejected: 0 }, duplicates: 0,
           last_decided_at: null,
         }],
       }),
@@ -243,7 +243,7 @@ describe('Next article in queue', () => {
       'GET /api/articles/10/runs': () => ({ status: 200, body: [] }),
       'GET /api/rules?article_id=10': () => ({
         status: 200,
-        body: [{ id: 'a', run_id: 7, title: 'Rule a', level: 'high', status: 'approved',
+        body: [{ id: 'a', run_id: 7, workflow_run_id: null, behaviour: null, title: 'Rule a', level: 'high', status: 'approved',
           group: { platform: 'windows', telemetry_category: 'process_creation' }, observable_ids: [], sigma_yaml: 'title: a\n',
           sigma_hash: 'a'.repeat(64), rationale: null, queries: [], reviewer_note: null, reviewed_at: null,
           created_at: '2026-11-21T12:00:00Z', article: { id: 10, title: 'Only article', url: 'https://x' } }],

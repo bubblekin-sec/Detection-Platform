@@ -36,11 +36,13 @@ export function ReviewPage({
   search = '',
   onQueryChange = () => {},
   onOpenArticle,
+  onOpenRun,
   onRulesChanged = () => {},
 }: {
   search?: string // ?view=rules&status=approved; the defaults (by article, pending) are left out
   onQueryChange?: (search: string) => void
   onOpenArticle: (id: number, view?: 'rules') => void
+  onOpenRun?: (runId: number) => void // a coverage run that drafted a rule
   onRulesChanged?: () => void // e.g. so the sidebar's pending count follows decisions made here
 }) {
   // Follows the URL (back and forward) but also works on its own, e.g. in tests.
@@ -115,6 +117,7 @@ export function ReviewPage({
           status={query.status}
           empty={filter.empty}
           onOpenArticle={onOpenArticle}
+          onOpenRun={onOpenRun}
           onRulesChanged={onRulesChanged}
         />
       )}
@@ -199,7 +202,13 @@ function ArticleQueue({
                   {row.article.title}
                 </a>
                 <span className="muted small">
-                  {row.article.source.name} · run #{row.run_id}
+                  {[
+                    row.article.source.name,
+                    row.run_id !== null && `run #${row.run_id}`,
+                    row.workflow_run_id !== null && `coverage run #${row.workflow_run_id}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </span>
               </div>
               <div className="queue-relevance small">
@@ -244,11 +253,13 @@ function RuleList({
   status,
   empty,
   onOpenArticle,
+  onOpenRun,
   onRulesChanged,
 }: {
   status: Status
   empty: string
   onOpenArticle: (id: number) => void
+  onOpenRun?: (runId: number) => void
   onRulesChanged: () => void
 }) {
   const [rules, setRules] = useState<RuleDetail[] | null>(null)
@@ -307,6 +318,7 @@ function RuleList({
             applyUpdate(updated)
           }}
           onOpenArticle={onOpenArticle}
+          onOpenRun={onOpenRun}
         />
       ))}
     </>

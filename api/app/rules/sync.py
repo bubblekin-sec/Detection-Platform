@@ -127,7 +127,7 @@ def _desired_files(
         .options(selectinload(DetectionRule.queries))
         .order_by(DetectionRule.created_at, DetectionRule.run_id, DetectionRule.position, DetectionRule.id)
     ).all()
-    runs = _runs(session, {rule.run_id for rule, _ in rows})
+    runs = _runs(session, {rule.run_id for rule, _ in rows if rule.run_id is not None})
     files: dict[str, dict[str, bytes]] = {}
     for rule, article in rows:
         sigma = exportable_document(rule, article.url)
@@ -168,7 +168,7 @@ def _meta(
     include_notes: bool = True,
 ) -> dict[str, Any]:
     tables = check_kql(query.query_text).tables if query else []
-    return {
+    meta = {
         "rule_id": rule.id,
         "title": rule.title,
         "level": rule.level,
@@ -192,6 +192,13 @@ def _meta(
         "reviewed_at": rule.reviewed_at.astimezone(UTC).isoformat() if rule.reviewed_at else None,
         "reviewer_note": rule.reviewer_note if include_notes else None,
     }
+    if rule.workflow_run_id is not None:  # only for drafts, so pipeline rules' files keep their bytes
+        behaviour = rule.behaviour or {}
+        meta["workflow"] = {
+            "run_id": rule.workflow_run_id,
+            "behaviour": {key: behaviour.get(key) for key in ("index", "summary", "verdict", "techniques")},
+        }
+    return meta
 
 
 def _runs(session: Session, run_ids: set[int]) -> dict[int, dict[str, Any]]:

@@ -1,15 +1,11 @@
 import type { ReactNode } from 'react'
 
 import type { DetectionRule } from './api'
+import { RULE_STATUS_LABELS as STATUS_LABELS } from './labels'
 import { followLink } from './routes'
 
 const TARGET_LABELS: Record<string, string> = { defender_xdr: 'Defender XDR KQL' }
 const ORIGIN_LABELS: Record<string, string> = { converted: 'converted from Sigma', llm: 'written by the model', human_edit: 'edited' }
-const STATUS_LABELS: Record<DetectionRule['status'], string> = {
-  pending_review: 'Pending review',
-  approved: 'Approved',
-  rejected: 'Rejected',
-}
 
 /** One generated rule: Sigma of record plus its query artifacts, with conversion errors and lint warnings. */
 export function RuleCard({

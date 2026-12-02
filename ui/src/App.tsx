@@ -148,7 +148,7 @@ export function App() {
             onViewChange={(view) =>
               navigate(`/workflow-runs/${page.id}${view === 'technique' ? '?by=technique' : ''}`, { keepScroll: true })
             }
-            onOpenArticle={(articleId) => navigate(`/articles/${articleId}`)}
+            onOpenArticle={(articleId, view) => navigate(`/articles/${articleId}${view ? `?view=${view}` : ''}`)}
             onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
           />
         )}
@@ -157,6 +157,7 @@ export function App() {
             search={location.search}
             onQueryChange={(search) => navigate(`/review${search}`)}
             onOpenArticle={(id, view) => navigate(`/articles/${id}${view ? `?view=${view}` : ''}`)}
+            onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
             onRulesChanged={() => setRulesChanged((count) => count + 1)}
           />
         )}

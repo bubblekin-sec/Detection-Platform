@@ -1,13 +1,24 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 
-import { listWorkflowRuns, type CoverageReport, type CoverageVerdict, type WorkflowRun, type WorkflowStep } from '../api'
+import {
+  listRules,
+  listWorkflowRuns,
+  type CoverageReport,
+  type CoverageVerdict,
+  type RuleDetail,
+  type WorkflowRun,
+  type WorkflowStep,
+} from '../api'
 import { followLink, reveal } from '../routes'
+import { RULE_STATUS_LABELS } from '../labels'
 import { WorkerBanners } from '../RunSections'
 import {
   articleId as articleIdOf,
   articleTitle,
   candidatesFor,
   corrections,
+  draftFor,
+  draftingProgress,
   duration,
   groupByVerdict,
   judgingProgress,
@@ -22,6 +33,7 @@ import {
   type Behaviour,
   type Candidate,
   type CoverageView,
+  type DraftState,
 } from './coverage'
 import { useWorkflowRun } from './useWorkflowRun'
 import { VerdictBadge } from './VerdictBadge'
@@ -49,9 +61,13 @@ function number(value: number): string {
   return value.toLocaleString('en-US')
 }
 
+/** Opens the article, on its Rules view when given (where drafted rules are reviewed). */
+type OpenArticle = (articleId: number, view?: 'rules') => void
+
 /**
  * One coverage run (the `article-coverage` workflow): which of an article's behaviours the detection catalog would
- * catch, gaps first, by behaviour or by technique (`?by=technique`), with the run's steps and what it corrected.
+ * catch, gaps first, by behaviour or by technique (`?by=technique`), the rule drafted for each gap, with the run's
+ * steps and what it corrected.
  */
 export function CoverageRunPage({
   id,
@@ -64,7 +80,7 @@ export function CoverageRunPage({
   id: number
   view: CoverageView
   onViewChange: (view: CoverageView) => void
-  onOpenArticle: (articleId: number) => void
+  onOpenArticle: OpenArticle
   onOpenRun: (runId: number) => void
   pollMs?: number
 }) {
@@ -85,6 +101,21 @@ export function CoverageRunPage({
       current = false
     }
   }, [workflow, articleId])
+
+  // The article's rules, for each draft's current review status: read again whenever a drafting step finishes.
+  const [rules, setRules] = useState<Map<string, RuleDetail>>(new Map())
+  const savedDrafts = run?.steps.filter((step) => step.step_id === 'save' && step.status === 'succeeded').length ?? 0
+  const hasDrafts = run?.steps.some((step) => step.step_id === 'drafts') ?? false
+  useEffect(() => {
+    if (!hasDrafts || articleId === null) return
+    let current = true
+    listRules({ articleId })
+      .then((list) => current && setRules(new Map(list.map((rule) => [rule.id, rule]))))
+      .catch(() => {}) // the draft links still work; only the status is missing
+    return () => {
+      current = false
+    }
+  }, [hasDrafts, articleId, savedDrafts])
 
   // Jumps (tally counts, technique table links) land on an element that may only exist after switching views.
   const pendingTarget = useRef<string | null>(null)
@@ -204,11 +235,12 @@ export function CoverageRunPage({
         afterCancel="resume it"
       />
       {run.status === 'running' && !state.workerGone && <RunProgress run={run} />}
-      <OutcomeBanner run={run} report={report} busy={state.busy} onRetry={retry} />
+      <OutcomeBanner run={run} report={report} busy={state.busy} onRetry={retry} superseded={newest !== null && newest > run.id} />
 
       {report && (
         <>
           <Tally report={report} onJump={jump} />
+          {articleId !== null && <DraftsLine run={run} report={report} articleId={articleId} onOpenArticle={onOpenArticle} />}
           {(fixes.droppedQuotes.length > 0 || fixes.techniqueFixes > 0) && (
             <p className="muted small">
               {[
@@ -243,7 +275,7 @@ export function CoverageRunPage({
                 ))}
               </div>
               {view === 'behaviour' ? (
-                <ByBehaviour run={run} report={report} />
+                <ByBehaviour run={run} report={report} rules={rules} articleId={articleId} onOpenArticle={onOpenArticle} />
               ) : (
                 <ByTechnique report={report} onJump={jump} />
               )}
@@ -258,22 +290,26 @@ export function CoverageRunPage({
 }
 
 function RunProgress({ run }: { run: WorkflowRun }) {
-  const progress = judgingProgress(run)
+  const drafting = draftingProgress(run)
+  const progress = drafting ?? judgingProgress(run)
+  const doing = drafting ? 'Drafting rules: behaviour' : 'Judging behaviour'
   return (
     <div className="coverage-progress">
       <p role="status">
         {run.cancel_requested
           ? 'Cancelling after the current step…'
           : progress
-            ? `Judging behaviour ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`
+            ? `${doing} ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`
             : `${stepLabel(run.current_step)}…`}
       </p>
       {progress && progress.total > 0 && (
-        <progress max={progress.total} value={progress.done} aria-label="Behaviours judged">
+        <progress max={progress.total} value={progress.done} aria-label={drafting ? 'Behaviours drafted' : 'Behaviours judged'}>
           {progress.done} of {progress.total}
         </progress>
       )}
-      <p className="muted small">Verdicts appear when the report step finishes.</p>
+      <p className="muted small">
+        {drafting ? 'Gaps get a draft rule each, for review.' : 'Verdicts appear when the report step finishes.'}
+      </p>
     </div>
   )
 }
@@ -284,25 +320,37 @@ function OutcomeBanner({
   report,
   busy,
   onRetry,
+  superseded,
 }: {
   run: WorkflowRun
   report: CoverageReport | undefined
   busy: boolean
   onRetry: () => void
+  superseded: boolean // a newer run exists: carry on from there (the API re-runs a run only once)
 }) {
-  const reuse = 'Finished steps are reused, so they cost no tokens.'
+  const reuse = superseded ? 'Continue from the newer run.' : 'Finished steps are reused, so they cost no tokens.'
+  const retryButton = (label: string) =>
+    !superseded && (
+      <button type="button" onClick={onRetry} disabled={busy}>
+        {label}
+      </button>
+    )
   if (run.status === 'partially_succeeded') {
     const missing = report?.counts.not_assessed ?? 0
     const total = report?.behaviours.length ?? 0
+    const unsaved = report
+      ? report.behaviours.filter((behaviour) => draftFor(run, report, behaviour.index)?.kind === 'failed').length
+      : 0
     return (
       <div className="banner banner-info coverage-outcome" role="status">
         <p>
-          {missing} of {plural(total, 'behaviour')} {missing === 1 ? 'was' : 'were'} not assessed because judging
-          failed. {reuse}
+          {missing > 0 &&
+            `${missing} of ${plural(total, 'behaviour')} ${missing === 1 ? 'was' : 'were'} not assessed because judging failed. `}
+          {unsaved > 0 && `${plural(unsaved, 'gap')} got no draft rule because drafting failed. `}
+          {missing === 0 && unsaved === 0 && 'Some steps failed. '}
+          {reuse}
         </p>
-        <button type="button" onClick={onRetry} disabled={busy}>
-          Retry failed steps
-        </button>
+        {retryButton('Retry failed steps')}
       </div>
     )
   }
@@ -312,9 +360,7 @@ function OutcomeBanner({
         <p>
           Stopped at {stepLabel(stoppedAt(run)).toLowerCase()}. {run.error} {reuse}
         </p>
-        <button type="button" onClick={onRetry} disabled={busy}>
-          Retry failed steps
-        </button>
+        {retryButton('Retry failed steps')}
       </div>
     )
   }
@@ -324,9 +370,7 @@ function OutcomeBanner({
         <p>
           {run.error ?? 'Cancelled.'} Resume runs the remaining steps. {reuse}
         </p>
-        <button type="button" onClick={onRetry} disabled={busy}>
-          Resume
-        </button>
+        {retryButton('Resume')}
       </div>
     )
   }
@@ -358,7 +402,46 @@ function Tally({ report, onJump }: { report: CoverageReport; onJump: (event: Mou
   )
 }
 
-function ByBehaviour({ run, report }: { run: WorkflowRun; report: CoverageReport }) {
+/** How many gaps got a draft rule, and where to review them. */
+function DraftsLine({
+  run,
+  report,
+  articleId,
+  onOpenArticle,
+}: {
+  run: WorkflowRun
+  report: CoverageReport
+  articleId: number
+  onOpenArticle: OpenArticle
+}) {
+  const drafts = report.behaviours.map((behaviour) => draftFor(run, report, behaviour.index)).filter((draft) => draft !== null)
+  const saved = drafts.filter((draft) => draft.kind === 'saved').length
+  if (drafts.length === 0 || drafts.every((draft) => draft.kind === 'drafting')) return null
+  return (
+    <p className="muted small">
+      {saved === 0 ? 'No gap got a draft rule.' : `${plural(saved, 'gap')} of ${drafts.length} got a draft rule. `}
+      {saved > 0 && (
+        <a href={`/articles/${articleId}?view=rules`} onClick={(event) => followLink(event, () => onOpenArticle(articleId, 'rules'))}>
+          Review the article's rules →
+        </a>
+      )}
+    </p>
+  )
+}
+
+function ByBehaviour({
+  run,
+  report,
+  rules,
+  articleId,
+  onOpenArticle,
+}: {
+  run: WorkflowRun
+  report: CoverageReport
+  rules: Map<string, RuleDetail>
+  articleId: number | null
+  onOpenArticle: OpenArticle
+}) {
   return (
     <>
       {groupByVerdict(report.behaviours).map(([verdict, behaviours]) => (
@@ -368,7 +451,19 @@ function ByBehaviour({ run, report }: { run: WorkflowRun; report: CoverageReport
           </h3>
           <ol className="queue-list behaviour-list">
             {behaviours.map((behaviour) => (
-              <BehaviourRow key={behaviour.index} behaviour={behaviour} candidates={candidatesFor(run, behaviour.index)} />
+              <BehaviourRow
+                key={behaviour.index}
+                behaviour={behaviour}
+                candidates={candidatesFor(run, behaviour.index)}
+                draft={
+                  <Draft
+                    state={draftFor(run, report, behaviour.index)}
+                    rules={rules}
+                    articleId={articleId}
+                    onOpenArticle={onOpenArticle}
+                  />
+                }
+              />
             ))}
           </ol>
         </section>
@@ -377,7 +472,48 @@ function ByBehaviour({ run, report }: { run: WorkflowRun; report: CoverageReport
   )
 }
 
-function BehaviourRow({ behaviour, candidates }: { behaviour: Behaviour; candidates: Candidate[] }) {
+/** The rule drafted for a gap, with its review status; or why there is none. */
+function Draft({
+  state,
+  rules,
+  articleId,
+  onOpenArticle,
+}: {
+  state: DraftState | null
+  rules: Map<string, RuleDetail>
+  articleId: number | null
+  onOpenArticle: OpenArticle
+}) {
+  if (state === null) return null
+  if (state.kind === 'drafting') return <p className="behaviour-draft muted">Drafting a rule…</p>
+  if (state.kind === 'failed') return <p className="behaviour-draft warning">No draft rule: {state.error}</p>
+  if (state.kind === 'invalid') {
+    return (
+      <p className="behaviour-draft warning">
+        Draft not saved: its Sigma is invalid ({state.errors.join('; ')}).
+      </p>
+    )
+  }
+  const rule = rules.get(state.ruleId)
+  const title = rule?.title ?? state.title ?? 'Draft rule'
+  return (
+    <p className="behaviour-draft">
+      Draft:{' '}
+      {articleId !== null ? (
+        <a href={`/articles/${articleId}?view=rules`} onClick={(event) => followLink(event, () => onOpenArticle(articleId, 'rules'))}>
+          {title}
+        </a>
+      ) : (
+        title
+      )}
+      {rule && <> · {RULE_STATUS_LABELS[rule.status]}</>}
+      {state.earlier && <span className="muted"> · drafted by an earlier run of this check</span>}
+      {state.duplicateOf && <span className="muted"> · likely duplicate</span>}
+    </p>
+  )
+}
+
+function BehaviourRow({ behaviour, candidates, draft }: { behaviour: Behaviour; candidates: Candidate[]; draft: ReactNode }) {
   const [open, setOpen] = useState(false)
   const cited = new Set(behaviour.rules.map((rule) => rule.id))
   const others = candidates.filter((candidate) => !cited.has(candidate.id))
@@ -419,6 +555,7 @@ function BehaviourRow({ behaviour, candidates }: { behaviour: Behaviour; candida
         ) : (
           <span>No catalog rules found</span>
         )}
+        {draft}
       </div>
       <button
         type="button"

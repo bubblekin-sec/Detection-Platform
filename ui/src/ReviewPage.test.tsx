@@ -29,6 +29,8 @@ const pending: RuleDetail = {
     },
   ],
   run_id: 7,
+  workflow_run_id: null,
+  behaviour: null,
   reviewer_note: null,
   reviewed_at: null,
   created_at: '2026-11-21T12:00:00Z',
@@ -264,6 +266,7 @@ const queueRow = {
   priority: { score: 92.8, band: 'Excellent' },
   relevance: { score: 8, min_score: 6 },
   run_id: 7,
+  workflow_run_id: null,
   rules: { pending_review: 2, approved: 1, rejected: 0 },
   duplicates: 1,
   last_decided_at: null,
@@ -282,6 +285,19 @@ describe('ReviewPage by article', () => {
     expect(row).toHaveTextContent('2 pending · 1 approved · 0 rejected')
     expect(row).toHaveTextContent('1 likely duplicate')
     expect(screen.getByRole('button', { name: 'By article' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it("names the coverage run that drafted an article's rules", async () => {
+    const drafted = { ...queueRow, relevance: null, run_id: null, workflow_run_id: 31 }
+    const both = { ...queueRow, article: { ...queueRow.article, id: 11, title: 'Copper Kite' }, workflow_run_id: 32 }
+    fakeApi({ 'GET /api/rules/by-article?status=pending_review': () => ({ status: 200, body: [drafted, both] }) })
+
+    render(<ReviewPage onOpenArticle={() => {}} />)
+
+    const row = (await screen.findByRole('link', { name: 'Operation Paper Lantern' })).closest('li')!
+    expect(row).toHaveTextContent('Cisco Talos · coverage run #31')
+    expect(row).not.toHaveTextContent('null')
+    expect(screen.getByRole('link', { name: 'Copper Kite' }).closest('li')!).toHaveTextContent('Cisco Talos · run #7 · coverage run #32')
   })
 
   it('opens an article on its rules', async () => {

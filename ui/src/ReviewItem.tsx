@@ -15,12 +15,14 @@ export function ReviewItem({
   onOpenArticle,
   showArticle = true,
   onShowObservables,
+  onOpenRun,
 }: {
   rule: RuleDetail
   onUpdated: (rule: RuleDetail) => void
   onOpenArticle: (id: number) => void
   showArticle?: boolean // false on the article's own page
   onShowObservables?: () => void // on the article page: show the observables this rule was built from
+  onOpenRun?: (runId: number) => void // the coverage run that drafted it
 }) {
   const [note, setNote] = useState(rule.reviewer_note ?? '')
   const [editor, setEditor] = useState<Editor>('none')
@@ -80,7 +82,20 @@ export function ReviewItem({
       Built from {rule.observable_ids.length} observable{rule.observable_ids.length === 1 ? '' : 's'}
     </button>
   )
-  const header = (showArticle || rule.reviewer_note || sources) && (
+  const gap = rule.behaviour && rule.workflow_run_id !== null && (
+    <p className="small rule-gap">
+      Drafted for a coverage gap ({rule.behaviour.verdict === 'not_covered' ? 'not covered' : 'partly covered'}):{' '}
+      {rule.behaviour.summary}
+      {rule.behaviour.reason && <span className="muted"> {rule.behaviour.reason}</span>}{' '}
+      <a
+        href={`/workflow-runs/${rule.workflow_run_id}`}
+        onClick={(event) => onOpenRun && followLink(event, () => onOpenRun(rule.workflow_run_id!))}
+      >
+        Coverage run #{rule.workflow_run_id}
+      </a>
+    </p>
+  )
+  const details = (showArticle || rule.reviewer_note || sources) && (
     <p className="muted small">
       {sources}
       {sources && (showArticle || rule.reviewer_note) && ' · '}
@@ -95,6 +110,12 @@ export function ReviewItem({
       {showArticle && rule.reviewer_note && ' · '}
       {rule.reviewer_note && <>Note: {rule.reviewer_note}</>}
     </p>
+  )
+  const header = (gap || details) && (
+    <>
+      {gap}
+      {details}
+    </>
   )
 
   return (

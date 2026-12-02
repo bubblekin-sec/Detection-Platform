@@ -32,8 +32,22 @@ class ArticleRef(BaseModel):
     url: str
 
 
+class DraftBehaviour(BaseModel):
+    """The gap a coverage workflow run drafted this rule for (app/workflows/drafts.py)."""
+
+    index: int
+    summary: str
+    quote: str
+    techniques: list[str]
+    platform: str | None = None
+    verdict: str
+    reason: str | None = None
+
+
 class RuleDetail(RuleOut):
-    run_id: int
+    run_id: int | None  # the detection pipeline run that generated it, or
+    workflow_run_id: int | None  # the coverage workflow run that drafted it for a gap
+    behaviour: DraftBehaviour | None  # that gap
     reviewer_note: str | None
     reviewed_at: datetime | None
     created_at: datetime
@@ -72,6 +86,8 @@ def _detail(rule: DetectionRule, article: Article, inventory: frozenset[str]) ->
     return RuleDetail(
         **rule_out(rule, inventory).model_dump(),
         run_id=rule.run_id,
+        workflow_run_id=rule.workflow_run_id,
+        behaviour=rule.behaviour,
         reviewer_note=rule.reviewer_note,
         reviewed_at=rule.reviewed_at,
         created_at=rule.created_at,
@@ -154,8 +170,9 @@ class ReviewArticle(BaseModel):
 
     article: QueueArticle
     priority: QueuePriority | None  # the detection profile's latest score
-    relevance: QueueRelevance | None  # the verdict of the run that produced its newest rules
-    run_id: int  # that run
+    relevance: QueueRelevance | None  # the verdict of `run_id`, its newest pipeline run with rules
+    run_id: int | None  # that run; None when every rule of the article was drafted by a coverage run
+    workflow_run_id: int | None  # the newest coverage run that drafted rules for it
     rules: dict[str, int]  # rules of the article per status, every run
     duplicates: int  # rules in the requested status flagged as likely duplicates
     last_decided_at: datetime | None
@@ -176,6 +193,7 @@ def review_queue(
             func.count().filter(in_status, DetectionRule.duplicate_of.is_not(None)).label("duplicates"),
             func.max(DetectionRule.reviewed_at).label("last_decided_at"),
             func.max(DetectionRule.run_id).label("run_id"),
+            func.max(DetectionRule.workflow_run_id).label("workflow_run_id"),
         )
         .group_by(DetectionRule.article_id)
         .having(func.count().filter(in_status) > 0)
@@ -210,6 +228,7 @@ def review_queue(
             priority=None if row.score is None else QueuePriority(score=row.score, band=band_of(row.score)),
             relevance=QueueRelevance(score=verdict["score"], min_score=verdict["min_score"]) if verdict else None,
             run_id=row.run_id,
+            workflow_run_id=row.workflow_run_id,
             rules={name: getattr(row, name) for name in RULE_STATUSES},
             duplicates=row.duplicates,
             last_decided_at=row.last_decided_at,
