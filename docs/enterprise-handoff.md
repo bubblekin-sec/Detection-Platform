@@ -71,3 +71,63 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
 - Scheduled feed fetching (a Container Apps Job running `cli fetch --all-active` would do it).
 - KQL syntax validation against a live Defender tenant.
 - A Container Apps–native model provider (e.g. Azure OpenAI) behind `LLMClient`.
+
+## Porting the workflow engine
+
+This section is for whoever (a person or a coding agent) merges the workflow builder into the existing enterprise
+platform from a clone of this repository. It is a different kind of move from the rest of this document: the sections
+above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
+already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
+
+**Status (2026-12-02): planned, no code.** The paths below are where the code will be. Check that a path exists before
+relying on it, and read the status line of the plan for which slices have landed. From slice 1 onward the detailed
+steps live in `api/workflow_engine/PORTING.md`, which travels with the folder.
+
+### What to copy and what to rewrite
+
+| Path | Action |
+| --- | --- |
+| `api/workflow_engine/` | Copy unchanged. It imports nothing from `api/app/`. If a change seems necessary, the need belongs in an adapter. |
+| `api/app/workflows/` | Read as worked examples, then write the enterprise equivalents. These are this repository's adapters, tools and routes. |
+| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. Needs `@xyflow/react`. |
+| Everything else | Not part of this feature. |
+
+### Adapters to write
+
+The engine reaches its host only through the interfaces in `api/workflow_engine/ports`.
+
+| Interface | Enterprise implementation |
+| --- | --- |
+| `ModelClient` | Calls the Foundry endpoint. Needs structured output, and standard tool calling from slice 6. Map the tiers `fast` and `strong` to deployed model names. |
+| `CatalogProvider` | Reads the detection catalog JSON and maps each entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. |
+| `DraftSink` | Sends a drafted rule to wherever new rules are reviewed. It must never approve or deploy. |
+| `Identity` | Returns the signed-in user as a string. |
+| Assistant tool set | Register the functions in `api/workflow_engine/assistant_tools` with the existing assistant. |
+
+### Database
+
+The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
+runs on Azure SQL. Use the Alembic migration if the enterprise backend uses Alembic, otherwise the generated SQL Server
+script in `api/workflow_engine/`.
+
+### Running workflows
+
+Runs take minutes and cannot execute inside a web request. The engine provides one function that claims and runs the
+next queued run. Something must call it in a loop:
+
+- A background thread started by the API process is enough to begin with. A restart interrupts the run in progress; it
+  is then shown as failed and can be re-run from its failed steps.
+- A separate worker process is the durable choice. More than one is safe: two runners never claim the same run.
+
+### Rules for the port
+
+- Workflows read and propose. Do not register a tool that approves, deploys or pushes.
+- Article text, catalog content and tool results are untrusted input to the model. Keep the engine's prompt framing.
+- Keep the platform maximums for token budget and agent turns set in settings.
+- This repository contains synthetic data only. Do not copy enterprise data back into it.
+
+### Facts to establish first
+
+Listed under "Open facts to settle in the enterprise" in the plan: the data layer, the catalog's real field names, how
+the assistant registers tools, where drafts go, how the user is identified, where the runner is hosted, and whether the
+frontend can take the graph library.

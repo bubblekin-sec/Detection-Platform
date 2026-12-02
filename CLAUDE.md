@@ -8,7 +8,7 @@ Use synthetic examples and developer-controlled dependencies for local work. Int
 
 Use the package manifests, lockfiles, contributor guide, and CI configuration to find the supported commands and their working directories. Once verified, record them here or link to the existing authoritative guide. On an empty repo, record the first working build and test commands as part of the first feature.
 
-Feature plan: [docs/plans/intel-to-detection.md](docs/plans/intel-to-detection.md). Moving to the enterprise: [docs/enterprise-handoff.md](docs/enterprise-handoff.md).
+Feature plan: [docs/plans/intel-to-detection.md](docs/plans/intel-to-detection.md). Workflow builder plan: [docs/plans/workflow-builder.md](docs/plans/workflow-builder.md); it is ported by cloning this repo, so any change to the engine's interfaces, definition format or `wf_` tables updates "Porting the workflow engine" in the handoff doc in the same commit. Moving to the enterprise: [docs/enterprise-handoff.md](docs/enterprise-handoff.md).
 
 Portable copy of this workflow for VS Code (Claude Code and GitHub Copilot): [agent-kit/README.md](agent-kit/README.md). After changing a skill, agent or rule in `.claude/`, run `py -3 agent-kit/kit.py refresh` (from the repo root) and make the same change in `agent-kit/copilot/` by hand; `refresh --check` exits 1 on drift.
 
