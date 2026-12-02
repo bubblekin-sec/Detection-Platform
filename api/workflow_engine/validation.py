@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, create_model
 
 from workflow_engine import references
-from workflow_engine.definitions import SkillDefinition, WorkflowDefinition, WorkflowInput
+from workflow_engine.definitions import ForEachStep, SkillDefinition, SkillStep, ToolStep, WorkflowDefinition, WorkflowInput
 from workflow_engine.registry import ToolRegistry
 from workflow_engine.schemas import check_schema, model_from_schema
 
@@ -22,7 +22,8 @@ class Caps:
     """Platform maximums a definition may not exceed (the host sets them from its settings)."""
 
     max_token_budget: int = 1_000_000
-    max_steps: int = 50
+    max_steps: int = 50  # counting the steps inside each for_each
+    max_items: int = 100  # the largest for_each `max_items` a definition may ask for
 
 
 class Invalid(ValueError):
@@ -31,7 +32,7 @@ class Invalid(ValueError):
         self.errors = errors
 
 
-_STEP_TYPES = {"tool", "skill"}
+_STEP_TYPES = {"tool", "skill", "for_each"}
 
 
 def pydantic_errors(error: ValidationError, prefix: tuple[str, ...] = ()) -> list[str]:
@@ -113,47 +114,134 @@ def validate_run_input(definition: WorkflowDefinition, data: Any) -> dict[str, A
     return parsed.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
 
+@dataclass
+class _Scope:
+    """What a step input can reference at one point of the document."""
+
+    inputs: dict[str, WorkflowInput]
+    earlier: dict[str, dict[str, Any] | None]  # step id -> output schema (None when unknown); sub-steps only inside
+    inside: dict[str, str]  # sub-step id -> its for_each, for a clearer error when referenced from outside
+    item: dict[str, Any] | None = None  # the for_each item's schema ({} when unknown)
+
+
 def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, skills: SkillLookup) -> list[str]:
     errors = []
     if definition.limits.token_budget > caps.max_token_budget:
         errors.append(f"limits.token_budget: at most {caps.max_token_budget} on this platform")
-    if len(definition.steps) > caps.max_steps:
-        errors.append(f"steps: at most {caps.max_steps} steps on this platform")
+    if len(definition.all_steps()) > caps.max_steps:
+        errors.append(f"steps: at most {caps.max_steps} steps on this platform, counting steps inside for_each")
     inputs: dict[str, WorkflowInput] = {}
     for index, item in enumerate(definition.inputs):
         if item.name in inputs:
             errors.append(f"inputs.{index}.name: '{item.name}' is used by another input")
         inputs.setdefault(item.name, item)
-    earlier: dict[str, dict[str, Any] | None] = {}  # step id -> its output schema (None when the step is unknown)
+    inside = {sub.id: step.id for step in definition.steps if step.type == "for_each" for sub in step.steps}
+    scope = _Scope(inputs, {}, inside)
+    ids: set[str] = set()
     for index, step in enumerate(definition.steps):
         where = f"steps.{index}"
-        if step.id in earlier:
-            errors.append(f"{where}.id: '{step.id}' is used by an earlier step")
-        output_schema = None
-        if step.type == "tool":
-            tool = registry.get(step.tool)
-            if tool is None:
-                errors.append(f"{where}.tool: unknown tool '{step.tool}'")
-            else:
-                errors += _check_step_input(where, step.input, f"tool '{tool.name}'", tool.input_schema(), inputs, earlier)
-                output_schema = tool.output_schema()
+        errors += _check_id(where, step.id, ids)
+        if step.type == "for_each":
+            step_errors, output_schema = _check_for_each(where, step, registry, caps, skills, scope, ids)
         else:
-            skill = skills(step.skill)
-            if skill is None:
-                errors.append(f"{where}.skill: no saved skill '{step.skill}'")
-            else:
-                input_model, output_model = skill_models(skill)
-                errors += _check_step_input(where, step.input, f"skill '{skill.slug}'", input_model.model_json_schema(),
-                                            inputs, earlier)
-                output_schema = output_model.model_json_schema()
-        earlier.setdefault(step.id, output_schema)
+            step_errors, output_schema = _check_call(where, step, registry, skills, scope)
+        errors += step_errors
+        scope.earlier.setdefault(step.id, output_schema)
     return errors
 
 
-def _check_step_input(
-    where: str, given: dict[str, Any], target: str, schema: dict[str, Any], inputs: dict[str, WorkflowInput],
-    earlier: dict[str, dict[str, Any] | None],
-) -> list[str]:
+def _check_id(where: str, step_id: str, ids: set[str]) -> list[str]:
+    if step_id in ids:
+        return [f"{where}.id: '{step_id}' is used by an earlier step"]
+    ids.add(step_id)
+    return []
+
+
+def _check_call(
+    where: str, step: ToolStep | SkillStep, registry: ToolRegistry, skills: SkillLookup, scope: _Scope
+) -> tuple[list[str], dict[str, Any] | None]:
+    """Errors in a tool or skill step, and the schema of its output (None when unknown)."""
+    errors, output_schema = [], None
+    if step.type == "tool":
+        tool = registry.get(step.tool)
+        if tool is None:
+            errors.append(f"{where}.tool: unknown tool '{step.tool}'")
+        else:
+            errors += _check_step_input(where, step.input, f"tool '{tool.name}'", tool.input_schema(), scope)
+            output_schema = tool.output_schema()
+    else:
+        skill = skills(step.skill)
+        if skill is None:
+            errors.append(f"{where}.skill: no saved skill '{step.skill}'")
+        else:
+            input_model, output_model = skill_models(skill)
+            errors += _check_step_input(where, step.input, f"skill '{skill.slug}'", input_model.model_json_schema(), scope)
+            output_schema = output_model.model_json_schema()
+    if step.when is not None:
+        errors += _check_reference(f"{where}.when.value", step.when.value, scope)
+        if output_schema is not None:  # skipped steps have no output
+            output_schema = _nullable(_inline(output_schema, output_schema))
+    return errors, output_schema
+
+
+def _check_for_each(
+    where: str, step: ForEachStep, registry: ToolRegistry, caps: Caps, skills: SkillLookup, scope: _Scope, ids: set[str]
+) -> tuple[list[str], dict[str, Any]]:
+    errors = []
+    if step.max_items > caps.max_items:
+        errors.append(f"{where}.max_items: at most {caps.max_items} on this platform")
+    item_schema: dict[str, Any] = {}
+    try:
+        reference = references.parse(step.items)
+    except references.InvalidReference as error:
+        reference, problem = None, str(error)
+    else:
+        problem = None if reference else "must be a reference to a list, e.g. $steps.<step id>.output.<field>"
+    if problem is None and reference.root == "input":
+        # A workflow input has a declared type but no schema for its items.
+        kinds, problem = _source_types(step.items, scope)
+        if problem is None and kinds is not None and not kinds <= {"array", "null"}:
+            problem = f"expected a list, got {_describe(kinds)}"
+    elif problem is None:
+        node, root, problem = _source_node(reference, scope)
+        if problem is None and node is not None:
+            kinds = _types(node, root)
+            if kinds is not None and not kinds <= {"array", "null"}:
+                problem = f"expected a list, got {_describe(kinds)}"
+            elif kinds is not None:
+                item_schema = _inline(_without_null(_deref(node, root), root).get("items", {}), root)
+    if problem:
+        errors.append(f"{where}.items: {problem}")
+    inner = _Scope(scope.inputs, dict(scope.earlier), scope.inside, item=item_schema)
+    outputs: dict[str, Any] = {}
+    for index, sub in enumerate(step.steps):
+        sub_where = f"{where}.steps.{index}"
+        errors += _check_id(sub_where, sub.id, ids)
+        sub_errors, sub_schema = _check_call(sub_where, sub, registry, skills, inner)
+        errors += sub_errors
+        inner.earlier.setdefault(sub.id, sub_schema)
+        # An item that failed has no output for the sub-steps it didn't finish.
+        outputs[sub.id] = _nullable(_inline(sub_schema, sub_schema)) if sub_schema is not None else {}
+    return errors, for_each_output_schema(item_schema, outputs)
+
+
+def for_each_output_schema(item_schema: dict[str, Any], outputs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The JSON Schema of a for_each step's output (see definitions.py)."""
+    return {"type": "object", "required": ["items", "succeeded", "failed"], "properties": {
+        "items": {"type": "array", "items": {"type": "object", "required": ["index", "item", "status", "error", "outputs"],
+                                             "properties": {
+            "index": {"type": "integer"},
+            "item": item_schema,
+            "status": {"type": "string", "enum": ["succeeded", "failed"]},
+            "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "outputs": {"type": "object", "properties": outputs},
+        }}},
+        "succeeded": {"type": "integer"},
+        "failed": {"type": "integer"},
+    }}
+
+
+def _check_step_input(where: str, given: dict[str, Any], target: str, schema: dict[str, Any], scope: _Scope) -> list[str]:
     errors = []
     properties = schema.get("properties", {})
     for name in sorted(set(schema.get("required", [])) - given.keys()):
@@ -164,29 +252,38 @@ def _check_step_input(
             errors.append(f"{field}: {target} has no input '{name}'")
             continue
         try:
-            source, problem = _source_types(value, inputs, earlier)
+            source, problem = _source_types(value, scope)
         except references.InvalidReference as error:
             errors.append(f"{field}: {error}")
             continue
         if problem:
             errors.append(f"{field}: {problem}")
             continue
-        target = _types(properties[name], schema)
-        if source is not None and target is not None and not _fits(source, target):
-            errors.append(f"{field}: expected {_describe(target)}, got {_describe(source)}")
+        expected = _types(properties[name], schema)
+        if source is not None and expected is not None and not _fits(source, expected):
+            errors.append(f"{field}: expected {_describe(expected)}, got {_describe(source)}")
     return errors
 
 
-def _source_types(
-    value: Any, inputs: dict[str, WorkflowInput], earlier: dict[str, dict[str, Any] | None]
-) -> tuple[set[str] | None, str | None]:
+def _check_reference(field: str, value: str, scope: _Scope) -> list[str]:
+    try:
+        reference = references.parse(value)
+    except references.InvalidReference as error:
+        return [f"{field}: {error}"]
+    if reference is None:
+        return [f"{field}: must be a reference, e.g. $steps.<step id>.output.<field>"]
+    _, problem = _source_types(value, scope)
+    return [f"{field}: {problem}"] if problem else []
+
+
+def _source_types(value: Any, scope: _Scope) -> tuple[set[str] | None, str | None]:
     """The JSON types `value` can produce (None when unknown), or a problem with the reference."""
     reference = references.parse(value)
     if reference is None:
         return {_json_type(references.literal(value))}, None
     if reference.root == "input":
         name, *rest = reference.path
-        item = inputs.get(name)
+        item = scope.inputs.get(name)
         if item is None:
             return None, f"no workflow input '{name}'"
         if rest and item.type not in ("array", "object"):
@@ -194,15 +291,54 @@ def _source_types(
         if rest:
             return None, None  # inside a free-form array or object: unknown until the run
         return {item.type} | (set() if item.required else {"null"}), None
-    if reference.step_id not in earlier:
-        return None, f"'{reference.step_id}' is not an earlier step"
-    schema = earlier[reference.step_id]
-    if schema is None:
-        return None, None  # its unknown tool or skill is already reported
-    node, problem = _walk(schema, reference.path)
+    node, root, problem = _source_node(reference, scope)
+    if problem or node is None:
+        return None, problem
+    return _types(node, root), None
+
+
+def _source_node(reference: references.Reference, scope: _Scope) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
+    """The schema node a reference points at and the root its $refs resolve against; None when unknown."""
+    if reference.root == "input":
+        name = reference.path[0]
+        if name not in scope.inputs:
+            return None, {}, f"no workflow input '{name}'"
+        return None, {}, None  # typed by _source_types; a free-form input's contents are unknown
+    if reference.root == "item":
+        if scope.item is None:
+            return None, {}, "$item is only available inside a for_each"
+        root, where = scope.item, "the for_each item"
+    else:
+        if reference.step_id not in scope.earlier:
+            outer = scope.inside.get(reference.step_id)
+            if outer is not None:
+                return None, {}, (f"'{reference.step_id}' is inside for_each '{outer}'; use "
+                                  f"$steps.{outer}.output.items")
+            return None, {}, f"'{reference.step_id}' is not an earlier step"
+        root, where = scope.earlier[reference.step_id], f"the output of step '{reference.step_id}'"
+        if root is None:
+            return None, {}, None  # its unknown tool or skill is already reported
+    node, problem = _walk(root, reference.path)
     if problem:
-        return None, f"{problem} in the output of step '{reference.step_id}'"
-    return _types(node, schema), None
+        return None, root, f"{problem} in {where}"
+    return node, root, None
+
+
+def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+def _inline(node: Any, root: dict[str, Any], depth: int = 0) -> Any:
+    """`node` with every $ref replaced by its definition from `root`, so it can be embedded in another schema."""
+    if depth > 20:
+        return {}  # a recursive model: leave it untyped rather than loop
+    if isinstance(node, list):
+        return [_inline(item, root, depth + 1) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        return _inline(_deref(node, root), root, depth + 1)
+    return {key: _inline(value, root, depth + 1) for key, value in node.items() if key != "$defs"}
 
 
 def _deref(node: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
@@ -218,8 +354,12 @@ def _without_null(node: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
 
 
 def _walk(schema: dict[str, Any], path: tuple[str, ...]) -> tuple[dict[str, Any], str | None]:
-    node = schema
+    """The schema node at `path`. A field read through a value that may be null (a skipped step's output, a sub-step
+    output of a failed item) may itself be null, since references resolve a missing parent to null."""
+    node, through_null = schema, False
     for segment in path:
+        kinds = _types(node, schema)
+        through_null = through_null or (kinds is not None and "null" in kinds)
         node = _without_null(_deref(node, schema), schema)
         if "anyOf" in node or "oneOf" in node:
             return {}, None  # one of several shapes: which fields exist is only known at run time
@@ -235,7 +375,7 @@ def _walk(schema: dict[str, Any], path: tuple[str, ...]) -> tuple[dict[str, Any]
             return {}, None  # free-form: unknown until the run
         else:
             return {}, f"no field '{segment}'"
-    return node, None
+    return (_nullable(node) if through_null else node), None
 
 
 def _types(node: dict[str, Any], root: dict[str, Any]) -> set[str] | None:

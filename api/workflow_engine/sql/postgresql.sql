@@ -39,8 +39,10 @@ CREATE TABLE wf_runs (
 	tokens_used INTEGER NOT NULL, 
 	cancel_requested BOOLEAN NOT NULL, 
 	error TEXT, 
+	rerun_of INTEGER, 
 	CONSTRAINT pk_wf_runs PRIMARY KEY (id), 
-	CONSTRAINT fk_wf_runs_workflow_version_id FOREIGN KEY(workflow_version_id) REFERENCES wf_definition_versions (id)
+	CONSTRAINT fk_wf_runs_workflow_version_id FOREIGN KEY(workflow_version_id) REFERENCES wf_definition_versions (id), 
+	CONSTRAINT fk_wf_runs_rerun_of FOREIGN KEY(rerun_of) REFERENCES wf_runs (id)
 );
 
 CREATE INDEX ix_wf_runs_status_id ON wf_runs (status, id);
@@ -58,6 +60,7 @@ CREATE TABLE wf_step_results (
 	error TEXT, 
 	tokens_used INTEGER NOT NULL, 
 	model VARCHAR(200), 
+	reused_from INTEGER, 
 	started_at TIMESTAMP WITH TIME ZONE NOT NULL, 
 	finished_at TIMESTAMP WITH TIME ZONE, 
 	CONSTRAINT pk_wf_step_results PRIMARY KEY (id), 

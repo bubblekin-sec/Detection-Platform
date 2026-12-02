@@ -1,4 +1,4 @@
-import type { Observable, PipelineRun, StageResult } from './api'
+import type { Observable, PipelineRun, StageResult, WorkerStatus } from './api'
 import { groupByField, isActive, tokens, type ArticleRun } from './articleRun'
 
 /** Interruptions that need the reviewer's attention: a missing or stopped worker, a failure, a load error. */
@@ -11,45 +11,16 @@ export function RunBanners({ state }: { state: ArticleRun }) {
           {error}
         </p>
       )}
-      {run?.status === 'running' && workerGone && (
-        <div className="run-queued">
-          <p className="banner banner-error" role="alert">
-            <strong>The worker processing this run stopped</strong> during {run.current_step ?? 'its first step'}. Cancel
-            it and run detection again (a new worker also fails it when it starts).
-          </p>
-          <button type="button" className="secondary" onClick={cancel} disabled={cancelling}>
-            Cancel run
-          </button>
-        </div>
-      )}
-      {run?.status === 'queued' && (
-        <div className="run-queued">
-          {workerGone ? (
-            <div className="banner banner-info" role="status">
-              <p>
-                <strong>No worker is running</strong>, so this run is waiting. Start one, then it begins on its own:
-              </p>
-              <ul>
-                <li>
-                  in <code>api/</code>: <code>uv run python -m app.worker</code> (add <code>--once</code> to stop when the
-                  queue is empty)
-                </li>
-                <li>
-                  or in the repo root: <code>docker compose --profile worker up -d</code>
-                </li>
-              </ul>
-            </div>
-          ) : (
-            <p className="muted" role="status">
-              {worker?.alive && worker.running > 0
-                ? 'Queued. The worker is busy and will pick this one up when it is free.'
-                : 'Queued. Waiting for the worker…'}
-            </p>
-          )}
-          <button type="button" className="secondary" onClick={cancel} disabled={cancelling}>
-            Cancel run
-          </button>
-        </div>
+      {run && (
+        <WorkerBanners
+          status={run.status}
+          step={run.current_step ?? 'its first step'}
+          worker={worker}
+          workerGone={workerGone}
+          cancelling={cancelling}
+          onCancel={cancel}
+          afterCancel="run detection again"
+        />
       )}
       {run?.status === 'failed' && (
         <p className="banner banner-error" role="alert">
@@ -57,6 +28,72 @@ export function RunBanners({ state }: { state: ArticleRun }) {
         </p>
       )}
     </>
+  )
+}
+
+/**
+ * A queued run waiting for a worker (or with none running), and a running run whose worker stopped, each with Cancel.
+ * Shared by detection runs and workflow runs.
+ */
+export function WorkerBanners({
+  status,
+  step,
+  worker,
+  workerGone,
+  cancelling,
+  onCancel,
+  afterCancel,
+}: {
+  status: string
+  step: string // the step the run is at, as people read it
+  worker: WorkerStatus | null
+  workerGone: boolean
+  cancelling: boolean
+  onCancel: () => void
+  afterCancel: string // what to do once it is cancelled, e.g. "run detection again"
+}) {
+  if (status === 'running' && workerGone) {
+    return (
+      <div className="run-queued">
+        <p className="banner banner-error" role="alert">
+          <strong>The worker processing this run stopped</strong> during {step}. Cancel it and {afterCancel} (a new
+          worker also fails it when it starts).
+        </p>
+        <button type="button" className="secondary" onClick={onCancel} disabled={cancelling}>
+          Cancel run
+        </button>
+      </div>
+    )
+  }
+  if (status !== 'queued') return null
+  return (
+    <div className="run-queued">
+      {workerGone ? (
+        <div className="banner banner-info" role="status">
+          <p>
+            <strong>No worker is running</strong>, so this run is waiting. Start one, then it begins on its own:
+          </p>
+          <ul>
+            <li>
+              in <code>api/</code>: <code>uv run python -m app.worker</code> (add <code>--once</code> to stop when the
+              queue is empty)
+            </li>
+            <li>
+              or in the repo root: <code>docker compose --profile worker up -d</code>
+            </li>
+          </ul>
+        </div>
+      ) : (
+        <p className="muted" role="status">
+          {worker?.alive && worker.running > 0
+            ? 'Queued. The worker is busy and will pick this one up when it is free.'
+            : 'Queued. Waiting for the worker…'}
+        </p>
+      )}
+      <button type="button" className="secondary" onClick={onCancel} disabled={cancelling}>
+        Cancel run
+      </button>
+    </div>
   )
 }
 

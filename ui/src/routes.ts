@@ -6,6 +6,7 @@ export type Route =
   | { page: 'articles' }
   | { page: 'article'; id: number }
   | { page: 'review' }
+  | { page: 'workflow-run'; id: number }
   | { page: 'not-found' }
 
 /** Path without a trailing slash (except the root). */
@@ -20,6 +21,8 @@ export function route(path: string): Route {
   if (path === '/review') return { page: 'review' }
   const article = /^\/articles\/(\d+)$/.exec(path)
   if (article) return { page: 'article', id: Number(article[1]) }
+  const run = /^\/workflow-runs\/(\d+)$/.exec(path)
+  if (run) return { page: 'workflow-run', id: Number(run[1]) }
   return { page: 'not-found' }
 }
 
@@ -33,4 +36,11 @@ export function followLink(event: MouseEvent<HTMLAnchorElement>, go: () => void)
   }
   event.preventDefault()
   go()
+}
+
+/** Scroll an element into view (instantly when the reader prefers reduced motion) and move focus to it. */
+export function reveal(element: HTMLElement) {
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  element.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' })
+  element.focus({ preventScroll: true })
 }

@@ -279,3 +279,84 @@ export interface Dashboard {
   }
 }
 export const updateRule = (id: string, body: RuleUpdate) => request<RuleDetail>('PATCH', `/api/rules/${id}`, body)
+
+// Workflow runs (api/app/workflows/router.py). The engine's statuses; `partially_succeeded` means some for_each items
+// failed and the rest succeeded.
+export type WorkflowRunStatus = 'queued' | 'running' | 'succeeded' | 'partially_succeeded' | 'failed' | 'cancelled'
+export type WorkflowStepStatus = 'running' | 'succeeded' | 'partially_succeeded' | 'failed' | 'skipped'
+
+export interface WorkflowStep {
+  step_id: string
+  item_key: string // '' outside a for_each, else the item's index
+  status: WorkflowStepStatus
+  output: unknown
+  error: string | null
+  tokens_used: number
+  model: string | null
+  reused_from: number | null // copied from this earlier run by a re-run
+  started_at: string
+  finished_at: string | null
+}
+
+export interface WorkflowRunSummary {
+  id: number
+  workflow: string
+  workflow_version: number
+  status: WorkflowRunStatus
+  input: Record<string, unknown>
+  queued_at: string
+  started_at: string | null
+  finished_at: string | null
+  current_step: string | null
+  tokens_used: number
+  token_budget: number
+  error: string | null
+  rerun_of: number | null
+}
+
+export interface WorkflowRun extends WorkflowRunSummary {
+  skill_versions: Record<string, number>
+  started_by: string
+  cancel_requested: boolean
+  steps: WorkflowStep[]
+}
+
+export type CoverageVerdict = 'covered' | 'partially_covered' | 'not_covered' | 'not_assessed'
+
+/** The `coverage_report` tool's output (api/workflow_engine/coverage.py). */
+export interface CoverageReport {
+  behaviours: {
+    index: number
+    summary: string
+    quote: string
+    techniques: string[]
+    platform: string | null
+    verdict: CoverageVerdict
+    reason: string | null
+    rules: {
+      id: string
+      title: string
+      query_language: string
+      techniques: string[]
+      coverage: 'full' | 'partial'
+      reason: string
+    }[]
+    candidates: number
+    dropped_rules: string[]
+    adjusted: string | null
+  }[]
+  techniques: { id: string; verdict: CoverageVerdict; behaviours: number[]; unassessed: number; rules: string[] }[]
+  counts: Record<CoverageVerdict, number>
+}
+
+export const COVERAGE_WORKFLOW = 'article-coverage'
+export const listWorkflowRuns = (workflow: string, articleId?: number) =>
+  request<WorkflowRunSummary[]>(
+    'GET',
+    `/api/workflow-runs?workflow=${encodeURIComponent(workflow)}${articleId === undefined ? '' : `&article_id=${articleId}`}`,
+  )
+export const getWorkflowRun = (id: number) => request<WorkflowRun>('GET', `/api/workflow-runs/${id}`)
+export const startWorkflowRun = (workflow: string, input: Record<string, unknown>) =>
+  request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(workflow)}/runs`, { input })
+export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
+export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)

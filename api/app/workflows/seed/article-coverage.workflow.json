@@ -1,0 +1,23 @@
+{
+  "kind": "workflow",
+  "slug": "article-coverage",
+  "name": "Article coverage",
+  "description": "Extracts an article's detectable behaviours, finds catalog rules for each by technique and by description, judges whether those rules would fire, and reports coverage per behaviour and per technique. A behaviour whose judging fails shows as not assessed; re-run the run to try those again.",
+  "inputs": [{"name": "article_id", "type": "integer", "description": "The article to assess."}],
+  "limits": {"token_budget": 400000},
+  "steps": [
+    {"id": "article", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.article_id"}},
+    {"id": "extract", "type": "skill", "skill": "extract-behaviours",
+     "input": {"title": "$steps.article.output.title", "text": "$steps.article.output.text"}},
+    {"id": "quotes", "type": "tool", "tool": "verify_quotes",
+     "input": {"text": "$steps.article.output.text", "items": "$steps.extract.output.behaviours"}},
+    {"id": "techniques", "type": "tool", "tool": "check_techniques", "input": {"items": "$steps.quotes.output.verified"}},
+    {"id": "assess", "type": "for_each", "items": "$steps.techniques.output.items", "max_items": 40, "steps": [
+      {"id": "candidates", "type": "tool", "tool": "catalog_candidates",
+       "input": {"techniques": "$item.techniques", "text": "$item.summary", "limit": 8, "technique_limit": 40}},
+      {"id": "judge", "type": "skill", "skill": "judge-coverage",
+       "input": {"behaviour": "$item", "candidates": "$steps.candidates.output.candidates"}}
+    ]},
+    {"id": "report", "type": "tool", "tool": "coverage_report", "input": {"assessment": "$steps.assess.output"}}
+  ]
+}

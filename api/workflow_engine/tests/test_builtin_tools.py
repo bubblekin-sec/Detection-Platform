@@ -106,6 +106,19 @@ def test_catalog_candidates_say_how_each_rule_relates_to_the_technique_asked():
     assert [(c.id, c.relation) for c in by_text] == [("DET-4", "exact"), ("DET-5", "text")]
 
 
+def test_a_technique_limit_keeps_the_closest_matches_so_a_broad_technique_cannot_flood_the_next_step():
+    catalog = InMemoryCatalog([entry(f"SUB-{n}", ["T1059.001"]) for n in range(70)] + [entry("PARENT", ["T1059"])])
+    candidates = catalog_candidates_with(catalog)
+
+    everything = candidates(CatalogCandidatesInput(techniques=["T1059"]), CONTEXT).candidates
+    capped = candidates(CatalogCandidatesInput(techniques=["T1059"], technique_limit=40), CONTEXT).candidates
+
+    assert len(everything) == 71
+    assert len(capped) == 40
+    assert capped[0].id == "PARENT"  # the exact match first, then sub-techniques in catalog order
+    assert [c.id for c in capped[1:4]] == ["SUB-0", "SUB-1", "SUB-2"]
+
+
 def test_quotes_copied_with_escaped_ampersands_and_text_that_really_contains_entities_are_both_found():
     text = "Ran cmd /c whoami && net user, then echoed 1 &lt; 2 from an HTML-escaped post."
     items = [{"quote": "whoami &amp;&amp; net user"}, {"quote": "echoed 1 &lt; 2"}]

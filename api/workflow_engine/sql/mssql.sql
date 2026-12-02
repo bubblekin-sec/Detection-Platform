@@ -41,8 +41,10 @@ CREATE TABLE wf_runs (
 	tokens_used INTEGER NOT NULL, 
 	cancel_requested BIT NOT NULL, 
 	error NVARCHAR(max) NULL, 
+	rerun_of INTEGER NULL, 
 	CONSTRAINT pk_wf_runs PRIMARY KEY (id), 
-	CONSTRAINT fk_wf_runs_workflow_version_id FOREIGN KEY(workflow_version_id) REFERENCES wf_definition_versions (id)
+	CONSTRAINT fk_wf_runs_workflow_version_id FOREIGN KEY(workflow_version_id) REFERENCES wf_definition_versions (id), 
+	CONSTRAINT fk_wf_runs_rerun_of FOREIGN KEY(rerun_of) REFERENCES wf_runs (id)
 )
 GO
 
@@ -63,6 +65,7 @@ CREATE TABLE wf_step_results (
 	error NVARCHAR(max) NULL, 
 	tokens_used INTEGER NOT NULL, 
 	model NVARCHAR(200) NULL, 
+	reused_from INTEGER NULL, 
 	started_at DATETIMEOFFSET NOT NULL, 
 	finished_at DATETIMEOFFSET NULL, 
 	CONSTRAINT pk_wf_step_results PRIMARY KEY (id), 

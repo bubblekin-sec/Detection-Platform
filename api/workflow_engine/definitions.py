@@ -6,13 +6,24 @@ shape, and `validation.validate_workflow` is the only place that decides whether
 Step inputs are literals or references:
   "$input.<name>[.<path>]"                 a value the run was started with
   "$steps.<step id>.output[.<path>]"       the output of an earlier step
+  "$item[.<path>]"                         inside a for_each: the item being processed
 A literal string that starts with "$" is written with "$$" ("$$5" means the text "$5"). References are recognised
 only as whole top-level input values, never inside lists or objects.
+
+Control flow (format version 1 since slice 3):
+  for_each   runs its sub-steps once per item of a list, one item at a time. A failed item doesn't stop the run: the
+             item is recorded as failed, the rest carry on, and the run ends `partially_succeeded`. Its output is
+             {"items": [{"index", "item", "status", "error", "outputs": {sub-step id: output}}], "succeeded", "failed"}.
+  when       on a tool or skill step: run it only when a referenced value is (or is not) one of some literals,
+             otherwise record it `skipped` with no output. A step that may be skipped has an output that may be null.
+Step ids are unique across the whole workflow, sub-steps included. A sub-step can reference earlier steps outside
+its for_each and earlier sub-steps of the same item; steps after the for_each reach sub-step outputs only through
+the for_each's output.
 """
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 FORMAT_VERSION = 1
 
@@ -55,6 +66,35 @@ class Limits(_Strict):
     token_budget: int = Field(default=100_000, ge=1)
 
 
+Scalar = str | int | float | bool | None
+
+
+class Condition(_Strict):
+    """Run the step only when `value` (a reference) is one of `in`, or is none of `not_in`. Exactly one of the two."""
+
+    value: str = Field(description="A reference, e.g. \"$steps.judge.output.verdict\".")
+    in_: list[Scalar] | None = Field(default=None, alias="in", min_length=1, max_length=50)
+    not_in: list[Scalar] | None = Field(default=None, min_length=1, max_length=50)
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    @model_validator(mode="after")
+    def _one_operator(self) -> "Condition":
+        if (self.in_ is None) == (self.not_in is None):
+            raise ValueError("give exactly one of 'in' and 'not_in'")
+        return self
+
+    def holds(self, value: Any) -> bool:
+        if self.in_ is not None:
+            return any(_same(value, option) for option in self.in_)
+        return not any(_same(value, option) for option in self.not_in)
+
+
+def _same(a: Any, b: Any) -> bool:
+    # JSON equality: true is not 1.
+    return type(a) is type(b) and a == b if isinstance(a, bool) or isinstance(b, bool) else a == b
+
+
 class ToolStep(_Strict):
     """Runs one registered tool. Tools are code in the repository; definitions only choose and wire them."""
 
@@ -62,6 +102,7 @@ class ToolStep(_Strict):
     type: Literal["tool"]
     tool: Identifier
     input: dict[str, Any] = Field(default_factory=dict)
+    when: Condition | None = None
 
 
 class SkillStep(_Strict):
@@ -72,10 +113,23 @@ class SkillStep(_Strict):
     type: Literal["skill"]
     skill: Slug
     input: dict[str, Any] = Field(default_factory=dict)
+    when: Condition | None = None
 
 
-# for_each and condition steps join this union in slice 3 (docs/plans/workflow-builder.md).
-Step = Annotated[ToolStep | SkillStep, Field(discriminator="type")]
+SubStep = Annotated[ToolStep | SkillStep, Field(discriminator="type")]
+
+
+class ForEachStep(_Strict):
+    """Runs `steps` once per item of the list `items` refers to, one item at a time. No nesting in format version 1."""
+
+    id: Identifier
+    type: Literal["for_each"]
+    items: str = Field(description="A reference to a list, e.g. \"$steps.extract.output.behaviours\".")
+    max_items: int = Field(default=50, ge=1, description="The step fails when the list is longer than this.")
+    steps: list[SubStep] = Field(min_length=1)
+
+
+Step = Annotated[ToolStep | SkillStep | ForEachStep, Field(discriminator="type")]
 
 
 class SkillLimits(_Strict):
@@ -104,7 +158,7 @@ class SkillDefinition(_Strict):
     limits: SkillLimits = Field(default_factory=SkillLimits)
 
     def document(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
 class WorkflowDefinition(_Strict):
@@ -119,8 +173,19 @@ class WorkflowDefinition(_Strict):
     steps: list[Step] = Field(min_length=1)
 
     def document(self) -> dict[str, Any]:
-        """The canonical stored form: every default filled in, so equal workflows store equal documents."""
-        return self.model_dump(mode="json")
+        """The canonical stored form: every default filled in, so equal workflows store equal documents. Unset optional
+        fields (`when`, a condition's unused operator) are left out, so documents saved before they existed are
+        unchanged."""
+        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    def all_steps(self) -> list[ToolStep | SkillStep | ForEachStep]:
+        """Every step in document order, each for_each followed by its sub-steps."""
+        flat: list[ToolStep | SkillStep | ForEachStep] = []
+        for step in self.steps:
+            flat.append(step)
+            if step.type == "for_each":
+                flat.extend(step.steps)
+        return flat
 
     def skills(self) -> list[str]:
-        return list(dict.fromkeys(step.skill for step in self.steps if step.type == "skill"))
+        return list(dict.fromkeys(step.skill for step in self.all_steps() if step.type == "skill"))

@@ -4,9 +4,10 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 2 of 9.** Workflows of `tool` and `skill` steps can be defined, validated, versioned, queued, run,
-cancelled and inspected. Built-in tools verify quotes, check ATT&CK technique ids and search a detection catalog.
-`for_each`, `condition`, agent steps and the assistant tool set are not built yet (see "What is not here yet").
+Status: **slice 3 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
+queued, run, cancelled, inspected and re-run from their failed steps. A tool or skill step can carry a `when`
+condition. Built-in tools verify quotes, check ATT&CK technique ids, search a detection catalog and build a coverage
+report. Agent steps and the assistant tool set are not built yet (see "What is not here yet").
 
 ## What this package is
 
@@ -15,6 +16,21 @@ steps' outputs. A step either calls a registered **tool** (a Python function wit
 or a saved **skill** (instructions for one structured model call, with a JSON Schema subset for its input and output;
 `schemas.py`). The engine validates documents, stores them as immutable versions, queues runs (pinning the skill
 versions each uses), and executes them step by step, recording each step's output, error, token use and model.
+
+Two kinds of control flow, both in format version 1:
+
+- A `for_each` step (`{"id", "type": "for_each", "items": "<reference to a list>", "max_items": 50, "steps": [...]}`)
+  runs its tool and skill sub-steps once per item, in order. Inside it, `$item` (or `$item.<path>`) is the current
+  item, and `$steps.<sub-step id>.output` is that sub-step's output for the same item. Sub-steps can't nest another
+  `for_each`. One item failing doesn't stop the others; its error is recorded and the step ends
+  `partially_succeeded`. Its output is `{"items": [{"index", "item", "status", "error", "outputs": {<sub-step id>:
+  output}}], "succeeded", "failed"}`, and later steps use it as `$steps.<for_each id>.output.items`. More items than
+  `max_items` (a missing list counts as empty) fails the step.
+- `when` on a tool or skill step: `{"value": "<reference>", "in": [...]}` or `{"value": ..., "not_in": [...]}`, exactly
+  one of the two. The step runs only if the value is (or isn't) one of the listed JSON values; `true` never equals
+  `1`. A skipped step's output is `null`, so validation treats every reference to it as possibly null.
+
+Step ids are unique across the whole workflow, sub-steps included.
 
 It depends only on the Python standard library, `pydantic` (v2) and `sqlalchemy` (2.x). `tests/test_package.py`
 fails if any other import appears, including one from the host application.
@@ -26,7 +42,8 @@ fails if any other import appears, including one from the host application.
 | `schemas.py` | The JSON Schema subset skills use, and pydantic models built from it |
 | `ports.py` | `ModelClient` and `CatalogProvider`: what the host implements |
 | `registry.py` | `ToolRegistry`, `Tool`, `ToolContext` (`record_tokens`), `ToolError` |
-| `builtin_tools.py` | `verify_quotes`, `check_techniques`, `catalog_candidates`; `register_builtin_tools` |
+| `builtin_tools.py` | `verify_quotes`, `check_techniques`, `catalog_candidates`, `coverage_report`; `register_builtin_tools` |
+| `coverage.py` | `coverage_report`: checks a judge's verdicts against the rules it was shown and rolls them up by technique |
 | `catalog.py` | `CatalogEntry`, `InMemoryCatalog`, `load_json_catalog` (technique and text search) |
 | `attack/` | MITRE ATT&CK Enterprise technique ids (trimmed data file, its notice, and `build.py` to refresh it) |
 | `quotes.py` | `FoldedText`: case-insensitive, whitespace-collapsed quote finding with UTF-16 offsets |
@@ -41,17 +58,20 @@ fails if any other import appears, including one from the host application.
    change inside it seems necessary, the need almost always belongs in the host's adapter code instead.
 2. **Create the tables.** The engine's tests build their tables from the scripts in `sql/`, so those are exactly what
    was tested.
-   - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py` and
-     `0012_workflow_skill_pins_and_step_model.py`, set their `revision` and `down_revision` to fit the host's history,
-     and add `workflow_engine.store.EngineBase.metadata` to `target_metadata` in the host's `env.py` (a list is
-     accepted).
+   - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`,
+     `0012_workflow_skill_pins_and_step_model.py` and `0013_workflow_reruns.py`, set their `revision` and
+     `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
+     `target_metadata` in the host's `env.py` (a list is accepted).
    - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
-     on a database without the tables. They always create the latest schema. A database created from slice 1's
-     script needs slice 2's two columns added instead:
-     - SQL Server: `ALTER TABLE wf_runs ADD skill_versions NVARCHAR(max) NULL;` and
+     on a database without the tables. They always create the latest schema. A database created from an earlier
+     slice's script needs the later columns added instead, in order:
+     - Slice 2, SQL Server: `ALTER TABLE wf_runs ADD skill_versions NVARCHAR(max) NULL;` and
        `ALTER TABLE wf_step_results ADD model NVARCHAR(200) NULL;`
-     - PostgreSQL: `ALTER TABLE wf_runs ADD COLUMN skill_versions JSON;` and
+     - Slice 2, PostgreSQL: `ALTER TABLE wf_runs ADD COLUMN skill_versions JSON;` and
        `ALTER TABLE wf_step_results ADD COLUMN model VARCHAR(200);`
+     - Slice 3, both: `ALTER TABLE wf_runs ADD rerun_of INTEGER NULL;`,
+       `ALTER TABLE wf_runs ADD CONSTRAINT fk_wf_runs_rerun_of FOREIGN KEY (rerun_of) REFERENCES wf_runs (id);` and
+       `ALTER TABLE wf_step_results ADD reused_from INTEGER NULL;` (PostgreSQL also accepts `ADD COLUMN`).
 3. **Register tools.** Build one `ToolRegistry` at start-up.
    - Call `register_builtin_tools(registry, catalog=..., attack=...)` (step 4 for the catalog).
    - Register the host's own tools. A tool is `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise
@@ -83,6 +103,11 @@ fails if any other import appears, including one from the host application.
      immediate for a queued run, and for a running one whose runner is gone (when you pass a liveness check, step 9).
      Otherwise it sets `cancel_requested` and the run stops before its next step; a request during the last step is
      too late and the run ends `succeeded`.
+   - `POST /api/workflow-runs/{id}/rerun`: `store.queue_rerun` (202). It raises `LookupError` for an unknown run and
+     `NotRerunnable` (a 409, with a message for people) unless the run is `failed`, `cancelled` or
+     `partially_succeeded`. See "Run and step statuses".
+   - `GET /api/workflow-runs?workflow=<slug>`: the newest runs of one workflow, for a run list. The source repository
+     also filters on one run input field (`article_id`) in Python, because JSON columns are never queried by path.
    - `GET /api/workflow-schema`: serve `generate.json_schema()`. (Not under `/api/workflows/`, where it would hide
      a workflow whose slug is `schema`.)
 8. **Supply identity.** `save_workflow`/`save_skill(author=...)` and `queue_run(started_by=...)` take plain strings.
@@ -104,7 +129,8 @@ fails if any other import appears, including one from the host application.
    - A separate worker process is the durable choice. Any number of runners may share the queue: the claim locks the
      row and skips locked rows (`FOR UPDATE SKIP LOCKED` on PostgreSQL, `WITH (UPDLOCK, ROWLOCK, READPAST)` on
      SQL Server), and `tests/test_store.py` proves two runners never claim the same run on both databases.
-10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=...)` for validation, and the
+10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...)` for
+    validation (`max_steps` counts sub-steps; `max_items` bounds each `for_each`'s `max_items`, default 100), and the
     same budget maximum when queueing.
 11. **Run the engine's tests** against the host's database (below).
 
@@ -121,6 +147,46 @@ fails if any other import appears, including one from the host application.
 - Tokens billed for an unusable reply (refusal, token limit, wrong shape) count too: raise `ModelError` with
   `input_tokens` and `output_tokens` when the provider reported them.
 - A skill's output is validated against its schema by the model client and again by the engine before it is stored.
+
+## Run and step statuses
+
+| Status | Run | Step |
+| --- | --- | --- |
+| `queued` | Waiting for a runner | |
+| `running` | Claimed by a runner | Executing |
+| `succeeded` | Every step succeeded or was skipped | Done |
+| `partially_succeeded` | Finished, but at least one `for_each` item failed | A `for_each` with at least one failed item |
+| `failed` | A step failed (the run stops there), its token budget ran out before a step, or the runner died or stalled | Error recorded |
+| `cancelled` | Cancelled while queued, or before its next step | |
+| `skipped` | | Its `when` condition did not hold |
+
+The statuses are at most 20 characters, the width of the indexed status columns.
+
+`store.queue_rerun` re-runs a `failed`, `cancelled` or `partially_succeeded` run as a new run: same workflow version,
+input and pinned skill versions, a fresh token budget, and `rerun_of` set to the earlier run. The runner copies each
+step (and each `for_each` item's sub-step) that succeeded or was skipped last time instead of executing it again,
+records `reused_from` on the copy and charges it no tokens. Once one step executes again, every later step at the
+same level (or later in the same item) executes too, because its inputs may have changed. A `for_each` step's own
+row is always rebuilt from its items. Re-running a re-run works the same way, so failed items can be retried until
+they succeed.
+
+## Coverage
+
+`coverage_report` turns a `for_each` that searched the catalog (`catalog_candidates`) and judged each behaviour (a
+skill like the source repository's `judge-coverage`) into a report. It calls no model. It:
+
+- drops any rule id the judge cited but was not shown for that behaviour (`dropped_rules`);
+- lowers a verdict the remaining rules don't support: `covered` needs a rule judged `full`, `partially_covered` at
+  least one rule (`adjusted` says why);
+- marks a behaviour whose item failed `not_assessed`, with the error as its reason;
+- rolls behaviours up by technique, with `unassessed` counting behaviours left out of a technique's verdict.
+
+The sub-step ids default to `candidates` and `judge`; pass `candidates_step` and `judge_step` when a workflow names
+them differently. Set `catalog_candidates`' `technique_limit` when its output feeds a step with a size limit: a broad
+technique can match hundreds of rules in a real catalog, and the judge accepts at most 60 candidates (`article-coverage`
+asks for at most 40 technique matches plus 8 text matches). The source repository's `article-coverage` workflow is the complete example, and
+`api/app/workflows/evaluation.py` with `eval/coverage-cases.json` measures how often the judge agrees with expected
+verdicts (it runs a real model, so it costs money).
 
 ## ATT&CK data
 
@@ -168,8 +234,6 @@ no system driver.
 
 Planned, in order, with the document format extended rather than changed:
 
-- `for_each` and `condition` steps, `succeeded_with_errors`, re-running from failed steps, and the coverage judging
-  skill.
 - `DraftSink` (where drafted rules go for review).
 - Agent steps (tool calling with turn and token limits).
 - An assistant tool set: functions with JSON schemas that a chat assistant registers to draft and validate workflows.

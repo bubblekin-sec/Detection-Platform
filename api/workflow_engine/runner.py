@@ -19,13 +19,13 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from workflow_engine import references
-from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
+from workflow_engine.definitions import ForEachStep, SkillDefinition, SkillStep, ToolStep, WorkflowDefinition
 from workflow_engine.ports import ModelClient, ModelError
 from workflow_engine.quotes import escape_markup
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
 from workflow_engine.store import (
-    CANCELLED, FAILED, RUNNING, SUCCEEDED, DefinitionVersion, Run, RunnerAlive, StepResult, claim_next_run,
-    close_open_steps, fail_orphaned_runs, fail_stalled_runs,
+    CANCELLED, FAILED, PARTIALLY_SUCCEEDED, RUNNING, SKIPPED, SUCCEEDED, DefinitionVersion, Run, RunnerAlive,
+    StepResult, claim_next_run, close_open_steps, fail_orphaned_runs, fail_stalled_runs, step_results,
 )
 from workflow_engine.validation import pydantic_errors, skill_models
 
@@ -116,13 +116,29 @@ class _Owner:
             session.commit()
             return run.token_budget - run.tokens_used
 
-    def start_step(self, step_id: str, position: int) -> int:
+    def start_step(self, step_id: str, position: int, item_key: str = "") -> int:
         with self.session_factory() as session:
-            result = StepResult(run_id=self.run_id, step_id=step_id, item_key="", position=position, status=RUNNING,
-                                tokens_used=0, started_at=self.clock())
+            result = StepResult(run_id=self.run_id, step_id=step_id, item_key=item_key, position=position,
+                                status=RUNNING, tokens_used=0, started_at=self.clock())
             session.add(result)
             session.commit()
             return result.id
+
+    def _record(self, **values: Any) -> None:
+        """Insert a step result that is already finished (skipped or reused), while this runner owns the run."""
+        with self.session_factory() as session:
+            now = self.clock()
+            self.update_run(session, heartbeat_at=now)
+            session.add(StepResult(run_id=self.run_id, tokens_used=0, started_at=now, finished_at=now, **values))
+            session.commit()
+
+    def skip_step(self, step_id: str, item_key: str, position: int) -> None:
+        self._record(step_id=step_id, item_key=item_key, position=position, status=SKIPPED, output=None)
+
+    def copy_step(self, step_id: str, item_key: str, position: int, status: str, output: Any, model: str | None,
+                  source_run: int | None) -> None:
+        self._record(step_id=step_id, item_key=item_key, position=position, status=status, output=output, model=model,
+                     reused_from=source_run)
 
     def end_step(self, result_id: int, status: str, output: Any, error: str | None, context: ToolContext) -> None:
         with self.session_factory() as session:
@@ -155,6 +171,27 @@ class _Owner:
             pass
 
 
+class _Stop(Exception):
+    """The run must end now (cancelled, budget spent, or a step outside a for_each failed)."""
+
+    def __init__(self, status: str, error: str):
+        super().__init__(error)
+        self.status, self.error = status, error
+
+
+@dataclass
+class _Run:
+    owner: _Owner
+    registry: ToolRegistry
+    model: ModelClient | None
+    skills: dict[str, SkillDefinition]
+    run_input: dict[str, Any]
+    # From the run this one re-runs: (step id, item key) -> (status, output, model) of steps that succeeded or were
+    # skipped there. Empty for a first run.
+    reusable: dict[tuple[str, str], tuple[str, Any, str | None]]
+    source_run: int | None
+
+
 def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -> None:
     with owner.session_factory() as session:
         run = session.get(Run, owner.run_id)
@@ -163,27 +200,109 @@ def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -
         run_input = dict(run.input or {})
         skills = {slug: SkillDefinition.model_validate(session.get(DefinitionVersion, version_id).document)
                   for slug, version_id in (run.skill_versions or {}).items()}
+        loops = {step.id for step in definition.steps if step.type == "for_each"}
+        reusable = {} if run.rerun_of is None else {
+            (result.step_id, result.item_key): (result.status, result.output, result.model)
+            for result in step_results(session, run.rerun_of)
+            if result.status in (SUCCEEDED, SKIPPED) and result.step_id not in loops  # a for_each is always rebuilt
+        }
+    context = _Run(owner, registry, model, skills, run_input, reusable, run.rerun_of)
     outputs: dict[str, Any] = {}
-    for position, step in enumerate(definition.steps):
-        allowance = owner.before_step(step.id)
-        if isinstance(allowance, tuple):
-            owner.finish(*allowance)
-            return
-        result_id = owner.start_step(step.id, position)
-        context = ToolContext(run_id=owner.run_id, step_id=step.id)
-        given = {field: references.resolve(value, run_input, outputs) for field, value in step.input.items()}
-        try:
-            if step.type == "tool":
-                output = _run_tool(registry, step.tool, given, context)
+    changed = False  # once a step runs again, every later step must too: its inputs may differ from last time
+    partial = False
+    try:
+        for position, step in enumerate(definition.steps):
+            if step.type == "for_each":
+                output, executed, failed_items = _run_for_each(context, step, position, outputs, changed)
+                partial = partial or failed_items > 0
             else:
-                output = _run_skill(model, skills.get(step.skill), step.skill, given, context, allowance)
-        except StepFailed as failure:
-            owner.end_step(result_id, FAILED, None, str(failure), context)
-            owner.finish(FAILED, f"Step '{step.id}' failed: {failure}")
-            return
-        owner.end_step(result_id, SUCCEEDED, output, None, context)
-        outputs[step.id] = output
-    owner.finish(SUCCEEDED)
+                ok, output, executed = _run_call(context, step, position, "", outputs, _NO_ITEM, changed)
+                if not ok:
+                    raise _Stop(FAILED, f"Step '{step.id}' failed: {output}")
+            changed = changed or executed
+            outputs[step.id] = output
+    except _Stop as stop:
+        owner.finish(stop.status, stop.error)
+        return
+    owner.finish(PARTIALLY_SUCCEEDED if partial else SUCCEEDED)
+
+
+_NO_ITEM = object()
+
+
+def _run_call(
+    context: _Run, step: ToolStep | SkillStep, position: int, item_key: str, outputs: dict[str, Any], item: Any,
+    changed: bool,
+) -> tuple[bool, Any, bool]:
+    """Run (or reuse, or skip) one tool or skill step: (succeeded, output or error message, executed here)."""
+    owner = context.owner
+    reused = None if changed else context.reusable.get((step.id, item_key))
+    if reused is not None:
+        status, output, model = reused
+        owner.copy_step(step.id, item_key, position, status, output, model, context.source_run)
+        return True, output, False
+    allowance = owner.before_step(step.id)
+    if isinstance(allowance, tuple):
+        raise _Stop(*allowance)
+    resolve = (lambda value: references.resolve(value, context.run_input, outputs)) if item is _NO_ITEM else (
+        lambda value: references.resolve(value, context.run_input, outputs, item))
+    if step.when is not None and not step.when.holds(resolve(step.when.value)):
+        owner.skip_step(step.id, item_key, position)
+        return True, None, True
+    result_id = owner.start_step(step.id, position, item_key)
+    tool_context = ToolContext(run_id=owner.run_id, step_id=step.id)
+    try:
+        given = {field: resolve(value) for field, value in step.input.items()}
+        if step.type == "tool":
+            output = _run_tool(context.registry, step.tool, given, tool_context)
+        else:
+            output = _run_skill(context.model, context.skills.get(step.skill), step.skill, given, tool_context, allowance)
+    except (StepFailed, references.InvalidReference) as failure:
+        owner.end_step(result_id, FAILED, None, str(failure), tool_context)
+        return False, str(failure), True
+    owner.end_step(result_id, SUCCEEDED, output, None, tool_context)
+    return True, output, True
+
+
+def _run_for_each(
+    context: _Run, step: ForEachStep, position: int, outputs: dict[str, Any], changed: bool
+) -> tuple[dict[str, Any], bool, int]:
+    """Run the sub-steps once per item. A failed item is recorded and the next one starts. Returns the step's output,
+    whether anything executed here, and how many items failed."""
+    owner = context.owner
+    allowance = owner.before_step(step.id)
+    if isinstance(allowance, tuple):
+        raise _Stop(*allowance)
+    result_id = owner.start_step(step.id, position)
+    tool_context = ToolContext(run_id=owner.run_id, step_id=step.id)
+    items = references.resolve(step.items, context.run_input, outputs)
+    problem = None
+    if items is None:
+        items = []  # the list came from a skipped step: nothing to do
+    elif not isinstance(items, list):
+        problem = f"'{step.items}' is {type(items).__name__}, not a list"
+    elif len(items) > step.max_items:
+        problem = f"{len(items)} items; this step allows at most {step.max_items}"
+    if problem:
+        owner.end_step(result_id, FAILED, None, problem, tool_context)
+        raise _Stop(FAILED, f"Step '{step.id}' failed: {problem}")
+    results, executed_any = [], False
+    for index, item in enumerate(items):
+        item_outputs, produced = dict(outputs), {}
+        status, error, item_changed = SUCCEEDED, None, changed
+        for sub in step.steps:
+            ok, output, executed = _run_call(context, sub, position, str(index), item_outputs, item, item_changed)
+            item_changed = item_changed or executed
+            executed_any = executed_any or executed
+            if not ok:
+                status, error = FAILED, f"Step '{sub.id}' failed: {output}"
+                break
+            item_outputs[sub.id] = produced[sub.id] = output
+        results.append({"index": index, "item": item, "status": status, "error": error, "outputs": produced})
+    failed = sum(1 for result in results if result["status"] == FAILED)
+    output = {"items": results, "succeeded": len(results) - failed, "failed": failed}
+    owner.end_step(result_id, PARTIALLY_SUCCEEDED if failed else SUCCEEDED, output, None, tool_context)
+    return output, executed_any, failed
 
 
 SKILL_FRAME = """You are one step of an automated detection-engineering workflow.

@@ -1,5 +1,145 @@
 {
   "$defs": {
+    "Condition": {
+      "additionalProperties": false,
+      "description": "Run the step only when `value` (a reference) is one of `in`, or is none of `not_in`. Exactly one of the two.",
+      "properties": {
+        "in": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "In"
+        },
+        "not_in": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not In"
+        },
+        "value": {
+          "description": "A reference, e.g. \"$steps.judge.output.verdict\".",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "ForEachStep": {
+      "additionalProperties": false,
+      "description": "Runs `steps` once per item of the list `items` refers to, one item at a time. No nesting in format version 1.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "items": {
+          "description": "A reference to a list, e.g. \"$steps.extract.output.behaviours\".",
+          "title": "Items",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 50,
+          "description": "The step fails when the list is longer than this.",
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "steps": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "skill": "#/$defs/SkillStep",
+                "tool": "#/$defs/ToolStep"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ToolStep"
+              },
+              {
+                "$ref": "#/$defs/SkillStep"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "type": {
+          "const": "for_each",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "items",
+        "steps"
+      ],
+      "title": "ForEachStep",
+      "type": "object"
+    },
     "Limits": {
       "additionalProperties": false,
       "properties": {
@@ -49,6 +189,17 @@
           "const": "skill",
           "title": "Type",
           "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -82,6 +233,17 @@
           "const": "tool",
           "title": "Type",
           "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -179,6 +341,7 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "for_each": "#/$defs/ForEachStep",
             "skill": "#/$defs/SkillStep",
             "tool": "#/$defs/ToolStep"
           },
@@ -190,6 +353,9 @@
           },
           {
             "$ref": "#/$defs/SkillStep"
+          },
+          {
+            "$ref": "#/$defs/ForEachStep"
           }
         ]
       },

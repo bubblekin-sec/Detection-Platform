@@ -1,6 +1,7 @@
 # Plan: Workflow builder
 
-Status: slices 1 (engine core) and 2 (behaviours and catalog) done on 2026-12-02; see their notes. Slice 3 is next.
+Status: slices 1 (engine core), 2 (behaviours and catalog) and 3 (coverage workflow and run page) done on 2026-12-02;
+see their notes. Slice 4 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -45,7 +46,7 @@ These come from the platform's owner. Nothing here can be checked from this repo
 | 15 | The engine exposes one host-agnostic function that claims and runs the next queued run. Here the existing worker calls it. The enterprise may call it from a background thread at first. |
 | 16 | The engine owns its tables (prefix `wf_`), uses generic column types, and runs on PostgreSQL and SQL Server. Storage tests run against both. It ships SQLAlchemy models, an Alembic migration and generated SQL scripts for both databases. |
 | 17 | Control flow in v1 is `condition` (skip a branch) and `for_each` (run a sub-step per item, one at a time). No free loops, no pause for approval. |
-| 18 | A failed `for_each` item does not stop the run. The run ends `succeeded_with_errors`, the item shows `not_assessed`, and the run can be re-run from its failed steps using stored results. |
+| 18 | A failed `for_each` item does not stop the run. The run ends `partially_succeeded` (renamed from `succeeded_with_errors` in slice 3), the item shows `not_assessed`, and the run can be re-run from its failed steps using stored results. |
 | 19 | A run is cancellable between steps. |
 | 20 | Every run has a token budget and every agent step a turn limit, set in the definition and capped by settings. Article text, catalog content and tool results are untrusted inside prompts. |
 | 21 | Author and run-starter are plain strings supplied by the host. No permission model in v1. |
@@ -143,7 +144,7 @@ The coverage workflow (illustrative; slice 1 fixes the exact field names):
         { "id": "judge", "type": "skill", "skill": "judge-coverage",
           "input": { "behaviour": "$item", "candidates": "$steps.candidates.output" } },
         { "id": "draft", "type": "tool", "tool": "draft_sigma_rule",
-          "when": "$steps.judge.output.verdict != 'covered'",
+          "when": { "value": "$steps.judge.output.verdict", "not_in": ["covered"] },
           "input": { "behaviour": "$item", "partial_rules": "$steps.judge.output.rules" } }
       ] }
   ]
@@ -159,7 +160,7 @@ The coverage workflow (illustrative; slice 1 fixes the exact field names):
 | `wf_runs` | Pinned workflow version, input, status, started by, claimed by, heartbeat, tokens used, budget, cancel requested, error |
 | `wf_step_results` | Run, step id, item key (for `for_each`), status, output, error, model, tokens |
 
-Run statuses: `queued`, `running`, `succeeded`, `succeeded_with_errors`, `failed`, `cancelled`. A run pins the versions
+Run statuses: `queued`, `running`, `succeeded`, `partially_succeeded`, `failed`, `cancelled`. A run pins the versions
 of its workflow and of every skill it uses at queue time.
 
 The queue claim is the one database-specific statement: `FOR UPDATE SKIP LOCKED` on PostgreSQL,
@@ -186,7 +187,7 @@ Each slice ends in something that runs. Every slice also meets the checks under 
    failed steps. A run page with the behaviour-by-rule table and the technique roll-up. An evaluation set: a few
    synthetic articles with expected verdicts, run on demand with a real model, reporting agreement.
    - A run on a synthetic article shows every behaviour with a verdict, its evidence rules and a reason per rule.
-   - One failing judge call yields `not_assessed` for that behaviour and `succeeded_with_errors` for the run.
+   - One failing judge call yields `not_assessed` for that behaviour and `partially_succeeded` for the run.
    - A run stops when its token budget is spent and says so.
 4. **Gap drafts.** `draft_sigma_rule`, `validate_sigma` and `convert_to_kql` tools wrapping existing code; `DraftSink`
    writing to the review queue with a link back to the run and behaviour. Drafts carry `attack.tXXXX` tags.
@@ -290,6 +291,37 @@ The original goal (coverage from an article, with suggested rules) is complete a
     limit applies after technique matches are removed.
   - `seed-workflows` reports a definition that no longer validates instead of failing the migrate job.
   - The skill document's JSON Schema is published (`schema/skill-v1.schema.json`, `GET /api/skill-schema`).
+
+## Slice 3 notes
+
+- **Control flow.** `for_each` (`items`, `max_items` default 50, platform cap 100, tool and skill sub-steps, no
+  nesting) and `when` on tool and skill steps. `when` is structured (`{"value": ref, "in": [...]}` or `"not_in"`), not
+  the expression string sketched under "Definition format": nothing to parse, and validation can check the reference.
+  Step ids are unique across the whole workflow. A skipped step's output is `null`, so references to it are nullable
+  for type checks.
+- **`partially_succeeded`** replaces `succeeded_with_errors` (decision 18): the status columns are indexed
+  `Unicode(20)`, and the longer name doesn't fit. Steps can also be `skipped` or `partially_succeeded`.
+- **Re-run** (`POST /api/workflow-runs/{id}/rerun`, migration 0013 adds `wf_runs.rerun_of` and
+  `wf_step_results.reused_from`): same version, input and skill versions, fresh budget. Succeeded and skipped results
+  are copied (no tokens); once one step executes again, every later step at that level, or later in the same item,
+  does too. A re-run of a re-run works the same way.
+- **`coverage_report`** (engine tool) checks the judge rather than trusting it: cited rules it wasn't shown are
+  dropped, verdicts the remaining rules don't support are lowered (both shown on the run page), and failed items are
+  `not_assessed`. Techniques roll up from behaviours.
+- **`judge-coverage`** (strong tier, 3,000 output tokens) reads each candidate's query, not its title. Candidates come
+  from `catalog_candidates`: at most 40 technique matches (closest first; new `technique_limit`) and 8 text matches,
+  within the judge's 60. A broad technique in a real catalog would otherwise exceed that and fail every judge call.
+- **Evaluation set.** 22 cases over two synthetic articles (`lantern-intrusion.txt`, `copper-kite.txt`) with expected
+  verdicts decided by reading each candidate's query, in `app/workflows/eval/coverage-cases.json`. `cli eval-coverage`
+  queues one `coverage-eval` run (catalog search, judge, report per case) and scores it; tests check every quote is in
+  its article and every expected rule is among the candidates the judge would see. Not yet run with a real model:
+  that spends money and needs the user's go-ahead.
+- **Run page** (`ui/src/workflows/`): `/workflow-runs/:id`, gaps first by behaviour or by technique (`?by=technique`),
+  progress while judging, Retry failed steps or Resume, and a coverage line on the article page that starts a check.
+  The engine clears `current_step` when a run ends, so the page reads where a run stopped from its failed step or
+  the step its error names.
+- **Local check without a model.** A worker with `LLM_PROVIDER=offline` fails a coverage run at `extract` with the
+  explanation, and a retry reuses `article` from the failed run (`reused_from`), at no cost.
 
 ## Keeping the handoff current
 

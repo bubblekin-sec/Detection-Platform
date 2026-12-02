@@ -23,6 +23,7 @@ Portable copy of this workflow for VS Code (Claude Code and GitHub Copilot): [ag
 | Fetch feeds | `uv run python -m app.cli fetch --source <slug>` (repeatable) or `--all-active`. Makes real outbound requests; exits 1 if any feed fails | verified |
 | Seed profiles | `uv run python -m app.cli seed-profiles` (adds the `detection` profile v1 if missing) | verified |
 | Seed workflows | `uv run python -m app.cli seed-workflows` (adds the built-in skills and workflows in `app/workflows/seed/` that are missing; never adds a version to an existing one, so library edits survive deploys) | verified |
+| Evaluate the coverage judge | `uv run python -m app.cli eval-coverage [--case ID ...]` queues one `coverage-eval` run over `app/workflows/eval/coverage-cases.json`, waits for a worker (`--timeout`, default 1800 s) and prints agreement with the expected verdicts; `--no-wait` only queues, `--run N` scores a finished run. Spends money: a worker runs it with the configured model | verified with a scripted model (tests); not yet run with a real one |
 | Refresh ATT&CK data | Download `enterprise-attack/enterprise-attack.json` from https://github.com/mitre/cti at a pinned commit, then `uv run python -m workflow_engine.attack.build <file> <commit sha>`; update the commit in `THIRD_PARTY_NOTICES.md` | verified |
 | Priority report | `uv run python -m app.cli priority-report [--drop TERM]` (scores every stored article with the Huntable-seeded keyword lists; writes nothing) | verified |
 | Score articles | `uv run python -m app.cli score-articles [--profile detection] [--missing]` (stores priority scores for the profile's latest version; `--missing` also refreshes scores from an older scorer; never queues runs). API: `POST /api/profiles/{slug}/rescore` | verified |
@@ -79,4 +80,5 @@ Portable copy of this workflow for VS Code (Claude Code and GitHub Copilot): [ag
 
 - The UI calls only the same-origin `/api` path. Never put an API hostname into the bundle. In the container, nginx proxies `/api` to `API_UPSTREAM` with the path unchanged.
 - The article page (`src/ArticleReader.tsx`) shows one article's pipeline as Filtering / Extraction / Rules (`?view=`), and rules are reviewed there; Review opens on a by-article queue (`GET /api/rules/by-article`), with `?view=rules` for the flat list. `GET /api/rules?article_id=` lists one article's rules across runs.
+- Coverage runs (the `article-coverage` workflow) open at `/workflow-runs/:id` (`src/workflows/`, `?by=technique`); the article page's coverage line starts one and links to the latest. Nothing runs without a worker.
 - All API calls go through `src/api.ts`. 4xx responses arrive as `{"detail": {"errors": ["field: message"]}}`; `ApiError.byField()` maps them onto form fields.

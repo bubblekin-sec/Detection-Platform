@@ -9,6 +9,8 @@ describe('route', () => {
     ['/articles', { page: 'articles' }],
     ['/articles/42', { page: 'article', id: 42 }],
     ['/review', { page: 'review' }],
+    ['/workflow-runs/31', { page: 'workflow-run', id: 31 }],
+    ['/workflow-runs/x', { page: 'not-found' }],
     ['/articles/abc', { page: 'not-found' }],
     ['/articlesX', { page: 'not-found' }],
     ['/nope', { page: 'not-found' }],

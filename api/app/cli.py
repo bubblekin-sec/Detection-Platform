@@ -66,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
     crossref.add_argument("--dir", type=Path, action="append", help="Reference folder (repeatable; default REFERENCE_RULE_DIRS).")
     crossref.add_argument("--status", choices=["pending_review", "approved", "rejected"], help="Only rules with this status.")
     crossref.add_argument("--json", action="store_true", help="Machine-readable output.")
+    evaluate = commands.add_parser(
+        "eval-coverage",
+        help="Run the coverage judge's evaluation set through the worker (real model: costs money) and report agreement.")
+    evaluate.add_argument("--case", action="append", metavar="ID", help="Only this case (repeatable).")
+    evaluate.add_argument("--run", type=int, metavar="RUN_ID", help="Score an existing evaluation run instead of queueing one.")
+    evaluate.add_argument("--no-wait", action="store_true", help="Queue the run and exit; score it later with --run.")
+    evaluate.add_argument("--timeout", type=int, default=1800, metavar="SECONDS", help="How long to wait for the worker (default 1800).")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -101,11 +108,78 @@ def main(argv: list[str] | None = None) -> int:
                                         include_notes=not args.without_notes)
             elif args.command == "crossref-rules":
                 exit_code = _crossref_rules(session, args.dir or settings.reference_folders, args.status, args.json)
+            elif args.command == "eval-coverage":
+                exit_code = _eval_coverage(make_session_factory(engine), settings, args)
             elif args.command == "priority-report":
                 print(priority_report(session, load_huntable_priority(extra_dropped=set(args.drop))))
     finally:
         engine.dispose()
     return exit_code
+
+
+def _eval_coverage(session_factory, settings: Settings, args) -> int:
+    """Exit 1 when no case was judged (the run failed, was cancelled, timed out, or every judge call failed); agreement
+    itself is reported, not gated."""
+    import time
+
+    from app.workflows.evaluation import EVAL_WORKFLOW, format_evaluation, load_cases, queue_evaluation, score
+    from workflow_engine import Invalid
+    from workflow_engine.store import FINISHED, Definition, DefinitionVersion, Run, SkillMissing, step_results
+
+    try:
+        cases = load_cases(only=args.case)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if args.run is None:
+        with session_factory() as session:
+            registry = build_registry(session_factory, settings)
+            try:
+                run_id = queue_evaluation(session, registry, workflow_caps(settings), LOCAL_IDENTITY, cases)
+            except (Invalid, SkillMissing) as problem:  # e.g. judge-coverage not seeded: run `cli seed-workflows`
+                details = "; ".join(problem.errors) if isinstance(problem, Invalid) else str(problem)
+                print(f"Cannot queue the evaluation: {details}", file=sys.stderr)
+                return 2
+        print(f"Queued evaluation run {run_id} over {len(cases)} cases. A worker runs it with the configured model "
+              "(`uv run python -m app.worker`); this costs money.")
+        if args.no_wait:
+            return 0
+    else:
+        run_id = args.run
+    deadline = time.monotonic() + args.timeout
+    while True:
+        with session_factory() as session:
+            run = session.get(Run, run_id)
+            if run is None:
+                print(f"Run {run_id} not found.", file=sys.stderr)
+                return 2
+            slug = session.get(Definition, session.get(DefinitionVersion, run.workflow_version_id).definition_id).slug
+            if slug != EVAL_WORKFLOW:
+                print(f"Run {run_id} is a run of '{slug}', not of '{EVAL_WORKFLOW}'.", file=sys.stderr)
+                return 2
+            if run.status in FINISHED:
+                report = next((s.output for s in step_results(session, run_id) if s.step_id == "report" and s.output), None)
+                status, error, tokens = run.status, run.error, run.tokens_used
+                behaviours = (run.input or {}).get("behaviours", [])
+                break
+        if time.monotonic() > deadline:
+            print(f"Run {run_id} has not finished after {args.timeout} s. Is a worker running? Score it later with "
+                  f"--run {run_id}.", file=sys.stderr)
+            return 1
+        time.sleep(5)
+    if report is None:
+        print(f"Run {run_id} {status} without a report: {error}", file=sys.stderr)
+        return 1
+    if args.run is not None:  # score against the cases that run was given, found by their behaviour
+        by_behaviour = {json.dumps(case.behaviour, sort_keys=True): case for case in load_cases()}
+        keys = [json.dumps(behaviour, sort_keys=True) for behaviour in behaviours]
+        if not all(key in by_behaviour for key in keys):
+            print(f"The evaluation set has changed since run {run_id}; queue a new evaluation.", file=sys.stderr)
+            return 2
+        cases = [by_behaviour[key] for key in keys]
+    evaluation = score(cases, report)
+    print(format_evaluation(evaluation, run_id, tokens))
+    return 1 if evaluation.agreement is None else 0
 
 
 def _crossref_rules(session, folders: list[Path], status: str | None, as_json: bool) -> int:

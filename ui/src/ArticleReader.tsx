@@ -18,7 +18,8 @@ import { evidenceAnchor, type Mark } from './highlight'
 import { HighlightedText } from './HighlightedText'
 import { PriorityBreakdown } from './PriorityBreakdown'
 import { ReviewItem } from './ReviewItem'
-import { followLink } from './routes'
+import { followLink, reveal } from './routes'
+import { CoverageLine } from './workflows/CoverageLine'
 
 const STEPS = ['junk_filter', 'relevance', 'extraction', 'rule_generation'] as const
 type Step = (typeof STEPS)[number]
@@ -127,6 +128,7 @@ export function ArticleReader({
   onOpenArticle = () => {},
   onOpenNext,
   onRulesChanged = () => {},
+  onOpenRun = () => {},
   pollMs,
 }: {
   id: number
@@ -137,6 +139,7 @@ export function ArticleReader({
   onOpenArticle?: (id: number) => void
   onOpenNext?: (id: number) => void // set when the reviewer came from the review queue: offers the next article
   onRulesChanged?: () => void // e.g. so the sidebar's pending count follows decisions made here
+  onOpenRun?: (runId: number) => void // a detection-coverage run
   pollMs?: number
 }) {
   const [article, setArticle] = useState<ArticleDetail | null>(null)
@@ -321,6 +324,7 @@ export function ArticleReader({
           </header>
 
           <RunBanners state={runState} />
+          <CoverageLine articleId={id} onOpenRun={onOpenRun} pollMs={pollMs} />
 
           <nav className="stage-strip" aria-label="Pipeline stages">
             {READER_VIEWS.map((candidate) => (
@@ -562,11 +566,4 @@ function NextInQueue({ currentId, onOpen }: { currentId: number; onOpen: (id: nu
       )}
     </div>
   )
-}
-
-/** Scroll an element into view (instantly when the reader prefers reduced motion) and move focus to it. */
-function reveal(element: HTMLElement) {
-  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  element.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' })
-  element.focus({ preventScroll: true })
 }

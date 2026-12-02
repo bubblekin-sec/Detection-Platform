@@ -8,6 +8,8 @@ import { ReviewPage } from './ReviewPage'
 import { parseReaderView } from './readerView'
 import { followLink, normalize, route } from './routes'
 import { SourcesPage } from './SourcesPage'
+import { parseCoverageView } from './workflows/coverage'
+import { CoverageRunPage } from './workflows/CoverageRunPage'
 
 interface Location {
   path: string
@@ -38,7 +40,7 @@ function useLocation(): [Location, Navigate] {
 
 const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
-  { href: '/articles', label: 'Articles', pages: ['articles', 'article'] },
+  { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
@@ -134,6 +136,20 @@ export function App() {
             onOpenArticle={(id) => navigate(`/articles/${id}`)}
             onOpenNext={fromReview ? (id) => navigate(`/articles/${id}?view=rules`) : undefined}
             onRulesChanged={() => setRulesChanged((count) => count + 1)}
+            onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
+          />
+        )}
+        {/* key: a different run remounts the page, so the previous run never shows under the new URL */}
+        {page.page === 'workflow-run' && (
+          <CoverageRunPage
+            key={page.id}
+            id={page.id}
+            view={parseCoverageView(location.search)}
+            onViewChange={(view) =>
+              navigate(`/workflow-runs/${page.id}${view === 'technique' ? '?by=technique' : ''}`, { keepScroll: true })
+            }
+            onOpenArticle={(articleId) => navigate(`/articles/${articleId}`)}
+            onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
           />
         )}
         {page.page === 'review' && (

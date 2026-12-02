@@ -60,9 +60,20 @@ class Count(BaseModel):
     note: str | None = None
 
 
-def make_registry(calls: list[str] | None = None) -> ToolRegistry:
+def make_registry(calls: list[str] | None = None, fail: set[str] | None = None) -> ToolRegistry:
+    """`fail`: names the `shout` tool fails on; change the set between runs to make a re-run succeed."""
     calls = calls if calls is not None else []
+    fail = fail if fail is not None else set()
     registry = ToolRegistry()
+
+    @registry.tool(name="shout", description="Upper-cases a name; fails on the names in `fail`.", input_model=Name,
+                   output_model=Text)
+    def shout(given: Name, context: ToolContext) -> Text:
+        calls.append(f"shout:{given.name}")
+        if given.name in fail:
+            raise ToolError(f"cannot shout {given.name}")
+        context.record_tokens(10)
+        return Text(text=given.name.upper())
 
     @registry.tool(name="greet", description="Greets someone.", input_model=Name, output_model=Text)
     def greet(given: Name, context: ToolContext) -> Text:

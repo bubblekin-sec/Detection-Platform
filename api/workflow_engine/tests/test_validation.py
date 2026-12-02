@@ -60,7 +60,7 @@ def test_references_must_point_backwards_at_real_inputs_steps_and_fields():
         "steps.0.input.text: 'b' is not an earlier step",
         "steps.1.input.name: no workflow input 'whom'",
         "steps.2.input.text: no field 'txt' in the output of step 'b'",
-        "steps.3.input.name: '$stesp.b' is not a reference: use $input.<name> or $steps.<step id>.output, or write $$ for a literal $",
+        "steps.3.input.name: '$stesp.b' is not a reference: use $input.<name>, $steps.<step id>.output or (in a for_each) $item, or write $$ for a literal $",
     ]
 
 
@@ -96,7 +96,7 @@ def test_duplicate_ids_and_platform_maximums_are_rejected():
 
     assert errors == [
         "limits.token_budget: at most 1000 on this platform",
-        "steps: at most 1 steps on this platform",
+        "steps: at most 1 steps on this platform, counting steps inside for_each",
         "steps.1.id: 'greet' is used by an earlier step",
     ]
 

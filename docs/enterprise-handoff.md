@@ -79,9 +79,12 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-02): slice 2 of 9.** Workflows of tool and skill (model) steps can be defined, validated,
-versioned, run, cancelled and inspected through the API; the seeded `article-behaviours` workflow extracts an
-article's detectable behaviours with verified quotes and checked ATT&CK ids. There is no UI yet. The step-by-step instructions are in
+**Status (2026-12-02): slice 3 of 9.** Workflows of tool, skill (model) and `for_each` steps, with `when`
+conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their failed steps
+through the API. The seeded `article-behaviours` workflow extracts an article's detectable behaviours with verified
+quotes and checked ATT&CK ids; `article-coverage` also judges each behaviour against the detection catalog and
+reports coverage by behaviour and by technique. The UI has a coverage run page (`ui/src/workflows/`), started from
+the article page. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
 tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
@@ -91,7 +94,7 @@ tables below that don't exist yet belong to later slices; the status line of the
 | --- | --- |
 | `api/workflow_engine/` | Copy unchanged. It imports nothing from `api/app/`. If a change seems necessary, the need belongs in an adapter. |
 | `api/app/workflows/` | Read as worked examples, then write the enterprise equivalents. These are this repository's adapters, tools and routes. |
-| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. Needs `@xyflow/react`. |
+| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run calls and types), `ui/src/routes.ts` (`followLink`, `reveal`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*` and `.run-step*` styles and `--partial` tokens in `ui/src/index.css`. The canvas (slice 8) will add `@xyflow/react`. |
 | Everything else | Not part of this feature. |
 
 ### Adapters to write
@@ -106,21 +109,23 @@ each one also adds it to `PORTING.md`.
 | Runner liveness | Optional `runner_id -> bool`, so a dead runner's run is failed or cancelled at once. | built (slice 1) |
 | `ModelClient` | Calls the Foundry endpoint with structured output (standard tool calling too from slice 6). Maps the tiers `fast` and `strong` to deployed model names; see `api/app/workflows/model.py`. | built (slice 2) |
 | Detection catalog | `load_json_catalog` with a `map_entry` that maps each enterprise entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. Technique search compares current ATT&CK ids, so rules tagged with since-renumbered ids still match. | built (slice 2) |
-| Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`). They need a `get_article` tool. | built (slice 2) |
+| Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`, `judge-coverage`, `article-coverage`). They need a `get_article` tool. | built (slices 2 and 3) |
+| Coverage evaluation | `api/app/workflows/evaluation.py` and `eval/coverage-cases.json`: expected verdicts for the judge on the synthetic catalog. Write cases for the enterprise catalog the same way before trusting the judge there. | built (slice 3) |
 | `DraftSink` | Sends a drafted rule to wherever new rules are reviewed. It must never approve or deploy. | planned (slice 4) |
 | Assistant tool set | Register the engine's assistant functions with the existing assistant. | planned (slice 7) |
 
 ### Database
 
 The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
-runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py` and
-`0012_workflow_skill_pins_and_step_model.py`) if the enterprise backend uses Alembic, otherwise
+runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py`,
+`0012_workflow_skill_pins_and_step_model.py` and `0013_workflow_reruns.py`) if the enterprise backend uses Alembic, otherwise
 `api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 
 Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET` and `WORKFLOW_MAX_STEPS` (platform maximums a
 definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
-for `RUN_STALE_AFTER_SECONDS` are failed as stalled. Migrations: 0011 and 0012.
+for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
+`Caps.max_items`; this repository doesn't change it). Migrations: 0011, 0012 and 0013.
 
 ### Running workflows
 
@@ -129,7 +134,7 @@ next queued run. Something must call it in a loop:
 
 - A background thread started by the API process is enough to begin with. A restart interrupts the run in progress;
   it is failed by the next runner (at once with a liveness check, otherwise after `RUN_STALE_AFTER_SECONDS`) and can
-  be started again. Re-running only the failed steps comes in slice 3.
+  be re-run: `POST /api/workflow-runs/{id}/rerun` reuses the steps that succeeded and executes the rest.
 - A separate worker process is the durable choice. More than one is safe: two runners never claim the same run.
 
 ### Rules for the port

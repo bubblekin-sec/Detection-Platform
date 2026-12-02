@@ -19,6 +19,26 @@ export function isActive(run: PipelineRun | null | undefined): boolean {
   return run ? ACTIVE.has(run.status) : false
 }
 
+/** While `active` (a run is queued or running), whether a worker is there to pick it up or finish it; null = unknown. */
+export function useWorkerStatus(active: boolean, pollMs = 2000): WorkerStatus | null {
+  const [worker, setWorker] = useState<WorkerStatus | null>(null)
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    const check = () =>
+      getWorkerStatus()
+        .then((status) => !cancelled && setWorker(status))
+        .catch(() => !cancelled && setWorker(null)) // unknown: fall back to the plain queued message
+    check()
+    const timer = setInterval(check, pollMs)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [active, pollMs])
+  return worker
+}
+
 export interface ArticleRun {
   run: PipelineRun | null | undefined // undefined = loading, null = never run
   active: boolean
@@ -37,7 +57,6 @@ export function useArticleRun(articleId: number, pollMs = 2000): ArticleRun {
   const [error, setError] = useState<string | null>(null)
   const [queueing, setQueueing] = useState(false)
   const [cancelling, setCancelling] = useState(false)
-  const [worker, setWorker] = useState<WorkerStatus | null>(null)
 
   useEffect(() => {
     listArticleRuns(articleId)
@@ -64,21 +83,7 @@ export function useArticleRun(articleId: number, pollMs = 2000): ArticleRun {
     }
   }, [active, runId, pollMs])
 
-  // While the run is queued or running, say whether a worker is there to pick it up or finish it.
-  useEffect(() => {
-    if (!active) return
-    let cancelled = false
-    const check = () =>
-      getWorkerStatus()
-        .then((status) => !cancelled && setWorker(status))
-        .catch(() => !cancelled && setWorker(null)) // unknown: fall back to the plain queued message
-    check()
-    const timer = setInterval(check, pollMs)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-  }, [active, pollMs])
+  const worker = useWorkerStatus(active, pollMs)
 
   async function cancel() {
     if (!run) return

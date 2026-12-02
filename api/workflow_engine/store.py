@@ -20,7 +20,12 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
 
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"
-FINISHED = (SUCCEEDED, FAILED, CANCELLED)
+# A run, or a for_each step, in which some items failed and the rest succeeded.
+PARTIALLY_SUCCEEDED = "partially_succeeded"
+SKIPPED = "skipped"  # a step whose `when` condition did not hold
+FINISHED = (SUCCEEDED, PARTIALLY_SUCCEEDED, FAILED, CANCELLED)
+# Finished runs that can be run again from their failed steps.
+RERUNNABLE = (PARTIALLY_SUCCEEDED, FAILED, CANCELLED)
 STALLED = "The runner stopped reporting progress before finishing. Run it again."
 ORPHANED = "The runner processing this run stopped before finishing. Run it again."
 STEP_INTERRUPTED = "The run ended before this step finished."
@@ -88,6 +93,8 @@ class Run(EngineBase):
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(UnicodeText)
+    # The run this one re-runs: its succeeded steps are reused instead of executed again.
+    rerun_of: Mapped[int | None] = mapped_column(ForeignKey("wf_runs.id"), nullable=True)
 
 
 class StepResult(EngineBase):
@@ -105,6 +112,8 @@ class StepResult(EngineBase):
     error: Mapped[str | None] = mapped_column(UnicodeText)
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     model: Mapped[str | None] = mapped_column(Unicode(200))  # the model that served a skill step
+    # Set when this result was copied from an earlier run (a re-run) instead of executed; it spent no tokens here.
+    reused_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -188,6 +197,30 @@ def queue_run(
     run = Run(
         workflow_version_id=version.id, input=run_input, status=QUEUED, started_by=started_by, queued_at=now,
         token_budget=token_budget, tokens_used=0, cancel_requested=False, skill_versions=pinned,
+    )
+    session.add(run)
+    session.commit()
+    return run
+
+
+class NotRerunnable(Exception):
+    pass
+
+
+def queue_rerun(session: Session, run_id: int, *, started_by: str, token_budget: int, now: datetime) -> Run:
+    """Queue a run of the same workflow version, input and skill versions as a finished run that failed, was
+    cancelled or partially succeeded. Steps (and for_each items) that succeeded there are reused, not executed again.
+    It gets a fresh `token_budget`."""
+    source = session.get(Run, run_id)
+    if source is None:
+        raise LookupError(f"run {run_id} not found")
+    if source.status not in RERUNNABLE:
+        raise NotRerunnable(f"run {run_id} is {source.status}; only failed, cancelled or partially succeeded runs can be "
+                            "run again from their failed steps")
+    run = Run(
+        workflow_version_id=source.workflow_version_id, input=source.input, status=QUEUED, started_by=started_by,
+        queued_at=now, token_budget=token_budget, tokens_used=0, cancel_requested=False,
+        skill_versions=source.skill_versions, rerun_of=source.id,
     )
     session.add(run)
     session.commit()

@@ -1,5 +1,7 @@
 """Workflow definitions and runs through the HTTP API, executed by the real worker."""
 
+from pathlib import Path
+
 import pytest
 from sqlalchemy import update
 
@@ -35,7 +37,7 @@ def article(db_session) -> Article:
 def run_worker_once(monkeypatch, test_settings) -> None:
     monkeypatch.setenv("DATABASE_URL", test_settings.database_url)
     monkeypatch.setenv("LLM_PROVIDER", "offline")
-    monkeypatch.chdir("tests")  # no api/.env here
+    monkeypatch.chdir(Path(__file__).parent)  # no api/.env here
     assert worker.main(["--once"]) == 0
 
 
@@ -144,3 +146,48 @@ def test_the_published_schema_is_served(client):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/schema+json"
     assert response.json()["title"] == "WorkflowDefinition"
+
+
+def test_a_failed_run_is_run_again_from_its_failed_step_and_a_succeeded_one_is_not(db_client, db_session, article,
+                                                                                   monkeypatch, test_settings):
+    document = {**TWO_STEPS, "steps": [TWO_STEPS["steps"][0],
+                                       {"id": "missing", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.other"}}],
+                "inputs": [*TWO_STEPS["inputs"], {"name": "other", "type": "integer"}]}
+    assert db_client.put("/api/workflows/article-twice", json=document).status_code == 201
+    failed = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id, "other": 999}}).json()
+    run_worker_once(monkeypatch, test_settings)
+    assert db_client.get(f"/api/workflow-runs/{failed['id']}").json()["status"] == "failed"
+
+    rerun = db_client.post(f"/api/workflow-runs/{failed['id']}/rerun")
+    assert rerun.status_code == 202
+    assert (rerun.json()["rerun_of"], rerun.json()["status"], rerun.json()["input"]) == (
+        failed["id"], "queued", {"article_id": article.id, "other": 999})
+    run_worker_once(monkeypatch, test_settings)
+    again = db_client.get(f"/api/workflow-runs/{rerun.json()['id']}").json()
+    assert [(s["step_id"], s["status"], s["reused_from"]) for s in again["steps"]] == [
+        ("first", "succeeded", failed["id"]), ("missing", "failed", None)]
+
+    ok = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id, "other": article.id}}).json()
+    run_worker_once(monkeypatch, test_settings)
+    refused = db_client.post(f"/api/workflow-runs/{ok['id']}/rerun")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["errors"] == [
+        f"Run {ok['id']} is succeeded; only failed, cancelled or partially succeeded runs can be run again from their failed steps."]
+    assert db_client.post("/api/workflow-runs/999999/rerun").status_code == 404
+
+
+def test_a_workflows_runs_are_listed_newest_first_and_by_article(db_client, db_session, article):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    first = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}}).json()["id"]
+    other = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": 999}}).json()["id"]
+    second = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}}).json()["id"]
+
+    listed = db_client.get("/api/workflow-runs", params={"workflow": "article-twice"}).json()
+    mine = db_client.get("/api/workflow-runs", params={"workflow": "article-twice", "article_id": article.id}).json()
+
+    assert [run["id"] for run in listed] == [second, other, first]
+    assert [run["id"] for run in mine] == [second, first]
+    assert (mine[0]["status"], mine[0]["workflow_version"], mine[0]["input"]) == ("queued", 1, {"article_id": article.id})
+    assert db_client.get("/api/workflow-runs", params={"workflow": "article-twice", "limit": 1}).json()[0]["id"] == second
+    assert db_client.get("/api/workflow-runs", params={"workflow": "nothing"}).json() == []
+    assert db_client.get("/api/workflow-runs").status_code == 422

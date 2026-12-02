@@ -4,7 +4,7 @@ workflow_engine."""
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -16,8 +16,8 @@ from workflow_engine import (
 )
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
-    FINISHED, Definition, DefinitionVersion, Run, SkillMissing, latest_skill, latest_version, queue_run,
-    request_cancel, save_skill, save_workflow, step_results,
+    FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, latest_skill, latest_version, queue_rerun,
+    queue_run, request_cancel, save_skill, save_workflow, step_results,
 )
 
 router = APIRouter(tags=["workflows"])
@@ -53,8 +53,25 @@ class StepOut(BaseModel):
     error: str | None
     tokens_used: int
     model: str | None
+    reused_from: int | None  # copied from this earlier run by a re-run, not executed again
     started_at: datetime
     finished_at: datetime | None
+
+
+class WorkflowRunSummary(BaseModel):
+    id: int
+    workflow: str
+    workflow_version: int
+    status: str
+    input: dict[str, Any]
+    queued_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    current_step: str | None
+    tokens_used: int
+    token_budget: int
+    error: str | None
+    rerun_of: int | None
 
 
 class WorkflowRunOut(BaseModel):
@@ -73,6 +90,7 @@ class WorkflowRunOut(BaseModel):
     token_budget: int
     cancel_requested: bool
     error: str | None
+    rerun_of: int | None
     steps: list[StepOut]
 
 
@@ -101,7 +119,7 @@ def _run_out(session: Session, run: Run) -> WorkflowRunOut:
         status=run.status, input=run.input, started_by=run.started_by, queued_at=run.queued_at,
         started_at=run.started_at, finished_at=run.finished_at, current_step=run.current_step,
         tokens_used=run.tokens_used, token_budget=run.token_budget, cancel_requested=run.cancel_requested,
-        error=run.error, steps=steps,
+        error=run.error, rerun_of=run.rerun_of, steps=steps,
     )
 
 
@@ -216,11 +234,59 @@ def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate 
     return _run_out(session, run)
 
 
+# Run inputs are JSON, which the engine never queries by path in SQL (it must work the same on SQL Server), so an
+# input filter scans this many of the workflow's newest runs.
+RUN_SCAN = 1000
+
+
+@router.get("/api/workflow-runs")
+def list_runs(session: SessionDep, workflow: str, article_id: int | None = None,
+              limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[WorkflowRunSummary]:
+    """A workflow's runs, newest first; with `article_id`, only runs whose input names that article."""
+    rows = session.execute(
+        select(Run, DefinitionVersion.version)
+        .join(DefinitionVersion, DefinitionVersion.id == Run.workflow_version_id)
+        .join(Definition, Definition.id == DefinitionVersion.definition_id)
+        .where(Definition.kind == "workflow", Definition.slug == workflow)
+        .order_by(Run.id.desc()).limit(RUN_SCAN)
+    ).all()
+    found = []
+    for run, version in rows:
+        if article_id is not None and (run.input or {}).get("article_id") != article_id:
+            continue
+        found.append(WorkflowRunSummary(
+            id=run.id, workflow=workflow, workflow_version=version, status=run.status, input=run.input,
+            queued_at=run.queued_at, started_at=run.started_at, finished_at=run.finished_at,
+            current_step=run.current_step, tokens_used=run.tokens_used, token_budget=run.token_budget,
+            error=run.error, rerun_of=run.rerun_of))
+        if len(found) == limit:
+            break
+    return found
+
+
 @router.get("/api/workflow-runs/{run_id}")
 def get_run(run_id: int, session: SessionDep) -> WorkflowRunOut:
     run = session.get(Run, run_id)
     if run is None:
         raise _not_found(f"Workflow run {run_id}")
+    return _run_out(session, run)
+
+
+@router.post("/api/workflow-runs/{run_id}/rerun", status_code=202,
+             responses={409: {"description": "The run succeeded, or has not finished."}})
+def rerun(run_id: int, request: Request, session: SessionDep) -> WorkflowRunOut:
+    """Queue a run of the same workflow version, input and skill versions as a failed, cancelled or partially
+    succeeded run. Steps and for_each items that succeeded there are reused; the rest run again, with a fresh budget."""
+    source = session.get(Run, run_id)
+    if source is None:
+        raise _not_found(f"Workflow run {run_id}")
+    version = session.get(DefinitionVersion, source.workflow_version_id)
+    budget = min(WorkflowDefinition.model_validate(version.document).limits.token_budget,
+                 request.app.state.settings.workflow_max_token_budget)
+    try:
+        run = queue_rerun(session, run_id, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
+    except NotRerunnable as refused:
+        raise HTTPException(status_code=409, detail={"errors": [f"{str(refused)[0].upper()}{str(refused)[1:]}."]}) from None
     return _run_out(session, run)
 
 

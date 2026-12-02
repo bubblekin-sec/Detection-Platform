@@ -60,12 +60,14 @@ const detail: ArticleDetail = {
 }
 const ARTICLE = 'GET /api/articles/10'
 const RULES = 'GET /api/rules?article_id=10'
+const COVERAGE_RUNS = 'GET /api/workflow-runs?workflow=article-coverage&article_id=10'
 
 /** Routes every article page loads, before the test's own (which may override them). */
 function page(routes: Parameters<typeof fakeApi>[0], rules: RuleDetail[] = []) {
   return fakeApi({
     [ARTICLE]: () => ({ status: 200, body: detail }),
     [RULES]: () => ({ status: 200, body: rules }),
+    [COVERAGE_RUNS]: () => ({ status: 200, body: [] }),
     ...routes,
   })
 }
@@ -90,7 +92,7 @@ describe('ArticleReader run', () => {
     const user = userEvent.setup()
     renderReader('filtering')
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Not run yet.')
+    expect((await screen.findAllByRole('status'))[0]).toHaveTextContent('Not run yet.')
     await user.click(screen.getByRole('button', { name: 'Run detection' }))
 
     expect(await screen.findByText('Relevant: 8/10 (needs 6)')).toBeInTheDocument()

@@ -27,10 +27,12 @@ def test_seeding_adds_the_built_in_skill_and_workflow_once(db_client, db_session
         **db_client.get("/api/skills/extract-behaviours").json()["document"], "instructions": "Edited by an engineer."})
     second = seed(db_session, test_settings)
 
-    assert first == {"added": ["skill extract-behaviours", "workflow article-behaviours"], "existing": [], "invalid": []}
-    assert second == {"added": [], "existing": ["skill extract-behaviours", "workflow article-behaviours"], "invalid": []}
+    seeded = ["skill extract-behaviours", "skill judge-coverage", "workflow article-behaviours",
+              "workflow article-coverage"]
+    assert first == {"added": seeded, "existing": [], "invalid": []}
+    assert second == {"added": [], "existing": seeded, "invalid": []}
     assert db_client.get("/api/skills/extract-behaviours").json()["document"]["instructions"] == "Edited by an engineer."
-    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["extract-behaviours"]
+    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["extract-behaviours", "judge-coverage"]
 
 
 def test_a_skill_is_saved_and_versioned_and_an_invalid_one_rejected_per_field(db_client, db_session):

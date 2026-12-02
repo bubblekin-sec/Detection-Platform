@@ -1,4 +1,4 @@
-"""Parsing and resolving step input references ("$input.x", "$steps.a.output.y"). See definitions.py."""
+"""Parsing and resolving step input references ("$input.x", "$steps.a.output.y", "$item.z"). See definitions.py."""
 
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -10,9 +10,9 @@ class InvalidReference(ValueError):
 
 @dataclass(frozen=True)
 class Reference:
-    root: Literal["input", "steps"]
+    root: Literal["input", "steps", "item"]
     step_id: str | None  # set when root == "steps"
-    path: tuple[str, ...]  # within the run input (first segment is the input name) or the step output
+    path: tuple[str, ...]  # within the run input (first segment is the input name), the step output or the item
 
 
 def parse(value: Any) -> Reference | None:
@@ -26,8 +26,11 @@ def parse(value: Any) -> Reference | None:
         return Reference("input", None, tuple(parts[1:]))
     if parts[0] == "steps" and len(parts) >= 3 and parts[2] == "output":
         return Reference("steps", parts[1], tuple(parts[3:]))
+    if parts[0] == "item":
+        return Reference("item", None, tuple(parts[1:]))
     raise InvalidReference(
-        f"'{value}' is not a reference: use $input.<name> or $steps.<step id>.output, or write $$ for a literal $"
+        f"'{value}' is not a reference: use $input.<name>, $steps.<step id>.output or (in a for_each) $item, or write "
+        "$$ for a literal $"
     )
 
 
@@ -36,12 +39,21 @@ def literal(value: Any) -> Any:
     return value[1:] if isinstance(value, str) and value.startswith("$$") else value
 
 
-def resolve(value: Any, run_input: dict[str, Any], outputs: dict[str, Any]) -> Any:
-    """The value a step input receives. A missing key along the path resolves to None (an optional input not given)."""
+_NO_ITEM = object()
+
+
+def resolve(value: Any, run_input: dict[str, Any], outputs: dict[str, Any], item: Any = _NO_ITEM) -> Any:
+    """The value a step input receives. A missing key along the path resolves to None (an optional input not given),
+    as does the output of a step that was skipped."""
     reference = parse(value)
     if reference is None:
         return literal(value)
-    current = run_input if reference.root == "input" else outputs.get(reference.step_id)
+    if reference.root == "item":
+        if item is _NO_ITEM:  # validation keeps $item inside for_each; a stored document that bypassed it fails loudly
+            raise InvalidReference(f"'{value}' is only available inside a for_each")
+        current = item
+    else:
+        current = run_input if reference.root == "input" else outputs.get(reference.step_id)
     for segment in reference.path:
         if isinstance(current, dict):
             current = current.get(segment)

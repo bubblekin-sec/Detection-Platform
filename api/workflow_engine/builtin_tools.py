@@ -3,6 +3,7 @@
   verify_quotes       keep items whose quote appears in the source text (case-insensitive, whitespace collapsed)
   check_techniques    keep valid ATT&CK technique ids, replace revoked ones by their successor, drop the rest
   catalog_candidates  catalog rules for some techniques and a description (needs a CatalogProvider)
+  coverage_report     a judged for_each over behaviours, checked and rolled up by technique (coverage.py)
 
 They work on lists of JSON objects so they can follow any skill whose output has such a list.
 """
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from workflow_engine.attack import AttackCatalog, default_catalog
 from workflow_engine.catalog import CatalogHit
+from workflow_engine.coverage import CoverageReport, CoverageReportInput, coverage_report
 from workflow_engine.ports import CatalogProvider
 from workflow_engine.quotes import FoldedText, unescape_markup
 from workflow_engine.registry import ToolContext, ToolRegistry
@@ -55,7 +57,11 @@ class CheckTechniquesOutput(BaseModel):
 class CatalogCandidatesInput(BaseModel):
     techniques: list[str] = Field(default_factory=list, max_length=20)
     text: str = Field(default="", max_length=4000, description="A description to match rule titles and queries against.")
-    limit: int = Field(default=10, ge=1, le=50, description="At most this many text matches (technique matches are all kept).")
+    limit: int = Field(default=10, ge=1, le=50, description="At most this many text matches.")
+    technique_limit: int | None = Field(
+        default=None, ge=1, le=100,
+        description="At most this many technique matches, exact first, then parent, then sub-technique (all when unset). "
+                    "Set it when the candidates feed a step with a size limit: a broad technique can match many rules.")
 
 
 class Candidate(BaseModel):
@@ -137,6 +143,9 @@ def catalog_candidates_with(catalog: CatalogProvider):
             current = hits.get(hit.entry.id)
             if current is None or _RANK[hit.relation] < _RANK[current.relation]:
                 hits[hit.entry.id] = hit
+        if given.technique_limit is not None and len(hits) > given.technique_limit:
+            ranked = sorted(hits.values(), key=lambda hit: _RANK[hit.relation])  # stable: catalog order within a rank
+            hits = {hit.entry.id: hit for hit in ranked[:given.technique_limit]}
         if given.text.strip():
             # Ask for enough that `limit` text matches remain after dropping rules already found by technique.
             added = 0
@@ -167,6 +176,10 @@ def register_builtin_tools(
     registry.tool(name="check_techniques", description="Keep valid ATT&CK technique ids; replace revoked ones; drop the rest.",
                   input_model=CheckTechniquesInput, output_model=CheckTechniquesOutput)(
         check_techniques_with(attack or default_catalog()))
+    registry.tool(name="coverage_report",
+                  description="Turns a for_each that judged each behaviour against catalog candidates into a coverage "
+                              "report: verdicts checked against the rules shown, and a roll-up by technique.",
+                  input_model=CoverageReportInput, output_model=CoverageReport)(coverage_report)
     if catalog is not None:
         registry.tool(name="catalog_candidates",
                       description="Detection catalog rules for some ATT&CK techniques (exact, parent or sub-technique) "
