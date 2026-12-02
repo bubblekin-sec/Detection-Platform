@@ -1,0 +1,16 @@
+{
+  "kind": "workflow",
+  "slug": "article-behaviours",
+  "name": "Article behaviours",
+  "description": "Reads one article, extracts its detectable behaviours with quotes and ATT&CK techniques, keeps only those whose quote is in the article, and checks the technique ids against ATT&CK. The first half of the coverage workflow (docs/plans/workflow-builder.md).",
+  "inputs": [{"name": "article_id", "type": "integer", "description": "The article to read."}],
+  "limits": {"token_budget": 200000},
+  "steps": [
+    {"id": "article", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.article_id"}},
+    {"id": "extract", "type": "skill", "skill": "extract-behaviours",
+     "input": {"title": "$steps.article.output.title", "text": "$steps.article.output.text"}},
+    {"id": "quotes", "type": "tool", "tool": "verify_quotes",
+     "input": {"text": "$steps.article.output.text", "items": "$steps.extract.output.behaviours"}},
+    {"id": "techniques", "type": "tool", "tool": "check_techniques", "input": {"items": "$steps.quotes.output.verified"}}
+  ]
+}

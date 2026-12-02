@@ -1,8 +1,37 @@
-"""Trivial tools for the engine's tests."""
+"""Trivial tools, a scripted model and sample definitions for the engine's tests."""
 
 from pydantic import BaseModel
 
+from workflow_engine.ports import ModelError, ModelResult
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
+
+
+class FakeModel:
+    """Returns queued replies (dicts validated into the requested schema, or ModelErrors) and records every call."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls: list[dict] = []
+
+    def complete_json(self, *, tier, system, user, schema, max_tokens):
+        self.calls.append({"tier": tier, "system": system, "user": user, "schema": schema, "max_tokens": max_tokens})
+        reply = self.replies.pop(0)
+        if isinstance(reply, ModelError):
+            raise reply
+        return ModelResult(output=schema.model_validate(reply), model=f"fake-{tier}", input_tokens=100, output_tokens=50)
+
+
+BEHAVIOURS_SKILL = {
+    "slug": "find-behaviours", "name": "Find behaviours", "instructions": "List the behaviours.",
+    "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    "output_schema": {"type": "object", "required": ["behaviours"], "properties": {"behaviours": {
+        "type": "array", "items": {"type": "object", "required": ["summary", "quote", "techniques"], "properties": {
+            "summary": {"type": "string"}, "quote": {"type": "string"},
+            "techniques": {"type": "array", "items": {"type": "string"}},
+        }}}}},
+    "model_tier": "fast",
+    "limits": {"max_output_tokens": 500},
+}
 
 
 class Name(BaseModel):

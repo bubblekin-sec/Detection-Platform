@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     # Workflow runs are failed as stalled after run_stale_after_seconds without progress, like pipeline runs.
     workflow_max_token_budget: int = 1_000_000
     workflow_max_steps: int = 50
+    # Skills name a tier, never a model; these map the tiers to models (worker only, like the pipeline's models).
+    workflow_fast_model: str = "claude-haiku-5-5"
+    workflow_strong_model: str = "claude-opus-5-5"
+    workflow_strong_effort: Literal["low", "medium", "high"] = "medium"
+    # The detection catalog the catalog tools search: a JSON list of {id, title, attack: {tactics, techniques},
+    # query_language, query, severity}. Defaults to a synthetic one; at enterprise, the organisation's catalog.
+    workflow_catalog_path: Path = Path(__file__).parent / "workflows" / "data" / "synthetic-catalog.json"
 
     # Where `cli sync-rules` writes approved rules: the repo's rules/ when run from api/; at enterprise, a checkout of
     # the rules repo (or a mounted share) in the job that runs the sync. The API and worker never write here.

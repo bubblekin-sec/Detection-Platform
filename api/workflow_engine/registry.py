@@ -23,6 +23,7 @@ class ToolContext:
     run_id: int
     step_id: str
     tokens_used: int = 0
+    model: str | None = None  # set by a step that called a model, recorded with the step
 
     def record_tokens(self, tokens: int) -> None:
         """Count model tokens the tool spent against the run's budget."""

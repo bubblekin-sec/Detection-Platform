@@ -1,6 +1,6 @@
 # Plan: Workflow builder
 
-Status: slice 1 (engine core) done on 2026-12-02; see "Slice 1 notes". Slice 2 is next.
+Status: slices 1 (engine core) and 2 (behaviours and catalog) done on 2026-12-02; see their notes. Slice 3 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -74,7 +74,7 @@ the enterprise.
 | Interface | Purpose | Here | Enterprise adapter |
 | --- | --- | --- | --- |
 | `ModelClient` | Structured output; tool calling from slice 6; tier to model mapping | Wraps `app/llm` | Foundry endpoint |
-| `CatalogProvider` | `by_technique(ids)`, `search(text)`, `get(id)` returning catalog entries | Synthetic JSON file | The catalog JSON |
+| `CatalogProvider` | `by_technique(ids)` and `search(text, limit)` returning catalog hits (current ATT&CK ids compared) | Synthetic JSON file | The catalog JSON |
 | `DraftSink` | Receives a drafted rule with its run and behaviour references | Existing review queue | Wherever the enterprise reviews new rules |
 | `Identity` | Returns the current author or run-starter string | Fixed local value | Signed-in user |
 | Assistant tool set | Functions with JSON schemas: list tools and skills, get schema, validate a definition, save a draft | Minimal chat panel | Registered in the existing assistant |
@@ -244,6 +244,52 @@ The original goal (coverage from an article, with suggested rules) is complete a
   - `WORKFLOW_TEST_BACKENDS` lets a SQL Server-only host run the engine's tests.
   - The token budget is at least 1. Only real slug or version collisions are 409s.
   - The schema route lives outside `/api/workflows/`, so it can't hide a workflow with the slug `schema`.
+
+## Slice 2 notes
+
+- **Skills are definitions.** `kind: "skill"` documents (instructions, `input_schema`, `output_schema`, `model_tier`,
+  `limits.max_output_tokens`, `allowed_tools` empty until slice 6), versioned like workflows; `PUT|GET /api/skills`.
+  A `skill` step calls one; a run pins the latest version of each skill when queued (`wf_runs.skill_versions`), and
+  each step records the model that served it (`wf_step_results.model`). Migration 0012.
+- **Schemas** are a JSON Schema subset (object, array, string, integer, number, boolean, with enum, pattern and
+  length and range bounds), checked on save and turned into pydantic models, so no JSON Schema library is needed and
+  every provider's structured output can take them.
+- **Prompt framing** is the engine's: a fixed preamble before the skill's instructions, input as JSON in `<input>`
+  with `<` escaped. A real run on a synthetic article with an embedded "ignore previous instructions" line ignored it.
+- **Built-in tools** (engine): `verify_quotes` reuses the pipeline's quote matcher, now `workflow_engine/quotes.py`;
+  `check_techniques` uses MITRE ATT&CK data trimmed from mitre/cti at a pinned commit (`workflow_engine/attack/`,
+  notice in `THIRD_PARTY_NOTICES.md`); `catalog_candidates` searches the catalog by technique (exact, parent,
+  sub-technique) and by text.
+- **Found while building.** MITRE has renumbered techniques: T1562.001 is now T1685 and T1070.001 is T1685.005. A
+  catalog tagged over years holds old ids while a model may emit new ones (or the reverse), which would read as
+  false gaps. `check_techniques` replaces revoked ids with their successor, and catalog technique search compares
+  current ids on both sides. The synthetic catalog keeps old ids on purpose to exercise this.
+- **App side.** `app/workflows/model.py` (tiers to `WORKFLOW_FAST_MODEL`/`WORKFLOW_STRONG_MODEL`, refusal fallbacks
+  on), `WORKFLOW_CATALOG_PATH` (40-entry synthetic catalog, 30 KQL and 10 XQL), `get_article` capped at the
+  pipeline's 100,000 characters, and `cli seed-workflows` (also in the compose migrate job), which adds the
+  `extract-behaviours` skill and `article-behaviours` workflow only when missing.
+- **Real run** (`api/tests/fixtures/articles/lantern-intrusion.txt`, Opus): 14 behaviours, every quote verified, two
+  revoked ids replaced, 4,182 tokens, about 15 s.
+- **Not done here.** Text search is token overlap on titles and queries; good enough to surface candidates for the
+  slice 3 judge, not a ranking anyone should read on its own.
+- **Still no heartbeat inside a step** (slice 1 notes). A skill step is one model call: `LLM_TIMEOUT_SECONDS` (300)
+  times the SDK's 3 attempts stays well under `RUN_STALE_AFTER_SECONDS` (1800). Revisit with agent steps (slice 6),
+  which make several calls per step.
+- **Budget semantics.** A skill's reply is capped at the remaining budget but its input is not, so a run can end
+  above its budget by up to one step's input; the check before each step stops it there.
+- **Hardening from review.**
+  - Revocation chains are followed to the end (T1150 to T1547.011 to T1647), with a test that every id the shipped
+    data calls active really is.
+  - Skill schemas: patterns are compiled with pydantic's own engine (no look-around or backreferences); list-valued
+    `type`, non-string `required` entries, and `enum` combined with string bounds are field errors, not crashes.
+    `validate_skill` builds the models before saving.
+  - Tokens billed for an unusable reply (refusal, token limit, wrong shape) now count: `LLMError.usage` in the
+    Anthropic adapter, `ModelError(input_tokens, output_tokens)` in the engine.
+  - `&` is escaped too, so article text already containing `&lt;` survives; quotes are tried as given and unescaped.
+  - Catalog search compares current ids by default; search tokens drop surrounding punctuation; the text-match
+    limit applies after technique matches are removed.
+  - `seed-workflows` reports a definition that no longer validates instead of failing the migrate job.
+  - The skill document's JSON Schema is published (`schema/skill-v1.schema.json`, `GET /api/skill-schema`).
 
 ## Keeping the handoff current
 

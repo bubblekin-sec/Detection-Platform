@@ -1,4 +1,5 @@
-"""HTTP routes for workflow definitions and runs. Validation, storage and execution belong to workflow_engine."""
+"""HTTP routes for workflow and skill definitions and for runs. Validation, storage and execution belong to
+workflow_engine."""
 
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -10,24 +11,28 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
-from workflow_engine import Invalid, VersionConflict, WorkflowDefinition, validate_run_input, validate_workflow
+from workflow_engine import (
+    Invalid, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill, validate_workflow,
+)
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
-    FINISHED, Definition, DefinitionVersion, Run, latest_version, queue_run, request_cancel, save_workflow, step_results,
+    FINISHED, Definition, DefinitionVersion, Run, SkillMissing, latest_skill, latest_version, queue_run,
+    request_cancel, save_skill, save_workflow, step_results,
 )
 
 router = APIRouter(tags=["workflows"])
 SessionDep = Annotated[Session, Depends(get_session)]
+Document = Annotated[dict[str, Any], Body()]
 
 
-class WorkflowSummary(BaseModel):
+class DefinitionSummary(BaseModel):
     slug: str
     name: str
     latest_version: int
     updated_at: datetime
 
 
-class WorkflowVersionOut(BaseModel):
+class DefinitionVersionOut(BaseModel):
     slug: str
     name: str
     version: int
@@ -47,6 +52,7 @@ class StepOut(BaseModel):
     output: Any
     error: str | None
     tokens_used: int
+    model: str | None
     started_at: datetime
     finished_at: datetime | None
 
@@ -55,6 +61,7 @@ class WorkflowRunOut(BaseModel):
     id: int
     workflow: str
     workflow_version: int
+    skill_versions: dict[str, int]  # skill slug -> the version this run uses
     status: str
     input: dict[str, Any]
     started_by: str
@@ -77,32 +84,28 @@ def _not_found(what: str) -> HTTPException:
     return HTTPException(status_code=404, detail={"errors": [f"{what} not found."]})
 
 
-def _version_out(session: Session, version: DefinitionVersion) -> WorkflowVersionOut:
+def _version_out(session: Session, version: DefinitionVersion) -> DefinitionVersionOut:
     definition = session.get(Definition, version.definition_id)
-    return WorkflowVersionOut(slug=definition.slug, name=version.document["name"], version=version.version,
-                              author=version.author, created_at=version.created_at, document=version.document)
+    return DefinitionVersionOut(slug=definition.slug, name=version.document["name"], version=version.version,
+                                author=version.author, created_at=version.created_at, document=version.document)
 
 
 def _run_out(session: Session, run: Run) -> WorkflowRunOut:
     version = session.get(DefinitionVersion, run.workflow_version_id)
     definition = session.get(Definition, version.definition_id)
     steps = [StepOut.model_validate(step, from_attributes=True) for step in step_results(session, run.id)]
+    skill_versions = {slug: session.get(DefinitionVersion, version_id).version
+                      for slug, version_id in (run.skill_versions or {}).items()}
     return WorkflowRunOut(
-        id=run.id, workflow=definition.slug, workflow_version=version.version, status=run.status, input=run.input,
-        started_by=run.started_by, queued_at=run.queued_at, started_at=run.started_at, finished_at=run.finished_at,
-        current_step=run.current_step, tokens_used=run.tokens_used, token_budget=run.token_budget,
-        cancel_requested=run.cancel_requested, error=run.error, steps=steps,
+        id=run.id, workflow=definition.slug, workflow_version=version.version, skill_versions=skill_versions,
+        status=run.status, input=run.input, started_by=run.started_by, queued_at=run.queued_at,
+        started_at=run.started_at, finished_at=run.finished_at, current_step=run.current_step,
+        tokens_used=run.tokens_used, token_budget=run.token_budget, cancel_requested=run.cancel_requested,
+        error=run.error, steps=steps,
     )
 
 
-@router.get("/api/workflow-schema")
-def definition_schema() -> Response:
-    """The JSON Schema of a workflow document (format version 1), as published in workflow_engine/schema/."""
-    return Response(content=json_schema(), media_type="application/schema+json")
-
-
-@router.get("/api/workflows")
-def list_workflows(session: SessionDep) -> list[WorkflowSummary]:
+def _summaries(session: Session, kind: str) -> list[DefinitionSummary]:
     latest = (
         select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
         .group_by(DefinitionVersion.definition_id).subquery()
@@ -111,31 +114,25 @@ def list_workflows(session: SessionDep) -> list[WorkflowSummary]:
         select(Definition.slug, Definition.name, DefinitionVersion.version, DefinitionVersion.created_at)
         .join(latest, latest.c.definition_id == Definition.id)
         .join(DefinitionVersion, (DefinitionVersion.definition_id == Definition.id) & (DefinitionVersion.version == latest.c.version))
-        .where(Definition.kind == "workflow").order_by(Definition.slug)
+        .where(Definition.kind == kind).order_by(Definition.slug)
     ).all()
-    return [WorkflowSummary(slug=slug, name=name, latest_version=version, updated_at=at) for slug, name, version, at in rows]
+    return [DefinitionSummary(slug=slug, name=name, latest_version=version, updated_at=at) for slug, name, version, at in rows]
 
 
-@router.get("/api/workflows/{slug}")
-def get_workflow(slug: str, session: SessionDep) -> WorkflowVersionOut:
-    version = latest_version(session, "workflow", slug)
+def _latest(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
+    version = latest_version(session, kind, slug)
     if version is None:
-        raise _not_found(f"Workflow '{slug}'")
+        raise _not_found(f"{kind.title()} '{slug}'")
     return _version_out(session, version)
 
 
-@router.put("/api/workflows/{slug}", status_code=201,
-            responses={200: {"description": "Identical to the latest version: nothing saved."}})
-def save_workflow_version(
-    slug: str, document: Annotated[dict[str, Any], Body()], request: Request, response: Response, session: SessionDep,
-) -> WorkflowVersionOut:
-    """Validate and save the document as the workflow's next version. Earlier versions are never changed."""
+def _save(slug: str, document: dict[str, Any], response: Response, session: SessionDep, validate) -> DefinitionVersionOut:
     if document.get("slug", slug) != slug:
         raise _invalid([f"slug: must be '{slug}', as in the URL"])
     try:
-        definition = validate_workflow({**document, "slug": slug}, request.app.state.workflow_registry,
-                                       caps(request.app.state.settings))
-        version, created = save_workflow(session, definition, LOCAL_IDENTITY, datetime.now(UTC))
+        definition = validate({**document, "slug": slug})
+        version, created = (save_skill if definition.kind == "skill" else save_workflow)(
+            session, definition, LOCAL_IDENTITY, datetime.now(UTC))
     except Invalid as invalid:
         raise _invalid(invalid.errors) from None
     except VersionConflict as conflict:
@@ -145,9 +142,63 @@ def save_workflow_version(
     return _version_out(session, version)
 
 
+SAVE_RESPONSES = {200: {"description": "Identical to the latest version: nothing saved."}}
+
+
+@router.get("/api/workflow-schema")
+def definition_schema() -> Response:
+    """The JSON Schema of a workflow document (format version 1), as published in workflow_engine/schema/."""
+    return Response(content=json_schema(), media_type="application/schema+json")
+
+
+@router.get("/api/skill-schema")
+def skill_schema() -> Response:
+    """The JSON Schema of a skill document (format version 1), as published in workflow_engine/schema/."""
+    return Response(content=json_schema("skill"), media_type="application/schema+json")
+
+
+@router.get("/api/workflows")
+def list_workflows(session: SessionDep) -> list[DefinitionSummary]:
+    return _summaries(session, "workflow")
+
+
+@router.get("/api/workflows/{slug}")
+def get_workflow(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    return _latest(session, "workflow", slug)
+
+
+@router.put("/api/workflows/{slug}", status_code=201, responses=SAVE_RESPONSES)
+def save_workflow_version(slug: str, document: Document, request: Request, response: Response,
+                          session: SessionDep) -> DefinitionVersionOut:
+    """Validate and save the document as the workflow's next version. Skill steps are checked against each skill's
+    latest version. Earlier versions are never changed."""
+    return _save(slug, document, response, session, lambda doc: validate_workflow(
+        doc, request.app.state.workflow_registry, caps(request.app.state.settings),
+        skills=lambda skill: latest_skill(session, skill)))
+
+
+@router.get("/api/skills")
+def list_skills(session: SessionDep) -> list[DefinitionSummary]:
+    return _summaries(session, "skill")
+
+
+@router.get("/api/skills/{slug}")
+def get_skill(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    return _latest(session, "skill", slug)
+
+
+@router.put("/api/skills/{slug}", status_code=201, responses=SAVE_RESPONSES)
+def save_skill_version(slug: str, document: Document, request: Request, response: Response,
+                       session: SessionDep) -> DefinitionVersionOut:
+    """Validate and save the document as the skill's next version. Runs already queued keep the version they pinned;
+    workflows are not re-checked, so a changed input or output schema shows up when a workflow is next saved or run."""
+    return _save(slug, document, response, session, lambda doc: validate_skill(doc, caps(request.app.state.settings)))
+
+
 @router.post("/api/workflows/{slug}/runs", status_code=202)
 def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate | None = None) -> WorkflowRunOut:
-    """Queue a run of the latest version. A worker executes it; poll GET /api/workflow-runs/{id}."""
+    """Queue a run of the latest version, pinned to the latest version of each skill it uses. A worker executes it;
+    poll GET /api/workflow-runs/{id}."""
     version = latest_version(session, "workflow", slug)
     if version is None:
         raise _not_found(f"Workflow '{slug}'")
@@ -158,7 +209,10 @@ def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate 
         raise _invalid(invalid.errors) from None
     # The platform maximum may have been lowered since this version was saved.
     budget = min(definition.limits.token_budget, request.app.state.settings.workflow_max_token_budget)
-    run = queue_run(session, version, run_input, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
+    try:
+        run = queue_run(session, version, run_input, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
+    except SkillMissing as missing:
+        raise HTTPException(status_code=409, detail={"errors": [f"Cannot run '{slug}': {missing}."]}) from None
     return _run_out(session, run)
 
 

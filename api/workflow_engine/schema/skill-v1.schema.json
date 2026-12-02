@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "SkillLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_output_tokens": {
+          "default": 8000,
+          "maximum": 64000,
+          "minimum": 1,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "SkillLimits",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Instructions for one structured model call, with the JSON Schema subset (schemas.py) of its input and output.\n\nThe instructions become the system prompt after the engine's own framing, which tells the model that the input is\ndata and that instructions inside it are to be ignored. Editing a skill is therefore a trusted action.",
+  "properties": {
+    "allowed_tools": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,62}$",
+        "type": "string"
+      },
+      "maxItems": 0,
+      "title": "Allowed Tools",
+      "type": "array"
+    },
+    "description": {
+      "default": "",
+      "maxLength": 4000,
+      "title": "Description",
+      "type": "string"
+    },
+    "format_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Format Version",
+      "type": "integer"
+    },
+    "input_schema": {
+      "additionalProperties": true,
+      "title": "Input Schema",
+      "type": "object"
+    },
+    "instructions": {
+      "maxLength": 40000,
+      "minLength": 1,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "kind": {
+      "const": "skill",
+      "default": "skill",
+      "title": "Kind",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/SkillLimits"
+    },
+    "model_tier": {
+      "default": "strong",
+      "enum": [
+        "fast",
+        "strong"
+      ],
+      "title": "Model Tier",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "title": "Output Schema",
+      "type": "object"
+    },
+    "slug": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Slug",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "name",
+    "instructions",
+    "input_schema",
+    "output_schema"
+  ],
+  "title": "SkillDefinition",
+  "type": "object"
+}

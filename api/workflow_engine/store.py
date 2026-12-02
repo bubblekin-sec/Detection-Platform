@@ -17,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from workflow_engine.definitions import WorkflowDefinition
+from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
 
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"
 FINISHED = (SUCCEEDED, FAILED, CANCELLED)
@@ -74,6 +74,8 @@ class Run(EngineBase):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workflow_version_id: Mapped[int] = mapped_column(ForeignKey("wf_definition_versions.id"), index=True)
     input: Mapped[dict[str, Any]] = mapped_column(Json)
+    # {skill slug: wf_definition_versions.id} pinned when queued. Nullable only for runs queued before skills existed.
+    skill_versions: Mapped[dict[str, int] | None] = mapped_column(Json, nullable=True)
     status: Mapped[str] = mapped_column(Unicode(20))
     started_by: Mapped[str] = mapped_column(Unicode(200))
     claimed_by: Mapped[str | None] = mapped_column(Unicode(200))
@@ -102,6 +104,7 @@ class StepResult(EngineBase):
     output: Mapped[Any] = mapped_column(Json, nullable=True)  # none until the step succeeds
     error: Mapped[str | None] = mapped_column(UnicodeText)
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    model: Mapped[str | None] = mapped_column(Unicode(200))  # the model that served a skill step
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -112,14 +115,25 @@ class VersionConflict(Exception):
 
 def save_workflow(session: Session, definition: WorkflowDefinition, author: str, now: datetime) -> tuple[DefinitionVersion, bool]:
     """Store a new version, or return the latest one unchanged (created=False) when the document is identical."""
-    document = definition.document()
-    row = session.scalars(select(Definition).where(Definition.kind == "workflow", Definition.slug == definition.slug)).first()
-    latest = latest_version(session, "workflow", definition.slug) if row else None
+    return save_definition(session, definition, author, now)
+
+
+def save_skill(session: Session, skill: SkillDefinition, author: str, now: datetime) -> tuple[DefinitionVersion, bool]:
+    return save_definition(session, skill, author, now)
+
+
+def save_definition(
+    session: Session, definition: WorkflowDefinition | SkillDefinition, author: str, now: datetime
+) -> tuple[DefinitionVersion, bool]:
+    """Store a validated definition as its next version, or return the latest one when the document is identical."""
+    document, kind = definition.document(), definition.kind
+    row = session.scalars(select(Definition).where(Definition.kind == kind, Definition.slug == definition.slug)).first()
+    latest = latest_version(session, kind, definition.slug) if row else None
     if latest is not None and latest.document == document:
         return latest, False
     try:
         if row is None:
-            row = Definition(kind="workflow", slug=definition.slug, name=definition.name, created_at=now)
+            row = Definition(kind=kind, slug=definition.slug, name=definition.name, created_at=now)
             session.add(row)
             session.flush()
         row.name = definition.name
@@ -149,14 +163,31 @@ def latest_version(session: Session, kind: str, slug: str) -> DefinitionVersion 
     ).first()
 
 
+def latest_skill(session: Session, slug: str) -> SkillDefinition | None:
+    """The latest saved version of a skill (the lookup `validate_workflow` needs)."""
+    version = latest_version(session, "skill", slug)
+    return SkillDefinition.model_validate(version.document) if version else None
+
+
+class SkillMissing(Exception):
+    """A workflow names a skill that no longer exists (skills can't be deleted yet, so this means a corrupt store)."""
+
+
 def queue_run(
     session: Session, version: DefinitionVersion, run_input: dict[str, Any], *, started_by: str, token_budget: int,
     now: datetime,
 ) -> Run:
-    """Queue a run pinned to `version`. Validate the input first (validation.validate_run_input)."""
+    """Queue a run pinned to `version` and to the latest version of every skill it uses. Validate the input first
+    (validation.validate_run_input)."""
+    pinned = {}
+    for slug in WorkflowDefinition.model_validate(version.document).skills():
+        skill_version = latest_version(session, "skill", slug)
+        if skill_version is None:
+            raise SkillMissing(f"skill '{slug}' not found")
+        pinned[slug] = skill_version.id
     run = Run(
         workflow_version_id=version.id, input=run_input, status=QUEUED, started_by=started_by, queued_at=now,
-        token_budget=token_budget, tokens_used=0, cancel_requested=False,
+        token_budget=token_budget, tokens_used=0, cancel_requested=False, skill_versions=pinned,
     )
     session.add(run)
     session.commit()

@@ -65,9 +65,11 @@ def test_refusal_with_partial_json_is_a_refusal_not_a_crash():
         call(client_returning(200, body))
 
 
-def test_truncated_output_is_a_readable_error():
-    with pytest.raises(LLMError, match="token limit"):
+def test_truncated_output_is_a_readable_error_that_still_reports_the_tokens_billed():
+    with pytest.raises(LLMError, match="token limit") as raised:
         call(client_returning(200, message('{"score": 3, "rat', stop_reason="max_tokens")))
+
+    assert (raised.value.usage.input_tokens, raised.value.usage.output_tokens) == (900, 80)
 
 
 def test_output_that_does_not_match_the_schema_is_a_readable_error():

@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.profiles.schema import PriorityConfig, PriorityTerm
+from workflow_engine.quotes import FoldedText, utf16_offsets  # noqa: F401  (shared with workflow quote checks)
 
 POSITIVE_BUCKETS = ("perfect", "lolbas", "intelligence", "good")
 PENALTY_BUCKET = "negative"
@@ -44,53 +45,6 @@ def _compile(term: PriorityTerm) -> _Matcher:
     start = r"\b" if _WORD.match(core[0]) else ""
     end = r"\b" if term.match == "word" and _WORD.match(core[-1]) else ""
     return _Matcher(core=core, pattern=re.compile(start + re.escape(core) + end))
-
-
-class FoldedText:
-    """A case-folded copy of a text plus a map from each folded character back to its original index.
-
-    Case-folding can lengthen a string ("ß" -> "ss"), so matching on the folded copy and mapping back is the only way
-    to report offsets that agree with what case-insensitive matching found. With `collapse_whitespace`, runs of
-    whitespace become one space (how evidence quotes are verified). Build once per text, then query many times.
-    """
-
-    def __init__(self, text: str, *, collapse_whitespace: bool = False) -> None:
-        self.text = text
-        folded = text.casefold()
-        if not collapse_whitespace and len(folded) == len(text):
-            # casefold never shortens a character, so equal length means every character maps to itself.
-            self.folded, self._origin = folded, None
-            return
-        chars: list[str] = []
-        origin: list[int] = []
-        previous_space = False
-        for index, char in enumerate(text):
-            if collapse_whitespace and char.isspace():
-                if not previous_space and chars:
-                    chars.append(" ")
-                    origin.append(index)
-                previous_space = True
-                continue
-            previous_space = False
-            for piece in char.casefold():
-                chars.append(piece)
-                origin.append(index)
-        self.folded, self._origin = "".join(chars), origin
-
-    def original(self, start: int, end: int) -> tuple[int, int]:
-        """Original code-point range covering folded range [start, end); a split expansion rounds outward."""
-        if self._origin is None:
-            return start, end
-        return self._origin[start], self._origin[end - 1] + 1
-
-    def find(self, quote: str) -> tuple[int, int] | None:
-        """UTF-16 offsets of a quote (whitespace collapsed, case-insensitive) in the original text, or None."""
-        needle = " ".join(quote.split()).casefold()
-        position = self.folded.find(needle) if needle else -1
-        if position < 0:
-            return None
-        start, end = self.original(position, position + len(needle))
-        return tuple(utf16_offsets(self.text, [start, end]))  # type: ignore[return-value]
 
 
 class PriorityScorer:
@@ -136,17 +90,6 @@ class PriorityScorer:
         indices = sorted({index for start, end, _, _ in found for index in (start, end)})
         lookup = dict(zip(indices, utf16_offsets(text, indices)))
         return [{"start": lookup[s], "end": lookup[e], "bucket": b, "term": t} for s, e, b, t in found], truncated
-
-
-def utf16_offsets(text: str, indices: list[int]) -> list[int]:
-    """Map sorted Python string indices (code points) to UTF-16 code-unit offsets."""
-    result, units, position = [], 0, 0
-    for index in indices:
-        while position < index:
-            units += 2 if ord(text[position]) > 0xFFFF else 1
-            position += 1
-        result.append(units)
-    return result
 
 
 def locate(evidence: str, text: str) -> tuple[int, int] | None:

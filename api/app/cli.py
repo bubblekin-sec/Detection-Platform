@@ -16,6 +16,9 @@ from app.pipeline.run import queue_run
 from app.pipeline.scoring import score_articles
 from app.profiles.huntable_keywords import load_huntable_priority
 from app.profiles.seed import latest_version, seed_profiles
+from app.workflows import LOCAL_IDENTITY, build_registry
+from app.workflows import caps as workflow_caps
+from app.workflows.seed import seed_definitions
 from app.rules.duplicates import recompute_all
 from app.rules.reference import best_match, load_reference_rules
 from app.rules.sync import SyncRefused, sync_rules
@@ -33,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--source", action="append", metavar="SLUG", help="Source slug (repeatable).")
     target.add_argument("--all-active", action="store_true", help="Every active source.")
     commands.add_parser("seed-profiles", help="Add built-in profiles that are missing (detection). Never changes existing ones.")
+    commands.add_parser("seed-workflows", help="Add built-in workflow skills and workflows that are missing. Never adds versions to existing ones.")
     queue = commands.add_parser(
         "queue-runs", help="Queue pipeline runs for the newest articles that have none yet. The worker executes them."
     )
@@ -79,6 +83,13 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "seed-profiles":
                 result = seed_profiles(session)
                 print(f"Profiles added: {result['added']}, new versions: {result['upgraded']}, already current: {result['existing']}")
+            elif args.command == "seed-workflows":
+                registry = build_registry(make_session_factory(engine), settings)
+                result = seed_definitions(session, registry, workflow_caps(settings), LOCAL_IDENTITY)
+                print(f"Workflow definitions added: {', '.join(result['added']) or 'none'}; "
+                      f"already present: {', '.join(result['existing']) or 'none'}")
+                for problem in result["invalid"]:  # reported, not fatal: the migrate job gates the API and worker
+                    print(f"Not added, no longer valid: {problem}", file=sys.stderr)
             elif args.command == "queue-runs":
                 exit_code = _queue_runs(session, args)
             elif args.command == "score-articles":

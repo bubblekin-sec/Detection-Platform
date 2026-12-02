@@ -64,8 +64,47 @@ class ToolStep(_Strict):
     input: dict[str, Any] = Field(default_factory=dict)
 
 
-# Skill, for_each and condition steps join this union in later slices (docs/plans/workflow-builder.md).
-Step = ToolStep
+class SkillStep(_Strict):
+    """Runs a saved skill: one model call with the skill's instructions. The run pins the skill's latest version
+    when it is queued, so editing a skill never changes a run already waiting."""
+
+    id: Identifier
+    type: Literal["skill"]
+    skill: Slug
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
+# for_each and condition steps join this union in slice 3 (docs/plans/workflow-builder.md).
+Step = Annotated[ToolStep | SkillStep, Field(discriminator="type")]
+
+
+class SkillLimits(_Strict):
+    # Ceiling on the model's reply. The run's remaining token budget lowers it further when that is smaller.
+    max_output_tokens: int = Field(default=8000, ge=1, le=64000)
+
+
+class SkillDefinition(_Strict):
+    """Instructions for one structured model call, with the JSON Schema subset (schemas.py) of its input and output.
+
+    The instructions become the system prompt after the engine's own framing, which tells the model that the input is
+    data and that instructions inside it are to be ignored. Editing a skill is therefore a trusted action.
+    """
+
+    format_version: Literal[1] = FORMAT_VERSION
+    kind: Literal["skill"] = "skill"
+    slug: Slug
+    name: Name
+    description: str = Field(default="", max_length=4000)
+    instructions: str = Field(min_length=1, max_length=40_000)
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    model_tier: Literal["fast", "strong"] = "strong"
+    # Tools the model may call; agent steps (slice 6) will use it. Must be empty until then.
+    allowed_tools: list[Identifier] = Field(default_factory=list, max_length=0)
+    limits: SkillLimits = Field(default_factory=SkillLimits)
+
+    def document(self) -> dict[str, Any]:
+        return self.model_dump(mode="json")
 
 
 class WorkflowDefinition(_Strict):
@@ -82,3 +121,6 @@ class WorkflowDefinition(_Strict):
     def document(self) -> dict[str, Any]:
         """The canonical stored form: every default filled in, so equal workflows store equal documents."""
         return self.model_dump(mode="json")
+
+    def skills(self) -> list[str]:
+        return list(dict.fromkeys(step.skill for step in self.steps if step.type == "skill"))

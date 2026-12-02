@@ -4,27 +4,34 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 1 of 9.** Workflows of `tool` steps can be defined, validated, versioned, queued, run, cancelled and
-inspected. Skills, `for_each`, `condition`, agent steps and the assistant tool set are not built yet; their places in
-the format are reserved (see "What is not here yet").
+Status: **slice 2 of 9.** Workflows of `tool` and `skill` steps can be defined, validated, versioned, queued, run,
+cancelled and inspected. Built-in tools verify quotes, check ATT&CK technique ids and search a detection catalog.
+`for_each`, `condition`, agent steps and the assistant tool set are not built yet (see "What is not here yet").
 
 ## What this package is
 
-A workflow is a JSON document: an ordered list of steps, each calling a registered **tool** (a Python function with
-pydantic input and output models), with step inputs wired to the run's input or to earlier steps' outputs. The engine
-validates documents, stores them as immutable versions, queues runs, and executes them step by step, recording each
-step's output, error and token use.
+A workflow is a JSON document: an ordered list of steps, with step inputs wired to the run's input or to earlier
+steps' outputs. A step either calls a registered **tool** (a Python function with pydantic input and output models)
+or a saved **skill** (instructions for one structured model call, with a JSON Schema subset for its input and output;
+`schemas.py`). The engine validates documents, stores them as immutable versions, queues runs (pinning the skill
+versions each uses), and executes them step by step, recording each step's output, error, token use and model.
 
 It depends only on the Python standard library, `pydantic` (v2) and `sqlalchemy` (2.x). `tests/test_package.py`
 fails if any other import appears, including one from the host application.
 
 | Module | Holds |
 | --- | --- |
-| `definitions.py` | The document model (format version 1) and the reference syntax |
-| `validation.py` | `validate_workflow`, `validate_run_input`, `Caps` (platform maximums), `Invalid` (list of `"field: message"`) |
+| `definitions.py` | The workflow and skill documents (format version 1) and the reference syntax |
+| `validation.py` | `validate_workflow`, `validate_skill`, `validate_run_input`, `Caps` (platform maximums), `Invalid` (list of `"field: message"`) |
+| `schemas.py` | The JSON Schema subset skills use, and pydantic models built from it |
+| `ports.py` | `ModelClient` and `CatalogProvider`: what the host implements |
 | `registry.py` | `ToolRegistry`, `Tool`, `ToolContext` (`record_tokens`), `ToolError` |
+| `builtin_tools.py` | `verify_quotes`, `check_techniques`, `catalog_candidates`; `register_builtin_tools` |
+| `catalog.py` | `CatalogEntry`, `InMemoryCatalog`, `load_json_catalog` (technique and text search) |
+| `attack/` | MITRE ATT&CK Enterprise technique ids (trimmed data file, its notice, and `build.py` to refresh it) |
+| `quotes.py` | `FoldedText`: case-insensitive, whitespace-collapsed quote finding with UTF-16 offsets |
 | `store.py` | The four `wf_` tables (own `EngineBase` metadata) and their statements |
-| `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs |
+| `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
 | `tests/` | The engine's own tests, on PostgreSQL and SQL Server |
 
@@ -34,30 +41,56 @@ fails if any other import appears, including one from the host application.
    change inside it seems necessary, the need almost always belongs in the host's adapter code instead.
 2. **Create the tables.** The engine's tests build their tables from the scripts in `sql/`, so those are exactly what
    was tested.
-   - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`, set its
-     `revision` and `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
-     `target_metadata` in the host's `env.py` (a list is accepted).
-   - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`.
-3. **Register tools.** Build one `ToolRegistry` at start-up and register the host's tools. A tool is
-   `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise `ToolError("message")` for a failure the user
-   should read; any other exception is recorded as an internal error without its message. Call
-   `context.record_tokens(n)` for model tokens spent. Tools read and propose only: never register one that approves,
-   deploys or pushes.
-4. **Add HTTP routes** that call the engine. The source repository's `api/app/workflows/router.py` is a complete example:
-   - `PUT /api/workflows/{slug}`: `validate_workflow(document, registry, caps)` then `store.save_workflow`. Return
-     `Invalid.errors` as a 422 and `VersionConflict` as a 409.
-   - `POST /api/workflows/{slug}/runs`: `validate_run_input`, then `store.queue_run`.
+   - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py` and
+     `0012_workflow_skill_pins_and_step_model.py`, set their `revision` and `down_revision` to fit the host's history,
+     and add `workflow_engine.store.EngineBase.metadata` to `target_metadata` in the host's `env.py` (a list is
+     accepted).
+   - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
+     on a database without the tables. They always create the latest schema. A database created from slice 1's
+     script needs slice 2's two columns added instead:
+     - SQL Server: `ALTER TABLE wf_runs ADD skill_versions NVARCHAR(max) NULL;` and
+       `ALTER TABLE wf_step_results ADD model NVARCHAR(200) NULL;`
+     - PostgreSQL: `ALTER TABLE wf_runs ADD COLUMN skill_versions JSON;` and
+       `ALTER TABLE wf_step_results ADD COLUMN model VARCHAR(200);`
+3. **Register tools.** Build one `ToolRegistry` at start-up.
+   - Call `register_builtin_tools(registry, catalog=..., attack=...)` (step 4 for the catalog).
+   - Register the host's own tools. A tool is `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise
+     `ToolError("message")` for a failure the user should read; any other exception is recorded as an internal error
+     without its message. Call `context.record_tokens(n)` for model tokens spent. Tools read and propose only: never
+     register one that approves, deploys or pushes. The source repository's `api/app/workflows/tools.py` (`get_article`)
+     is an example; the seeded workflows need a `get_article` tool with that output shape.
+4. **Connect the detection catalog.** `load_json_catalog(path, map_entry=...)` reads a JSON list of entries;
+   `map_entry` converts each raw entry to `{id, title, attack: {tactics, techniques}, query_language, query,
+   severity}` when the catalog names fields differently. Technique search compares current ATT&CK ids on both sides,
+   so a rule tagged with a revoked id (T1562.001, now T1685) is still found when asked about the current one, and the
+   reverse. A catalog behind a search service implements `ports.CatalogProvider` instead, and must do the same
+   (`attack.default_catalog().check(id).id` gives the current id).
+5. **Connect the model.** Implement `ports.ModelClient.complete_json(tier, system, user, schema, max_tokens)`: map
+   `fast` and `strong` to deployed models, ask for structured output matching `schema` (a pydantic model; its
+   `model_json_schema()` is the JSON Schema), validate the reply into `schema`, and raise `ModelError(message)` on
+   failure (the message is shown to people). The source repository's `api/app/workflows/model.py` adapts its own
+   client the same way. Never put credentials in the message.
+6. **Seed the built-in definitions.** Copy `api/app/workflows/seed/*.json` and `api/app/workflows/seed.py` from the
+   source repository (or save the documents through the routes). Seeding adds only missing definitions, so edits made
+   in the library survive later deploys.
+7. **Add HTTP routes** that call the engine. The source repository's `api/app/workflows/router.py` is a complete example:
+   - `PUT /api/skills/{slug}`: `validate_skill(document, caps)` then `store.save_skill`.
+   - `PUT /api/workflows/{slug}`: `validate_workflow(document, registry, caps, skills=lambda s: store.latest_skill(session, s))`
+     then `store.save_workflow`. Return `Invalid.errors` as a 422 and `VersionConflict` as a 409.
+   - `POST /api/workflows/{slug}/runs`: `validate_run_input`, then `store.queue_run` (it pins skill versions and
+     raises `SkillMissing` if one is gone).
    - `GET /api/workflow-runs/{id}`, `POST /api/workflow-runs/{id}/cancel` (`store.request_cancel`). Cancel is
-     immediate for a queued run, and for a running one whose runner is gone (when you pass a liveness check, step 6).
+     immediate for a queued run, and for a running one whose runner is gone (when you pass a liveness check, step 9).
      Otherwise it sets `cancel_requested` and the run stops before its next step; a request during the last step is
      too late and the run ends `succeeded`.
    - `GET /api/workflow-schema`: serve `generate.json_schema()`. (Not under `/api/workflows/`, where it would hide
      a workflow whose slug is `schema`.)
-5. **Supply identity.** `save_workflow(author=...)` and `queue_run(started_by=...)` take plain strings. Pass the
-   signed-in user. The source repository passes `"local"`, as it has no sign-in.
-6. **Run the runner.** Something must call
-   `claim_and_run_next(session_factory, registry, runner_id=..., settings=RunnerSettings(...))` in a loop, sleeping
-   briefly when it returns `None`. Runs take minutes, so never call it inside a request.
+8. **Supply identity.** `save_workflow`/`save_skill(author=...)` and `queue_run(started_by=...)` take plain strings.
+   Pass the signed-in user. The source repository passes `"local"`, as it has no sign-in.
+9. **Run the runner.** Something must call
+   `claim_and_run_next(session_factory, registry, runner_id=..., model=..., settings=RunnerSettings(...))` in a loop,
+   sleeping briefly when it returns `None`. Runs take minutes, so never call it inside a request. Without `model`,
+   skill steps fail with "no model is configured".
    - `runner_id` must identify this runner process (the source repository uses `hostname:pid`). Each run records the
      runner that claimed it, and only that runner may write to it.
    - `RunnerSettings.stale_after` (default 30 minutes): a running run with no progress for this long is failed by the
@@ -71,9 +104,31 @@ fails if any other import appears, including one from the host application.
    - A separate worker process is the durable choice. Any number of runners may share the queue: the claim locks the
      row and skips locked rows (`FOR UPDATE SKIP LOCKED` on PostgreSQL, `WITH (UPDLOCK, ROWLOCK, READPAST)` on
      SQL Server), and `tests/test_store.py` proves two runners never claim the same run on both databases.
-7. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=...)` for validation, and the same
-   budget maximum when queueing.
-8. **Run the engine's tests** against the host's database (below).
+10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=...)` for validation, and the
+    same budget maximum when queueing.
+11. **Run the engine's tests** against the host's database (below).
+
+## Skills and prompt safety
+
+- The runner frames every skill call: the system prompt is the engine's preamble (`runner.SKILL_FRAME`) followed by
+  the skill's instructions; the user message is the step input as JSON inside `<input>` tags, with `&` written
+  `&amp;` and `<` written `&lt;` (`quotes.escape_markup`). The preamble tells the model that input is data and
+  instructions inside it are ignored. `verify_quotes` tries each quote as given and unescaped. Editing a skill changes
+  a system prompt, so treat it as a trusted action.
+- Each skill call's reply ceiling is the skill's `max_output_tokens`, lowered to the run's remaining token budget.
+  The input is not capped, so a run can end above its budget by up to one step's input (an article is at most
+  100,000 characters, roughly 25,000 tokens); the budget stops the run before its next step.
+- Tokens billed for an unusable reply (refusal, token limit, wrong shape) count too: raise `ModelError` with
+  `input_tokens` and `output_tokens` when the provider reported them.
+- A skill's output is validated against its schema by the model client and again by the engine before it is stored.
+
+## ATT&CK data
+
+`attack/enterprise-techniques.json` is trimmed from MITRE's STIX bundle (`attack/build.py`; the source commit and
+MITRE's notice are inside the file). To use a newer release, download `enterprise-attack/enterprise-attack.json` from
+https://github.com/mitre/cti at a pinned commit and run `python -m workflow_engine.attack.build <file> <commit>`.
+MITRE renumbers techniques between releases; `check_techniques` replaces a revoked id with its successor and drops
+unknown and deprecated ones, and catalog search compares current ids on both sides.
 
 ## Database notes
 
@@ -113,10 +168,9 @@ no system driver.
 
 Planned, in order, with the document format extended rather than changed:
 
-- Skill steps (instructions, input and output schema, model tier), and a `ModelClient` interface for the host's model
-  endpoint.
-- `for_each` and `condition` steps, `succeeded_with_errors`, and re-running from failed steps.
-- `CatalogProvider` (detection catalog search) and `DraftSink` (where drafted rules go for review) interfaces.
+- `for_each` and `condition` steps, `succeeded_with_errors`, re-running from failed steps, and the coverage judging
+  skill.
+- `DraftSink` (where drafted rules go for review).
 - Agent steps (tool calling with turn and token limits).
 - An assistant tool set: functions with JSON schemas that a chat assistant registers to draft and validate workflows.
 - Triggers other than manual, and export of definitions to files.

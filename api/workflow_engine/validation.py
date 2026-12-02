@@ -5,14 +5,16 @@ put each message next to the field that caused it. Validation happens on save; a
 that fails it.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, create_model
 
 from workflow_engine import references
-from workflow_engine.definitions import WorkflowDefinition, WorkflowInput
-from workflow_engine.registry import Tool, ToolRegistry
+from workflow_engine.definitions import SkillDefinition, WorkflowDefinition, WorkflowInput
+from workflow_engine.registry import ToolRegistry
+from workflow_engine.schemas import check_schema, model_from_schema
 
 
 @dataclass(frozen=True)
@@ -29,25 +31,65 @@ class Invalid(ValueError):
         self.errors = errors
 
 
+_STEP_TYPES = {"tool", "skill"}
+
+
 def pydantic_errors(error: ValidationError, prefix: tuple[str, ...] = ()) -> list[str]:
     messages = []
     for issue in error.errors():
-        field = ".".join(str(part) for part in (*prefix, *issue["loc"]))
+        loc = list(issue["loc"])
+        # The step union puts its tag in the path (steps.0.tool.id); drop it so paths match the document.
+        loc = [part for i, part in enumerate(loc)
+               if not (i >= 2 and loc[i - 2] == "steps" and isinstance(loc[i - 1], int) and part in _STEP_TYPES)]
+        field = ".".join(str(part) for part in (*prefix, *loc))
         message = issue["msg"].removeprefix("Value error, ")
         messages.append(f"{field}: {message}" if field else message)
     return messages
 
 
-def validate_workflow(document: Any, registry: ToolRegistry, caps: Caps = Caps()) -> WorkflowDefinition:
-    """The parsed definition, or Invalid listing every problem found."""
+SkillLookup = Callable[[str], SkillDefinition | None]
+
+
+def _no_skills(slug: str) -> None:
+    return None
+
+
+def validate_workflow(
+    document: Any, registry: ToolRegistry, caps: Caps = Caps(), skills: SkillLookup = _no_skills
+) -> WorkflowDefinition:
+    """The parsed definition, or Invalid listing every problem found. `skills` returns a saved skill's latest version."""
     try:
         definition = WorkflowDefinition.model_validate(document)
     except ValidationError as error:
         raise Invalid(pydantic_errors(error)) from None
-    errors = _check(definition, registry, caps)
+    errors = _check(definition, registry, caps, skills)
     if errors:
         raise Invalid(errors)
     return definition
+
+
+def validate_skill(document: Any, caps: Caps = Caps()) -> SkillDefinition:
+    try:
+        skill = SkillDefinition.model_validate(document)
+    except ValidationError as error:
+        raise Invalid(pydantic_errors(error)) from None
+    errors = check_schema(skill.input_schema, "input_schema") + check_schema(skill.output_schema, "output_schema")
+    if skill.limits.max_output_tokens > caps.max_token_budget:
+        errors.append(f"limits.max_output_tokens: at most {caps.max_token_budget} on this platform")
+    if not errors:
+        try:  # what the runner will build; a failure here would otherwise surface only when the skill is used
+            skill_models(skill)
+        except Exception as error:
+            errors.append(f"output_schema: could not be turned into a model ({type(error).__name__})")
+    if errors:
+        raise Invalid(errors)
+    return skill
+
+
+def skill_models(skill: SkillDefinition) -> tuple[type[BaseModel], type[BaseModel]]:
+    """Pydantic models for a validated skill's input and output."""
+    name = "".join(part.title() for part in skill.slug.split("-"))
+    return model_from_schema(skill.input_schema, f"{name}Input"), model_from_schema(skill.output_schema, f"{name}Output")
 
 
 _INPUT_TYPES: dict[str, Any] = {
@@ -71,7 +113,7 @@ def validate_run_input(definition: WorkflowDefinition, data: Any) -> dict[str, A
     return parsed.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
 
-def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps) -> list[str]:
+def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, skills: SkillLookup) -> list[str]:
     errors = []
     if definition.limits.token_budget > caps.max_token_budget:
         errors.append(f"limits.token_budget: at most {caps.max_token_budget} on this platform")
@@ -82,32 +124,44 @@ def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps) -
         if item.name in inputs:
             errors.append(f"inputs.{index}.name: '{item.name}' is used by another input")
         inputs.setdefault(item.name, item)
-    earlier: dict[str, Tool | None] = {}  # step id -> its tool (None when the tool is unknown)
+    earlier: dict[str, dict[str, Any] | None] = {}  # step id -> its output schema (None when the step is unknown)
     for index, step in enumerate(definition.steps):
         where = f"steps.{index}"
         if step.id in earlier:
             errors.append(f"{where}.id: '{step.id}' is used by an earlier step")
-        tool = registry.get(step.tool)
-        if tool is None:
-            errors.append(f"{where}.tool: unknown tool '{step.tool}'")
+        output_schema = None
+        if step.type == "tool":
+            tool = registry.get(step.tool)
+            if tool is None:
+                errors.append(f"{where}.tool: unknown tool '{step.tool}'")
+            else:
+                errors += _check_step_input(where, step.input, f"tool '{tool.name}'", tool.input_schema(), inputs, earlier)
+                output_schema = tool.output_schema()
         else:
-            errors += _check_step_input(where, step.input, tool, inputs, earlier)
-        earlier.setdefault(step.id, tool)
+            skill = skills(step.skill)
+            if skill is None:
+                errors.append(f"{where}.skill: no saved skill '{step.skill}'")
+            else:
+                input_model, output_model = skill_models(skill)
+                errors += _check_step_input(where, step.input, f"skill '{skill.slug}'", input_model.model_json_schema(),
+                                            inputs, earlier)
+                output_schema = output_model.model_json_schema()
+        earlier.setdefault(step.id, output_schema)
     return errors
 
 
 def _check_step_input(
-    where: str, given: dict[str, Any], tool: Tool, inputs: dict[str, WorkflowInput], earlier: dict[str, Tool | None]
+    where: str, given: dict[str, Any], target: str, schema: dict[str, Any], inputs: dict[str, WorkflowInput],
+    earlier: dict[str, dict[str, Any] | None],
 ) -> list[str]:
     errors = []
-    schema = tool.input_schema()
     properties = schema.get("properties", {})
     for name in sorted(set(schema.get("required", [])) - given.keys()):
-        errors.append(f"{where}.input.{name}: required by tool '{tool.name}'")
+        errors.append(f"{where}.input.{name}: required by {target}")
     for name, value in given.items():
         field = f"{where}.input.{name}"
         if name not in properties:
-            errors.append(f"{field}: tool '{tool.name}' has no input '{name}'")
+            errors.append(f"{field}: {target} has no input '{name}'")
             continue
         try:
             source, problem = _source_types(value, inputs, earlier)
@@ -124,7 +178,7 @@ def _check_step_input(
 
 
 def _source_types(
-    value: Any, inputs: dict[str, WorkflowInput], earlier: dict[str, Tool | None]
+    value: Any, inputs: dict[str, WorkflowInput], earlier: dict[str, dict[str, Any] | None]
 ) -> tuple[set[str] | None, str | None]:
     """The JSON types `value` can produce (None when unknown), or a problem with the reference."""
     reference = references.parse(value)
@@ -142,10 +196,9 @@ def _source_types(
         return {item.type} | (set() if item.required else {"null"}), None
     if reference.step_id not in earlier:
         return None, f"'{reference.step_id}' is not an earlier step"
-    tool = earlier[reference.step_id]
-    if tool is None:
-        return None, None  # its unknown tool is already reported
-    schema = tool.output_schema()
+    schema = earlier[reference.step_id]
+    if schema is None:
+        return None, None  # its unknown tool or skill is already reported
     node, problem = _walk(schema, reference.path)
     if problem:
         return None, f"{problem} in the output of step '{reference.step_id}'"

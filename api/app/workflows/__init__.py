@@ -1,4 +1,4 @@
-"""This platform's side of the workflow engine: its tools, limits, identity and HTTP routes.
+"""This platform's side of the workflow engine: its tools, catalog, model client, limits, identity and HTTP routes.
 
 The engine itself is `workflow_engine/` and knows nothing about this app. Everything here is what a different host
 (the enterprise platform) writes its own version of; see docs/enterprise-handoff.md ("Porting the workflow engine").
@@ -12,16 +12,20 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.pipeline.workers import live_worker
 from app.workflows.tools import register_tools
-from workflow_engine import Caps, RunnerSettings, ToolRegistry
+from workflow_engine import Caps, RunnerSettings, ToolRegistry, load_json_catalog, register_builtin_tools
+from workflow_engine.attack import default_catalog
 from workflow_engine.store import RunnerAlive
 
 # No sign-in yet: every author and run-starter is recorded as this. The enterprise passes the signed-in user.
 LOCAL_IDENTITY = "local"
 
 
-def build_registry(session_factory: sessionmaker[Session]) -> ToolRegistry:
+def build_registry(session_factory: sessionmaker[Session], settings: Settings) -> ToolRegistry:
+    """This app's tools plus the engine's built-in ones, with the catalog from WORKFLOW_CATALOG_PATH."""
     registry = ToolRegistry()
     register_tools(registry, session_factory)
+    attack = default_catalog()
+    register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
     return registry
 
 

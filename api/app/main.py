@@ -54,7 +54,7 @@ def create_app(settings: Settings | None = None, *, fetcher: Fetcher | None = No
     app.state.session_factory = make_session_factory(app.state.engine)
     app.state.fetcher = fetcher or build_fetcher(settings)
     # Validation needs the tools' schemas; the API never executes a tool (the worker does).
-    app.state.workflow_registry = build_registry(app.state.session_factory)
+    app.state.workflow_registry = build_registry(app.state.session_factory, settings)
     app.add_exception_handler(RequestValidationError, request_validation_error)
 
     @app.get("/api/health")

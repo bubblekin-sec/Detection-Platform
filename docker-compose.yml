@@ -52,7 +52,7 @@ services:
   migrate:
     build: ./api
     image: detection-api
-    command: ["sh", "-c", "alembic upgrade head && python -m app.cli seed-sources && python -m app.cli seed-profiles"]
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli seed-sources && python -m app.cli seed-profiles && python -m app.cli seed-workflows"]
     environment: *api-database
     depends_on:
       db:

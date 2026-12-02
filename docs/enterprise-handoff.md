@@ -79,8 +79,9 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-02): slice 1 of 9 (engine core).** Workflows of tool steps can be defined, validated, versioned,
-run, cancelled and inspected through the API; there is no UI yet. The step-by-step instructions are in
+**Status (2026-12-02): slice 2 of 9.** Workflows of tool and skill (model) steps can be defined, validated,
+versioned, run, cancelled and inspected through the API; the seeded `article-behaviours` workflow extracts an
+article's detectable behaviours with verified quotes and checked ATT&CK ids. There is no UI yet. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
 tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
@@ -103,19 +104,23 @@ each one also adds it to `PORTING.md`.
 | Tool registry | Register the enterprise's tools (`ToolRegistry`); see `api/app/workflows/tools.py`. | built (slice 1) |
 | Identity | Pass the signed-in user as `author` and `started_by` strings. | built (slice 1) |
 | Runner liveness | Optional `runner_id -> bool`, so a dead runner's run is failed or cancelled at once. | built (slice 1) |
-| `ModelClient` | Calls the Foundry endpoint. Needs structured output, and standard tool calling from slice 6. Map the tiers `fast` and `strong` to deployed model names. | planned (slice 2) |
-| `CatalogProvider` | Reads the detection catalog JSON and maps each entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. | planned (slice 2) |
+| `ModelClient` | Calls the Foundry endpoint with structured output (standard tool calling too from slice 6). Maps the tiers `fast` and `strong` to deployed model names; see `api/app/workflows/model.py`. | built (slice 2) |
+| Detection catalog | `load_json_catalog` with a `map_entry` that maps each enterprise entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. Technique search compares current ATT&CK ids, so rules tagged with since-renumbered ids still match. | built (slice 2) |
+| Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`). They need a `get_article` tool. | built (slice 2) |
 | `DraftSink` | Sends a drafted rule to wherever new rules are reviewed. It must never approve or deploy. | planned (slice 4) |
 | Assistant tool set | Register the engine's assistant functions with the existing assistant. | planned (slice 7) |
 
 ### Database
 
 The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
-runs on Azure SQL. Use the Alembic migration (`api/migrations/versions/0011_workflow_engine_tables.py`) if the
-enterprise backend uses Alembic, otherwise `api/workflow_engine/sql/mssql.sql`.
+runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py` and
+`0012_workflow_skill_pins_and_step_model.py`) if the enterprise backend uses Alembic, otherwise
+`api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 
 Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET` and `WORKFLOW_MAX_STEPS` (platform maximums a
-definition may ask for). Runs with no progress for `RUN_STALE_AFTER_SECONDS` are failed as stalled.
+definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
+the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
+for `RUN_STALE_AFTER_SECONDS` are failed as stalled. Migrations: 0011 and 0012.
 
 ### Running workflows
 

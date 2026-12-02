@@ -70,11 +70,14 @@ class AnthropicLLMClient:
         except anthropic.APIError as error:  # e.g. APIResponseValidationError
             raise LLMError(f"Unexpected response from the Anthropic API ({type(error).__name__}).") from error
 
+        usage = response.usage
+        spent = LLMUsage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                         cache_read_tokens=usage.cache_read_input_tokens or 0)
         if response.stop_reason == "refusal":
             category = getattr(response.stop_details, "category", None) if response.stop_details else None
-            raise LLMRefusal(f"The model declined this request (category: {category or 'unspecified'}).")
+            raise LLMRefusal(f"The model declined this request (category: {category or 'unspecified'}).", usage=spent)
         if response.stop_reason == "max_tokens":
-            raise LLMError(f"The response hit the {max_tokens}-token limit before finishing.")
+            raise LLMError(f"The response hit the {max_tokens}-token limit before finishing.", usage=spent)
         # After a fallback, content holds the declined model's partial output, a fallback block, then the
         # served model's output: only text after the last fallback block is the answer.
         blocks = list(response.content)
@@ -86,22 +89,18 @@ class AnthropicLLMClient:
             last = blocks[fallback_indexes[-1]]
             served_model, fallback_from = _model_of(last, "to"), _model_of(blocks[fallback_indexes[0]], "from")
         if text is None:
-            raise LLMError(f"No text in the response (stop_reason={response.stop_reason}).")
+            raise LLMError(f"No text in the response (stop_reason={response.stop_reason}).", usage=spent)
         try:
             parsed = schema.model_validate_json(text)
         except ValidationError as error:
-            raise LLMError(f"The model returned output that does not match the schema ({error.error_count()} errors).") from error
+            raise LLMError(f"The model returned output that does not match the schema ({error.error_count()} errors).",
+                           usage=spent) from error
 
-        usage = response.usage
         return LLMResult(
             output=parsed,
             model=served_model,
             fallback_from=fallback_from,
-            usage=LLMUsage(
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
-                cache_read_tokens=usage.cache_read_input_tokens or 0,
-            ),
+            usage=spent,
             request_id=response._request_id,
         )
 

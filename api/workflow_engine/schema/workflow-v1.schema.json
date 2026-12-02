@@ -26,6 +26,39 @@
       "title": "ManualTrigger",
       "type": "object"
     },
+    "SkillStep": {
+      "additionalProperties": false,
+      "description": "Runs a saved skill: one model call with the skill's instructions. The run pins the skill's latest version\nwhen it is queued, so editing a skill never changes a run already waiting.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "skill": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Skill",
+          "type": "string"
+        },
+        "type": {
+          "const": "skill",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "skill"
+      ],
+      "title": "SkillStep",
+      "type": "object"
+    },
     "ToolStep": {
       "additionalProperties": false,
       "description": "Runs one registered tool. Tools are code in the repository; definitions only choose and wire them.",
@@ -144,7 +177,21 @@
     },
     "steps": {
       "items": {
-        "$ref": "#/$defs/ToolStep"
+        "discriminator": {
+          "mapping": {
+            "skill": "#/$defs/SkillStep",
+            "tool": "#/$defs/ToolStep"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ToolStep"
+          },
+          {
+            "$ref": "#/$defs/SkillStep"
+          }
+        ]
       },
       "minItems": 1,
       "title": "Steps",

@@ -22,6 +22,7 @@ from app.llm.factory import LLMNotConfigured, build_llm_client
 from app.pipeline.run import process_next_run
 from app.pipeline.workers import BEAT_INTERVAL, beat, forget, register
 from app.workflows import build_registry, runner_settings
+from app.workflows.model import LLMModelClient
 from workflow_engine import claim_and_run_next
 
 log = logging.getLogger("app.worker")
@@ -59,8 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     beating = threading.Thread(target=_beat_until, args=(stop, session_factory, worker_id, llm.provider), daemon=True)
     beating.start()
-    registry = build_registry(session_factory)
+    registry = build_registry(session_factory, settings)
     workflow_runner = runner_settings(settings, session_factory)
+    workflow_model = LLMModelClient(llm, settings)
     log.info("Worker started (provider=%s, relevance=%s)", llm.provider, settings.relevance_model)
     try:
         while True:
@@ -69,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             if run_id is not None:
                 log.info("Run %s processed", run_id)
             workflow_run_id = claim_and_run_next(
-                session_factory, registry, runner_id=worker_id, settings=workflow_runner
+                session_factory, registry, runner_id=worker_id, model=workflow_model, settings=workflow_runner
             )
             if workflow_run_id is not None:
                 log.info("Workflow run %s processed", workflow_run_id)
