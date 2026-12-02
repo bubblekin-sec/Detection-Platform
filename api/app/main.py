@@ -18,6 +18,8 @@ from app.rules.router import router as rules_router
 from app.runs.router import router as runs_router
 from app.sources.fetch import Fetcher, build_fetcher
 from app.sources.router import router as sources_router
+from app.workflows import build_registry
+from app.workflows.router import router as workflows_router
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +53,8 @@ def create_app(settings: Settings | None = None, *, fetcher: Fetcher | None = No
     app.state.engine = make_engine(settings)
     app.state.session_factory = make_session_factory(app.state.engine)
     app.state.fetcher = fetcher or build_fetcher(settings)
+    # Validation needs the tools' schemas; the API never executes a tool (the worker does).
+    app.state.workflow_registry = build_registry(app.state.session_factory)
     app.add_exception_handler(RequestValidationError, request_validation_error)
 
     @app.get("/api/health")
@@ -76,6 +80,7 @@ def create_app(settings: Settings | None = None, *, fetcher: Fetcher | None = No
     app.include_router(rules_router)
     app.include_router(profiles_router)
     app.include_router(dashboard_router)
+    app.include_router(workflows_router)
     return app
 
 

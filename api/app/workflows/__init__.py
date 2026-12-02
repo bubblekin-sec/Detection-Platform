@@ -1,0 +1,45 @@
+"""This platform's side of the workflow engine: its tools, limits, identity and HTTP routes.
+
+The engine itself is `workflow_engine/` and knows nothing about this app. Everything here is what a different host
+(the enterprise platform) writes its own version of; see docs/enterprise-handoff.md ("Porting the workflow engine").
+"""
+
+from datetime import timedelta
+
+from sqlalchemy import literal, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.config import Settings
+from app.pipeline.workers import live_worker
+from app.workflows.tools import register_tools
+from workflow_engine import Caps, RunnerSettings, ToolRegistry
+from workflow_engine.store import RunnerAlive
+
+# No sign-in yet: every author and run-starter is recorded as this. The enterprise passes the signed-in user.
+LOCAL_IDENTITY = "local"
+
+
+def build_registry(session_factory: sessionmaker[Session]) -> ToolRegistry:
+    registry = ToolRegistry()
+    register_tools(registry, session_factory)
+    return registry
+
+
+def caps(settings: Settings) -> Caps:
+    return Caps(max_token_budget=settings.workflow_max_token_budget, max_steps=settings.workflow_max_steps)
+
+
+def runner_alive(session_factory: sessionmaker[Session]) -> RunnerAlive:
+    """Whether a runner id is a live worker: workflow runs are claimed under the worker's heartbeat id, so a run whose
+    worker died is failed (or cancellable) within the heartbeat window, as pipeline runs are."""
+
+    def alive(runner_id: str) -> bool:
+        with session_factory() as session:
+            return bool(session.scalar(select(live_worker(literal(runner_id)))))
+
+    return alive
+
+
+def runner_settings(settings: Settings, session_factory: sessionmaker[Session]) -> RunnerSettings:
+    return RunnerSettings(stale_after=timedelta(seconds=settings.run_stale_after_seconds),
+                          is_alive=runner_alive(session_factory))

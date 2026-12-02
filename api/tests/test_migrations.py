@@ -10,11 +10,12 @@ from sqlalchemy.exc import OperationalError
 from app import models  # noqa: F401
 from app.db import Base
 from tests.conftest import API_ROOT
+from workflow_engine.store import EngineBase
 
 
 def test_models_match_migrations(migrated_engine):
     with migrated_engine.connect() as connection:
-        diff = compare_metadata(MigrationContext.configure(connection), Base.metadata)
+        diff = compare_metadata(MigrationContext.configure(connection), [Base.metadata, EngineBase.metadata])
 
     assert diff == []
 

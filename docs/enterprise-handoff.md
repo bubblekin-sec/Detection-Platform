@@ -79,9 +79,10 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-02): planned, no code.** The paths below are where the code will be. Check that a path exists before
-relying on it, and read the status line of the plan for which slices have landed. From slice 1 onward the detailed
-steps live in `api/workflow_engine/PORTING.md`, which travels with the folder.
+**Status (2026-12-02): slice 1 of 9 (engine core).** Workflows of tool steps can be defined, validated, versioned,
+run, cancelled and inspected through the API; there is no UI yet. The step-by-step instructions are in
+[api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
+tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
 ### What to copy and what to rewrite
 
@@ -94,29 +95,36 @@ steps live in `api/workflow_engine/PORTING.md`, which travels with the folder.
 
 ### Adapters to write
 
-The engine reaches its host only through the interfaces in `api/workflow_engine/ports`.
+The engine reaches its host only through the seams below. Those marked *planned* don't exist yet: the slice that adds
+each one also adds it to `PORTING.md`.
 
-| Interface | Enterprise implementation |
-| --- | --- |
-| `ModelClient` | Calls the Foundry endpoint. Needs structured output, and standard tool calling from slice 6. Map the tiers `fast` and `strong` to deployed model names. |
-| `CatalogProvider` | Reads the detection catalog JSON and maps each entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. |
-| `DraftSink` | Sends a drafted rule to wherever new rules are reviewed. It must never approve or deploy. |
-| `Identity` | Returns the signed-in user as a string. |
-| Assistant tool set | Register the functions in `api/workflow_engine/assistant_tools` with the existing assistant. |
+| Seam | Enterprise implementation | Status |
+| --- | --- | --- |
+| Tool registry | Register the enterprise's tools (`ToolRegistry`); see `api/app/workflows/tools.py`. | built (slice 1) |
+| Identity | Pass the signed-in user as `author` and `started_by` strings. | built (slice 1) |
+| Runner liveness | Optional `runner_id -> bool`, so a dead runner's run is failed or cancelled at once. | built (slice 1) |
+| `ModelClient` | Calls the Foundry endpoint. Needs structured output, and standard tool calling from slice 6. Map the tiers `fast` and `strong` to deployed model names. | planned (slice 2) |
+| `CatalogProvider` | Reads the detection catalog JSON and maps each entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. | planned (slice 2) |
+| `DraftSink` | Sends a drafted rule to wherever new rules are reviewed. It must never approve or deploy. | planned (slice 4) |
+| Assistant tool set | Register the engine's assistant functions with the existing assistant. | planned (slice 7) |
 
 ### Database
 
 The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
-runs on Azure SQL. Use the Alembic migration if the enterprise backend uses Alembic, otherwise the generated SQL Server
-script in `api/workflow_engine/`.
+runs on Azure SQL. Use the Alembic migration (`api/migrations/versions/0011_workflow_engine_tables.py`) if the
+enterprise backend uses Alembic, otherwise `api/workflow_engine/sql/mssql.sql`.
+
+Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET` and `WORKFLOW_MAX_STEPS` (platform maximums a
+definition may ask for). Runs with no progress for `RUN_STALE_AFTER_SECONDS` are failed as stalled.
 
 ### Running workflows
 
 Runs take minutes and cannot execute inside a web request. The engine provides one function that claims and runs the
 next queued run. Something must call it in a loop:
 
-- A background thread started by the API process is enough to begin with. A restart interrupts the run in progress; it
-  is then shown as failed and can be re-run from its failed steps.
+- A background thread started by the API process is enough to begin with. A restart interrupts the run in progress;
+  it is failed by the next runner (at once with a liveness check, otherwise after `RUN_STALE_AFTER_SECONDS`) and can
+  be started again. Re-running only the failed steps comes in slice 3.
 - A separate worker process is the durable choice. More than one is safe: two runners never claim the same run.
 
 ### Rules for the port

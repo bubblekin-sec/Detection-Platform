@@ -11,6 +11,7 @@ RUN uv sync --locked --no-dev
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
+COPY workflow_engine ./workflow_engine
 
 RUN useradd --uid 10001 --no-create-home appuser
 USER appuser

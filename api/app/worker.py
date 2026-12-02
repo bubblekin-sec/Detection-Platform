@@ -1,4 +1,4 @@
-"""Pipeline worker. Usage: uv run python -m app.worker [--once]
+"""Worker for pipeline runs and workflow runs (workflow_engine). Usage: uv run python -m app.worker [--once]
 
 Runs separately from the API (on Azure: a second Container App with no ingress). It is the only process
 that builds an LLM client, so the API stays usable without credentials.
@@ -21,6 +21,8 @@ from app.db import make_engine, make_session_factory
 from app.llm.factory import LLMNotConfigured, build_llm_client
 from app.pipeline.run import process_next_run
 from app.pipeline.workers import BEAT_INTERVAL, beat, forget, register
+from app.workflows import build_registry, runner_settings
+from workflow_engine import claim_and_run_next
 
 log = logging.getLogger("app.worker")
 
@@ -57,12 +59,21 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     beating = threading.Thread(target=_beat_until, args=(stop, session_factory, worker_id, llm.provider), daemon=True)
     beating.start()
+    registry = build_registry(session_factory)
+    workflow_runner = runner_settings(settings, session_factory)
     log.info("Worker started (provider=%s, relevance=%s)", llm.provider, settings.relevance_model)
     try:
         while True:
+            # One of each per pass, so a backlog of pipeline runs never starves workflow runs (or the reverse).
             run_id = process_next_run(session_factory, llm, settings, worker_id=worker_id)
             if run_id is not None:
                 log.info("Run %s processed", run_id)
+            workflow_run_id = claim_and_run_next(
+                session_factory, registry, runner_id=worker_id, settings=workflow_runner
+            )
+            if workflow_run_id is not None:
+                log.info("Workflow run %s processed", workflow_run_id)
+            if run_id is not None or workflow_run_id is not None:
                 continue
             if args.once:
                 break

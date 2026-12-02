@@ -1,6 +1,6 @@
 # Plan: Workflow builder
 
-Status: planned on 2026-12-02. No code yet. Slice 1 is next.
+Status: slice 1 (engine core) done on 2026-12-02; see "Slice 1 notes". Slice 2 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -129,7 +129,7 @@ The coverage workflow (illustrative; slice 1 fixes the exact field names):
   "kind": "workflow",
   "slug": "article-coverage",
   "trigger": { "type": "manual" },
-  "input_schema": { "article_id": "integer" },
+  "inputs": [ { "name": "article_id", "type": "integer" } ],
   "limits": { "token_budget": 400000 },
   "steps": [
     { "id": "article", "type": "tool", "tool": "get_article",
@@ -210,6 +210,40 @@ Each slice ends in something that runs. Every slice also meets the checks under 
    deterministic export of definitions to files, modelled on `sync-rules`.
 
 The original goal (coverage from an article, with suggested rules) is complete at slice 4.
+
+## Slice 1 notes
+
+- **Built.** `api/workflow_engine/` (definitions, validation, registry, store, runner, generate, tests, PORTING.md);
+  `api/app/workflows/` (the `get_article` tool, caps and identity from settings, routes); migration 0011; the worker
+  runs one pipeline run and one workflow run per pass, so neither queue starves the other.
+- **API.** `GET /api/workflow-schema`, `GET /api/workflows`, `GET|PUT /api/workflows/{slug}` (201 new version, 200
+  identical, 422 per-field errors, 409 concurrent save), `POST /api/workflows/{slug}/runs` (202),
+  `GET /api/workflow-runs/{id}`, `POST /api/workflow-runs/{id}/cancel` (409 once finished).
+- **Format as built.** Only `tool` steps so far. Workflow inputs are a list of `{name, type, description, required}`
+  with scalar, `array` or `object` types, not free JSON Schema: run input is checked strictly against it without a
+  JSON Schema library. Validation checks types where both ends are known, including Optional outputs and inputs
+  (`null`) fed to required fields. References are recognised only as whole top-level input values.
+- **Found while building.** SQLAlchemy silently drops `with_for_update(skip_locked=True)` (and plain
+  `with_for_update`) on SQL Server, so the claim carries an explicit SQL Server hint and cancel uses conditional
+  updates. `tests/test_store.py` fails on SQL Server without the hint (checked by removing it).
+- **Token accounting** is per step (tools call `context.record_tokens`). The budget is checked before each step, so a
+  step can overshoot it; skill steps in slice 3 will pass the remaining budget to the model call as a ceiling.
+- **No heartbeat inside a step yet.** A step longer than `RUN_STALE_AFTER_SECONDS` would be failed as stalled. Revisit
+  with model-calling steps in slice 2.
+- **Settings.** `WORKFLOW_MAX_TOKEN_BUDGET` (1,000,000) and `WORKFLOW_MAX_STEPS` (50).
+- **Hardening from review.**
+  - The engine's tests build their tables from the published `sql/` scripts, so those are what is tested. The SQL
+    Server script had been generated with the deprecated `NTEXT`, because an offline dialect can't detect the
+    server version.
+  - Runner liveness is an optional host function (`RunnerSettings.is_alive`). Here it reads `worker_heartbeats`, so
+    a dead worker's workflow run is failed by the next worker, or cancelled, at once, as pipeline runs are.
+  - Steps still `running` in a run that has ended are marked failed. Run writes require both `running` status and
+    ownership by the claiming runner.
+  - Text columns are `NVARCHAR` on SQL Server (no implicit conversion against the driver's parameters), and names
+    are checked in UTF-16 units. The SQL Server tests run with `READ_COMMITTED_SNAPSHOT ON`, as Azure SQL does.
+  - `WORKFLOW_TEST_BACKENDS` lets a SQL Server-only host run the engine's tests.
+  - The token budget is at least 1. Only real slug or version collisions are 409s.
+  - The schema route lives outside `/api/workflows/`, so it can't hide a workflow with the slug `schema`.
 
 ## Keeping the handoff current
 

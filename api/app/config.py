@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     # A running run with no progress for this long is failed so it can be re-queued (must exceed one LLM call: timeout x (retries + 1)).
     run_stale_after_seconds: int = 1800
 
+    # Workflow builder (workflow_engine/, docs/plans/workflow-builder.md): the most a workflow definition may ask for.
+    # Workflow runs are failed as stalled after run_stale_after_seconds without progress, like pipeline runs.
+    workflow_max_token_budget: int = 1_000_000
+    workflow_max_steps: int = 50
+
     # Where `cli sync-rules` writes approved rules: the repo's rules/ when run from api/; at enterprise, a checkout of
     # the rules repo (or a mounted share) in the job that runs the sync. The API and worker never write here.
     rules_dir: Path = Path("../rules")

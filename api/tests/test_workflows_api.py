@@ -1,0 +1,146 @@
+"""Workflow definitions and runs through the HTTP API, executed by the real worker."""
+
+import pytest
+from sqlalchemy import update
+
+from app import worker
+from app.models import Article, Source
+from app.pipeline.workers import register
+from workflow_engine.store import Run
+
+TWO_STEPS = {
+    "name": "Article twice",
+    "inputs": [{"name": "article_id", "type": "integer"}],
+    "limits": {"token_budget": 1000},
+    "steps": [
+        {"id": "first", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.article_id"}},
+        {"id": "again", "type": "tool", "tool": "get_article", "input": {"article_id": "$steps.first.output.id"}},
+    ],
+}
+
+
+@pytest.fixture
+def article(db_session) -> Article:
+    source = Source(slug="synthetic", name="Synthetic", url="https://s.example.com/", rss_url="https://s.example.com/feed",
+                    active=False, check_frequency_seconds=3600, config={}, origin="user")
+    db_session.add(source)
+    db_session.flush()
+    row = Article(source_id=source.id, url="https://s.example.com/a", title="Synthetic intrusion", content_text="cmd.exe /c whoami",
+                  content_hash="0" * 64, word_count=3)
+    db_session.add(row)
+    db_session.commit()
+    return row
+
+
+def run_worker_once(monkeypatch, test_settings) -> None:
+    monkeypatch.setenv("DATABASE_URL", test_settings.database_url)
+    monkeypatch.setenv("LLM_PROVIDER", "offline")
+    monkeypatch.chdir("tests")  # no api/.env here
+    assert worker.main(["--once"]) == 0
+
+
+def test_a_saved_workflow_runs_through_the_worker_and_reports_each_step(db_client, article, monkeypatch, test_settings):
+    saved = db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    assert saved.status_code == 201
+    assert (saved.json()["version"], saved.json()["author"]) == (1, "local")
+
+    queued = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}})
+    assert queued.status_code == 202
+    assert (queued.json()["status"], queued.json()["token_budget"]) == ("queued", 1000)
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["workflow"], run["workflow_version"], run["error"]) == ("succeeded", "article-twice", 1, None)
+    assert [(step["step_id"], step["status"], step["output"]["title"]) for step in run["steps"]] == [
+        ("first", "succeeded", "Synthetic intrusion"), ("again", "succeeded", "Synthetic intrusion"),
+    ]
+
+
+def test_a_missing_article_fails_the_run_with_the_tools_message(db_client, db_session, monkeypatch, test_settings):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    run_id = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": 999}}).json()["id"]
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{run_id}").json()
+    assert (run["status"], run["error"]) == ("failed", "Step 'first' failed: Article 999 not found.")
+
+
+def test_an_invalid_document_is_rejected_per_field_and_nothing_is_saved(db_client, db_session):
+    document = {**TWO_STEPS, "steps": [{"id": "first", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.nope"}}]}
+
+    response = db_client.put("/api/workflows/article-twice", json=document)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"errors": ["steps.0.input.article_id: no workflow input 'nope'"]}}
+    assert db_client.get("/api/workflows").json() == []
+
+
+def test_saving_again_versions_only_real_changes(db_client, db_session):
+    assert db_client.put("/api/workflows/article-twice", json=TWO_STEPS).status_code == 201
+    assert db_client.put("/api/workflows/article-twice", json=TWO_STEPS).status_code == 200
+    assert db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "name": "Renamed"}).status_code == 201
+
+    assert db_client.get("/api/workflows").json()[0] | {"updated_at": None} == {
+        "slug": "article-twice", "name": "Renamed", "latest_version": 2, "updated_at": None,
+    }
+    assert db_client.get("/api/workflows/article-twice").json()["document"]["name"] == "Renamed"
+
+
+def test_the_slug_in_the_document_must_match_the_url(db_client, db_session):
+    response = db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "slug": "other"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["errors"] == ["slug: must be 'article-twice', as in the URL"]
+
+
+def test_a_definition_above_the_platform_maximum_is_rejected(db_client, db_session):
+    response = db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "limits": {"token_budget": 10_000_000}})
+
+    assert response.json()["detail"]["errors"] == ["limits.token_budget: at most 1000000 on this platform"]
+
+
+def test_run_input_is_validated_and_unknown_workflows_are_404(db_client, db_session):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+
+    bad = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": "7"}})
+    missing = db_client.post("/api/workflows/nope/runs", json={})
+
+    assert (bad.status_code, bad.json()["detail"]["errors"]) == (422, ["input.article_id: Input should be a valid integer"])
+    assert (missing.status_code, missing.json()["detail"]["errors"]) == (404, ["Workflow 'nope' not found."])
+
+
+def test_a_queued_run_can_be_cancelled_once(db_client, db_session):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    run_id = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": 1}}).json()["id"]
+
+    cancelled = db_client.post(f"/api/workflow-runs/{run_id}/cancel")
+    again = db_client.post(f"/api/workflow-runs/{run_id}/cancel")
+
+    assert (cancelled.status_code, cancelled.json()["status"]) == (200, "cancelled")
+    assert (again.status_code, again.json()["detail"]["errors"]) == (409, [f"Workflow run {run_id} already finished (cancelled)."])
+
+
+def test_a_running_run_whose_worker_died_is_cancelled_at_once_and_a_live_workers_is_only_asked(db_client, db_session):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    orphaned, busy = (db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": 1}}).json()["id"]
+                      for _ in range(2))
+    register(db_session, "live-worker", "offline")  # a fresh heartbeat; "dead-worker" has none
+    db_session.execute(update(Run).where(Run.id == orphaned).values(status="running", claimed_by="dead-worker"))
+    db_session.execute(update(Run).where(Run.id == busy).values(status="running", claimed_by="live-worker"))
+    db_session.commit()
+
+    gone = db_client.post(f"/api/workflow-runs/{orphaned}/cancel").json()
+    asked = db_client.post(f"/api/workflow-runs/{busy}/cancel").json()
+
+    assert (gone["status"], gone["error"]) == ("cancelled", "Cancelled: the runner processing it had stopped.")
+    assert (asked["status"], asked["cancel_requested"]) == ("running", True)
+
+
+def test_the_published_schema_is_served(client):
+    response = client.get("/api/workflow-schema")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/schema+json"
+    assert response.json()["title"] == "WorkflowDefinition"

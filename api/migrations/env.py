@@ -5,12 +5,14 @@ from alembic import context
 from app import models  # noqa: F401  (registers tables on Base.metadata)
 from app.config import Settings
 from app.db import Base, make_engine
+from workflow_engine.store import EngineBase
 
 config = context.config
 if config.config_file_name and config.attributes.get("configure_logging", True):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-target_metadata = Base.metadata
+# The workflow engine keeps its own metadata (wf_ tables) so the package can move to another app unchanged.
+target_metadata = [Base.metadata, EngineBase.metadata]
 
 
 def database_url() -> str:

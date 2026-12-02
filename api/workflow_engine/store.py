@@ -1,0 +1,250 @@
+"""The engine's tables and the statements that read and write them.
+
+Portable on purpose: generic column types only (text is always Unicode, so SQL Server compares it with the driver's
+NVARCHAR parameters without a conversion), JSON never queried by path in SQL, explicit constraint names, and
+timestamps from the caller's clock rather than the database's. Tested on PostgreSQL and SQL Server (Azure SQL).
+The one database-specific statement is the queue claim in `claim_next_run`.
+"""
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import (
+    JSON, Boolean, DateTime, ForeignKey, Index, Integer, MetaData, Unicode, UnicodeText, UniqueConstraint,
+    select, update,
+)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from workflow_engine.definitions import WorkflowDefinition
+
+QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"
+FINISHED = (SUCCEEDED, FAILED, CANCELLED)
+STALLED = "The runner stopped reporting progress before finishing. Run it again."
+ORPHANED = "The runner processing this run stopped before finishing. Run it again."
+STEP_INTERRUPTED = "The run ended before this step finished."
+# Supplied by the host when it can tell whether a runner id is still running (e.g. from a heartbeat table). Without
+# one, a run whose runner died is only failed after `stale_after`.
+RunnerAlive = Callable[[str], bool]
+
+
+class EngineBase(DeclarativeBase):
+    # Explicit names: SQL Server otherwise invents random ones, which makes later migrations guesswork.
+    metadata = MetaData(naming_convention={
+        "pk": "pk_%(table_name)s",
+        "fk": "fk_%(table_name)s_%(column_0_name)s",
+        "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+        "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    })
+
+
+Json = JSON(none_as_null=True)
+
+
+class Definition(EngineBase):
+    """A named workflow (or, from slice 2, skill). Its content lives in immutable versions."""
+
+    __tablename__ = "wf_definitions"
+    __table_args__ = (UniqueConstraint("kind", "slug"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(Unicode(20))
+    slug: Mapped[str] = mapped_column(Unicode(63))
+    name: Mapped[str] = mapped_column(Unicode(200))  # of the latest version
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DefinitionVersion(EngineBase):
+    __tablename__ = "wf_definition_versions"
+    __table_args__ = (UniqueConstraint("definition_id", "version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    definition_id: Mapped[int] = mapped_column(ForeignKey("wf_definitions.id"))
+    version: Mapped[int] = mapped_column(Integer)
+    document: Mapped[dict[str, Any]] = mapped_column(Json)
+    author: Mapped[str] = mapped_column(Unicode(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Run(EngineBase):
+    __tablename__ = "wf_runs"
+    __table_args__ = (Index(None, "status", "id"),)  # the queue claim's scan
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workflow_version_id: Mapped[int] = mapped_column(ForeignKey("wf_definition_versions.id"), index=True)
+    input: Mapped[dict[str, Any]] = mapped_column(Json)
+    status: Mapped[str] = mapped_column(Unicode(20))
+    started_by: Mapped[str] = mapped_column(Unicode(200))
+    claimed_by: Mapped[str | None] = mapped_column(Unicode(200))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_step: Mapped[str | None] = mapped_column(Unicode(63))
+    token_budget: Mapped[int] = mapped_column(Integer)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(UnicodeText)
+
+
+class StepResult(EngineBase):
+    __tablename__ = "wf_step_results"
+    # item_key is '' outside a for_each: NULLs compare differently in PostgreSQL and SQL Server unique constraints.
+    __table_args__ = (UniqueConstraint("run_id", "step_id", "item_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("wf_runs.id"))
+    step_id: Mapped[str] = mapped_column(Unicode(63))
+    item_key: Mapped[str] = mapped_column(Unicode(200), default="")
+    position: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Unicode(20))
+    output: Mapped[Any] = mapped_column(Json, nullable=True)  # none until the step succeeds
+    error: Mapped[str | None] = mapped_column(UnicodeText)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class VersionConflict(Exception):
+    """Someone else saved the same definition at the same moment. Saving again is safe."""
+
+
+def save_workflow(session: Session, definition: WorkflowDefinition, author: str, now: datetime) -> tuple[DefinitionVersion, bool]:
+    """Store a new version, or return the latest one unchanged (created=False) when the document is identical."""
+    document = definition.document()
+    row = session.scalars(select(Definition).where(Definition.kind == "workflow", Definition.slug == definition.slug)).first()
+    latest = latest_version(session, "workflow", definition.slug) if row else None
+    if latest is not None and latest.document == document:
+        return latest, False
+    try:
+        if row is None:
+            row = Definition(kind="workflow", slug=definition.slug, name=definition.name, created_at=now)
+            session.add(row)
+            session.flush()
+        row.name = definition.name
+        version = DefinitionVersion(
+            definition_id=row.id, version=(latest.version + 1) if latest else 1, document=document, author=author,
+            created_at=now,
+        )
+        session.add(version)
+        session.commit()
+    except IntegrityError as error:
+        session.rollback()
+        # Only a collision on the version or slug is a concurrent save; anything else is a bug and must surface.
+        if not any(name in str(error.orig) for name in _SAVE_COLLISIONS):
+            raise
+        raise VersionConflict(f"'{definition.slug}' was saved by someone else at the same time. Save again.") from None
+    return version, True
+
+
+_SAVE_COLLISIONS = ("uq_wf_definition_versions_definition_id_version", "uq_wf_definitions_kind_slug")
+
+
+def latest_version(session: Session, kind: str, slug: str) -> DefinitionVersion | None:
+    return session.scalars(
+        select(DefinitionVersion).join(Definition, Definition.id == DefinitionVersion.definition_id)
+        .where(Definition.kind == kind, Definition.slug == slug)
+        .order_by(DefinitionVersion.version.desc()).limit(1)
+    ).first()
+
+
+def queue_run(
+    session: Session, version: DefinitionVersion, run_input: dict[str, Any], *, started_by: str, token_budget: int,
+    now: datetime,
+) -> Run:
+    """Queue a run pinned to `version`. Validate the input first (validation.validate_run_input)."""
+    run = Run(
+        workflow_version_id=version.id, input=run_input, status=QUEUED, started_by=started_by, queued_at=now,
+        token_budget=token_budget, tokens_used=0, cancel_requested=False,
+    )
+    session.add(run)
+    session.commit()
+    return run
+
+
+def claim_next_run(session: Session, runner_id: str, now: datetime) -> int | None:
+    """Claim the oldest queued run and commit at once, so no lock is held while it executes.
+
+    Two runners never claim the same run: the row is locked and other runners skip locked rows. SQLAlchemy renders
+    `skip_locked` only for PostgreSQL (and silently drops it for SQL Server), hence the explicit SQL Server hint.
+    """
+    run = lock_next_queued(session)
+    if run is None:
+        session.rollback()
+        return None
+    run.status, run.claimed_by, run.started_at, run.heartbeat_at = RUNNING, runner_id, now, now
+    session.commit()
+    return run.id
+
+
+def lock_next_queued(session: Session) -> Run | None:
+    """Select and lock the oldest queued run that no other transaction has locked (the first half of a claim)."""
+    return session.scalars(
+        select(Run).where(Run.status == QUEUED).order_by(Run.id).limit(1)
+        .with_for_update(skip_locked=True)
+        .with_hint(Run, "WITH (UPDLOCK, ROWLOCK, READPAST)", dialect_name="mssql")
+    ).first()
+
+
+def fail_stalled_runs(session: Session, now: datetime, stale_after: timedelta) -> int:
+    """Fail running runs with no progress for `stale_after` (the runner was killed or restarted)."""
+    failed = session.execute(
+        update(Run).where(Run.status == RUNNING, Run.heartbeat_at < now - stale_after)
+        .values(status=FAILED, finished_at=now, error=STALLED)
+    ).rowcount
+    close_open_steps(session, now)
+    session.commit()
+    return failed
+
+
+def fail_orphaned_runs(session: Session, now: datetime, is_alive: RunnerAlive) -> int:
+    """Fail running runs whose runner the host reports as gone, without waiting for `stale_after`."""
+    failed = 0
+    for run_id, runner_id in session.execute(select(Run.id, Run.claimed_by).where(Run.status == RUNNING)).all():
+        if runner_id is not None and not is_alive(runner_id):
+            failed += session.execute(
+                update(Run).where(Run.id == run_id, Run.status == RUNNING, Run.claimed_by == runner_id)
+                .values(status=FAILED, finished_at=now, error=ORPHANED)
+            ).rowcount
+    close_open_steps(session, now)
+    session.commit()
+    return failed
+
+
+def request_cancel(session: Session, run_id: int, now: datetime, is_alive: RunnerAlive | None = None) -> Run | None:
+    """Cancel a queued run at once, and a running one whose runner is gone (per `is_alive`). Ask any other running
+    run to stop before its next step: a request during its last step is too late, and it ends `succeeded`.
+    Finished runs are unchanged."""
+    # Conditional updates rather than read-then-write: atomic against a runner claiming the run at the same moment.
+    cancelled = session.execute(
+        update(Run).where(Run.id == run_id, Run.status == QUEUED)
+        .values(status=CANCELLED, finished_at=now, error="Cancelled before it started.")
+    ).rowcount
+    if not cancelled:
+        runner_id = session.scalar(select(Run.claimed_by).where(Run.id == run_id, Run.status == RUNNING))
+        if runner_id is not None and is_alive is not None and not is_alive(runner_id):
+            session.execute(
+                update(Run).where(Run.id == run_id, Run.status == RUNNING, Run.claimed_by == runner_id)
+                .values(status=CANCELLED, finished_at=now, cancel_requested=True,
+                        error="Cancelled: the runner processing it had stopped.")
+            )
+            close_open_steps(session, now)
+        else:
+            session.execute(update(Run).where(Run.id == run_id, Run.status == RUNNING).values(cancel_requested=True))
+    session.commit()
+    return session.get(Run, run_id, populate_existing=True)
+
+
+def close_open_steps(session: Session, now: datetime) -> None:
+    """Mark steps still `running` in runs that are no longer running as failed (the run ended around them)."""
+    session.execute(
+        update(StepResult)
+        .where(StepResult.status == RUNNING, StepResult.run_id.in_(select(Run.id).where(Run.status != RUNNING)))
+        .values(status=FAILED, finished_at=now, error=STEP_INTERRUPTED)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def step_results(session: Session, run_id: int) -> list[StepResult]:
+    return list(session.scalars(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.position, StepResult.id)))
