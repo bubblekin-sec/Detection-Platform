@@ -48,6 +48,9 @@ class DefinitionSummary(BaseModel):
     # skills
     model_tier: str | None = None
     used_by: list[str] | None = None  # workflows whose latest version calls this skill
+    allowed_tools: list[str] | None = None  # tools it may call (run in agent steps); empty for a plain skill
+    max_turns: int | None = None
+    max_step_tokens: int | None = None
 
 
 class VersionSummary(BaseModel):
@@ -79,6 +82,7 @@ class StepOut(BaseModel):
     tokens_used: int
     model: str | None
     reused_from: int | None  # copied from this earlier run by a re-run, not executed again
+    trace: dict[str, Any] | None = None  # an agent step's turns and tool calls
     started_at: datetime
     finished_at: datetime | None
 
@@ -197,6 +201,9 @@ def _skill_summaries(session: Session) -> list[DefinitionSummary]:
     for slug, version in _latest_versions(session, "skill"):
         skill = _parsed(SkillDefinition, version)
         summaries.append(_summary(slug, version, model_tier=skill.model_tier if skill else None,
+                                  allowed_tools=skill.allowed_tools if skill else None,
+                                  max_turns=skill.limits.max_turns if skill else None,
+                                  max_step_tokens=skill.limits.max_step_tokens if skill else None,
                                   used_by=users.get(slug, [])))
     return summaries
 
@@ -314,7 +321,8 @@ def save_skill_version(slug: str, document: Document, request: Request, response
                        session: SessionDep) -> DefinitionVersionOut:
     """Validate and save the document as the skill's next version. Runs already queued keep the version they pinned;
     workflows are not re-checked, so a changed input or output schema shows up when a workflow is next saved or run."""
-    return _save(slug, document, response, session, lambda doc: validate_skill(doc, caps(request.app.state.settings)))
+    return _save(slug, document, response, session, lambda doc: validate_skill(doc, caps(request.app.state.settings),
+                                                                         request.app.state.workflow_registry))
 
 
 # Checked when a version is queued: platform limits were checked when it was saved, and its budget is clamped below.

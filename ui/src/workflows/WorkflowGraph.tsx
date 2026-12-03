@@ -12,7 +12,7 @@ import { graphOf, type GraphNode } from './graph'
 
 type StepNodeType = Node<{ node: GraphNode }, 'step'>
 
-const KIND_LABEL: Record<GraphNode['kind'], string> = { input: 'Input', tool: 'Tool', skill: 'Skill', for_each: 'For each' }
+const KIND_LABEL: Record<GraphNode['kind'], string> = { input: 'Input', tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' }
 
 function StepNode({ data }: NodeProps<StepNodeType>) {
   const { node } = data

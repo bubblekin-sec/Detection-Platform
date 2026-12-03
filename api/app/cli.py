@@ -70,7 +70,12 @@ def main(argv: list[str] | None = None) -> int:
         "eval-coverage",
         help="Run the coverage judge's evaluation set through the worker (real model: costs money) and report agreement.")
     evaluate.add_argument("--case", action="append", metavar="ID", help="Only this case (repeatable).")
-    evaluate.add_argument("--run", type=int, metavar="RUN_ID", help="Score an existing evaluation run instead of queueing one.")
+    evaluate.add_argument("--judge", choices=("fixed", "agent", "both"), default="fixed",
+                          help="The fixed judge skill (default), the agent judge that may search the catalog itself, or "
+                               "both, compared.")
+    evaluate.add_argument("--run", type=int, action="append", metavar="RUN_ID",
+                          help="Score an existing evaluation run instead of queueing one (twice: one of each judge, "
+                               "compared).")
     evaluate.add_argument("--no-wait", action="store_true", help="Queue the run and exit; score it later with --run.")
     evaluate.add_argument("--timeout", type=int, default=1800, metavar="SECONDS", help="How long to wait for the worker (default 1800).")
     args = parser.parse_args(argv)
@@ -118,13 +123,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _eval_coverage(session_factory, settings: Settings, args) -> int:
-    """Exit 1 when no case was judged (the run failed, was cancelled, timed out, or every judge call failed); agreement
+    """Exit 1 when a run judged no case (it failed, was cancelled, timed out, or every judge call failed); agreement
     itself is reported, not gated."""
     import time
 
-    from app.workflows.evaluation import EVAL_WORKFLOW, format_evaluation, load_cases, queue_evaluation, score
+    from app.workflows.evaluation import format_comparison, format_evaluation, load_cases, queue_evaluation, score
     from workflow_engine import Invalid
-    from workflow_engine.store import FINISHED, Definition, DefinitionVersion, Run, SkillMissing, step_results
+    from workflow_engine.store import SkillMissing
 
     try:
         cases = load_cases(only=args.case)
@@ -132,21 +137,72 @@ def _eval_coverage(session_factory, settings: Settings, args) -> int:
         print(error, file=sys.stderr)
         return 2
     if args.run is None:
+        judges = ["fixed", "agent"] if args.judge == "both" else [args.judge]
         with session_factory() as session:
             registry = build_registry(session_factory, settings)
             try:
-                run_id = queue_evaluation(session, registry, workflow_caps(settings), LOCAL_IDENTITY, cases)
-            except (Invalid, SkillMissing) as problem:  # e.g. judge-coverage not seeded: run `cli seed-workflows`
+                run_ids = queue_evaluation(session, registry, workflow_caps(settings), LOCAL_IDENTITY, cases,
+                                           judges=tuple(judges))
+            except (Invalid, SkillMissing) as problem:  # e.g. a judge skill not seeded: run `cli seed-workflows`
                 details = "; ".join(problem.errors) if isinstance(problem, Invalid) else str(problem)
                 print(f"Cannot queue the evaluation: {details}", file=sys.stderr)
                 return 2
-        print(f"Queued evaluation run {run_id} over {len(cases)} cases. A worker runs it with the configured model "
-              "(`uv run python -m app.worker`); this costs money.")
+        for judge, run_id in zip(judges, run_ids, strict=True):
+            label = "" if judge == "fixed" else " (agent judge)"
+            print(f"Queued evaluation run {run_id}{label} over {len(cases)} cases. A worker runs it with the configured "
+                  "model (`uv run python -m app.worker`); this costs money.")
         if args.no_wait:
             return 0
     else:
-        run_id = args.run
+        if len(args.run) > 2:
+            print("Give --run at most twice: one run of each judge.", file=sys.stderr)
+            return 2
+        run_ids = args.run
     deadline = time.monotonic() + args.timeout
+    scored: dict[str, tuple] = {}
+    seen: dict[str, int] = {}
+    exit_code = 0
+    for run_id in run_ids:
+        finished = _finished_evaluation(session_factory, run_id, deadline, time.sleep)
+        if isinstance(finished, int):
+            return finished
+        judge, report, status, error, tokens, behaviours = finished
+        if judge in seen:
+            print(f"Runs {seen[judge]} and {run_id} used the same judge; give one run of each.", file=sys.stderr)
+            return 2
+        seen[judge] = run_id
+        if report is None:
+            print(f"Run {run_id} {status} without a report: {error}", file=sys.stderr)
+            exit_code = 1
+            continue
+        run_cases = cases
+        if args.run is not None:  # score against the cases that run was given, found by their behaviour
+            by_behaviour = {json.dumps(case.behaviour, sort_keys=True): case for case in load_cases()}
+            keys = [json.dumps(behaviour, sort_keys=True) for behaviour in behaviours]
+            if not all(key in by_behaviour for key in keys):
+                print(f"The evaluation set has changed since run {run_id}; queue a new evaluation.", file=sys.stderr)
+                return 2
+            run_cases = [by_behaviour[key] for key in keys]
+        evaluation = score(run_cases, report)
+        if scored:
+            print()
+        print(format_evaluation(evaluation, run_id, tokens, judge=judge))
+        scored[judge] = (evaluation, run_id, tokens)
+        if evaluation.agreement is None:
+            exit_code = 1
+    if len(scored) == 2:
+        print()
+        print(format_comparison((scored["fixed"][0], scored["fixed"][2]), (scored["agent"][0], scored["agent"][2])))
+    return exit_code
+
+
+def _finished_evaluation(session_factory, run_id: int, deadline: float, sleep):
+    """(judge, report, status, error, tokens, behaviours) once the evaluation run has finished, or an exit code."""
+    import time
+
+    from app.workflows.evaluation import EVAL_WORKFLOWS, JUDGE_OF
+    from workflow_engine.store import FINISHED, Definition, DefinitionVersion, Run, step_results
+
     while True:
         with session_factory() as session:
             run = session.get(Run, run_id)
@@ -154,32 +210,18 @@ def _eval_coverage(session_factory, settings: Settings, args) -> int:
                 print(f"Run {run_id} not found.", file=sys.stderr)
                 return 2
             slug = session.get(Definition, session.get(DefinitionVersion, run.workflow_version_id).definition_id).slug
-            if slug != EVAL_WORKFLOW:
-                print(f"Run {run_id} is a run of '{slug}', not of '{EVAL_WORKFLOW}'.", file=sys.stderr)
+            if slug not in JUDGE_OF:
+                print(f"Run {run_id} is a run of '{slug}', not of {' or '.join(map(repr, EVAL_WORKFLOWS.values()))}.",
+                      file=sys.stderr)
                 return 2
             if run.status in FINISHED:
                 report = next((s.output for s in step_results(session, run_id) if s.step_id == "report" and s.output), None)
-                status, error, tokens = run.status, run.error, run.tokens_used
-                behaviours = (run.input or {}).get("behaviours", [])
-                break
+                return JUDGE_OF[slug], report, run.status, run.error, run.tokens_used, (run.input or {}).get("behaviours", [])
         if time.monotonic() > deadline:
-            print(f"Run {run_id} has not finished after {args.timeout} s. Is a worker running? Score it later with "
+            print(f"Run {run_id} has not finished after the timeout. Is a worker running? Score it later with "
                   f"--run {run_id}.", file=sys.stderr)
             return 1
-        time.sleep(5)
-    if report is None:
-        print(f"Run {run_id} {status} without a report: {error}", file=sys.stderr)
-        return 1
-    if args.run is not None:  # score against the cases that run was given, found by their behaviour
-        by_behaviour = {json.dumps(case.behaviour, sort_keys=True): case for case in load_cases()}
-        keys = [json.dumps(behaviour, sort_keys=True) for behaviour in behaviours]
-        if not all(key in by_behaviour for key in keys):
-            print(f"The evaluation set has changed since run {run_id}; queue a new evaluation.", file=sys.stderr)
-            return 2
-        cases = [by_behaviour[key] for key in keys]
-    evaluation = score(cases, report)
-    print(format_evaluation(evaluation, run_id, tokens))
-    return 1 if evaluation.agreement is None else 0
+        sleep(5)
 
 
 def _crossref_rules(session, folders: list[Path], status: str | None, as_json: bool) -> int:

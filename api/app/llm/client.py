@@ -1,7 +1,7 @@
 """Provider-neutral LLM interface. Pipeline stages depend only on this module."""
 
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -44,6 +44,44 @@ class LLMResult[T: BaseModel]:
     fallback_from: str | None = None  # the requested model, when a fallback model served the response
 
 
+@dataclass(frozen=True)
+class LLMTool:
+    name: str
+    description: str
+    input_schema: dict[str, Any]  # JSON Schema of the arguments
+
+
+@dataclass(frozen=True)
+class LLMToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any] | None  # None when the model's arguments were not a JSON object
+
+
+@dataclass(frozen=True)
+class LLMToolResult:
+    call_id: str
+    content: str
+    is_error: bool = False
+
+
+@dataclass(frozen=True)
+class LLMToolTurn[T: BaseModel]:
+    """One reply in a tool-calling conversation: tool calls, or the answer validated into the schema asked for.
+    `native` is the provider's own form of the reply, sent back unchanged in the next request."""
+
+    calls: tuple[LLMToolCall, ...]
+    answer: T | None
+    model: str
+    usage: LLMUsage
+    native: Any = None
+    request_id: str | None = None
+
+
+# After the first user message: each reply, then the results of the tools it called.
+LLMHistory = list[LLMToolTurn | tuple[LLMToolResult, ...]]
+
+
 class LLMClient(Protocol):
     provider: str
 
@@ -62,4 +100,22 @@ class LLMClient(Protocol):
 
         `fallbacks`: let the provider retry a safety refusal on a fallback model, where it supports that.
         """
+        ...
+
+    def complete_with_tools(
+        self,
+        *,
+        model: str,
+        system: str,
+        user: str,
+        history: LLMHistory,
+        tools: list[LLMTool],
+        schema: type[T],
+        final: bool = False,
+        effort: Effort | None = None,
+        max_tokens: int = 16000,
+    ) -> LLMToolTurn[T]:
+        """One turn of a tool-calling loop the caller runs: the model calls at most one of `tools`, or answers with
+        output matching `schema` (tool choice "auto"). With `final` it may not call tools. Raises LLMError (with the
+        usage billed) for a refusal, the token limit, or an answer that does not match `schema`."""
         ...

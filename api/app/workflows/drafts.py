@@ -239,7 +239,7 @@ def register_draft_tools(
         name="validate_sigma",
         description="Check one Sigma rule the way a drafted rule is checked before it is saved: valid YAML, one "
                     "document, a known log source and a valid detection. Returns the errors to repair.",
-        input_model=SigmaText, output_model=SigmaCheck,
+        input_model=SigmaText, output_model=SigmaCheck, for_agents=True,
     )
     def validate_sigma(given: SigmaText, context: ToolContext) -> SigmaCheck:
         _, parsed, errors = _check(given.sigma_yaml)
@@ -253,7 +253,7 @@ def register_draft_tools(
         name="convert_to_kql",
         description="Convert one Sigma rule to a Microsoft Defender XDR advanced hunting query (pySigma), with lint "
                     "warnings and the tables it reads. Calls no model.",
-        input_model=SigmaText, output_model=KqlConversion,
+        input_model=SigmaText, output_model=KqlConversion, for_agents=True,
     )
     def convert_to_kql(given: SigmaText, context: ToolContext) -> KqlConversion:
         sigma, parsed, errors = _check(given.sigma_yaml)

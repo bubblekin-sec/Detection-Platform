@@ -18,7 +18,7 @@ export interface ConditionDoc {
 
 export interface StepDoc {
   id: string
-  type: 'tool' | 'skill' | 'for_each'
+  type: 'tool' | 'skill' | 'agent' | 'for_each'
   tool?: string
   skill?: string
   input?: Record<string, unknown>
@@ -60,10 +60,24 @@ export interface SkillDoc {
   model_tier?: 'fast' | 'strong'
   input_schema?: SchemaDoc
   output_schema?: SchemaDoc
-  limits?: { max_output_tokens?: number }
+  allowed_tools?: string[]
+  limits?: { max_output_tokens?: number; max_turns?: number; max_step_tokens?: number }
 }
 
-export const KIND_TEXT = { tool: 'Tool', skill: 'Skill', for_each: 'For each' } as const
+export const KIND_TEXT = { tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' } as const
+
+/** The skill a skill or agent step runs. */
+export function skillOf(step: StepDoc): string | null {
+  return (step.type === 'skill' || step.type === 'agent') && step.skill ? step.skill : null
+}
+
+/** What an agent skill may do: "may call catalog_candidates · up to 6 turns and 120,000 tokens". */
+export function agentLimitsText(limits: { allowed_tools?: string[] | null; max_turns?: number | null; max_step_tokens?: number | null }): string {
+  const tools = limits.allowed_tools?.length ? `may call ${limits.allowed_tools.join(', ')}` : 'calls no tools'
+  const turns = limits.max_turns ? ` · up to ${limits.max_turns} turns` : ''
+  const tokens = limits.max_step_tokens ? `${turns ? ' and' : ' · up to'} ${limits.max_step_tokens.toLocaleString('en-US')} tokens` : ''
+  return tools + turns + tokens
+}
 
 export const TIER_TEXT: Record<string, string> = { fast: 'fast model', strong: 'strong model' }
 

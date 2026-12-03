@@ -1,5 +1,49 @@
 {
   "$defs": {
+    "AgentStep": {
+      "additionalProperties": false,
+      "description": "Runs a saved skill that calls tools (its `allowed_tools`): a loop of model turns, each either calling one of\nthose tools or answering. The answer is validated against the skill's output schema like a skill step's.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "skill": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Skill",
+          "type": "string"
+        },
+        "type": {
+          "const": "agent",
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "skill"
+      ],
+      "title": "AgentStep",
+      "type": "object"
+    },
     "Condition": {
       "additionalProperties": false,
       "description": "Run the step only when `value` (a reference) is one of `in`, or is none of `not_in`. Exactly one of the two.",
@@ -107,6 +151,7 @@
           "items": {
             "discriminator": {
               "mapping": {
+                "agent": "#/$defs/AgentStep",
                 "skill": "#/$defs/SkillStep",
                 "tool": "#/$defs/ToolStep"
               },
@@ -118,6 +163,9 @@
               },
               {
                 "$ref": "#/$defs/SkillStep"
+              },
+              {
+                "$ref": "#/$defs/AgentStep"
               }
             ]
           },
@@ -341,6 +389,7 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "agent": "#/$defs/AgentStep",
             "for_each": "#/$defs/ForEachStep",
             "skill": "#/$defs/SkillStep",
             "tool": "#/$defs/ToolStep"
@@ -353,6 +402,9 @@
           },
           {
             "$ref": "#/$defs/SkillStep"
+          },
+          {
+            "$ref": "#/$defs/AgentStep"
           },
           {
             "$ref": "#/$defs/ForEachStep"

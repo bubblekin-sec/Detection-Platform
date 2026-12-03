@@ -21,8 +21,14 @@ class Settings(BaseSettings):
     fetch_max_bytes: int = 20_000_000  # full-content feeds (e.g. Elastic Security Labs) exceed 5 MB
 
     # LLM (app/llm/factory.py). Only the worker builds a client; the API never calls a model.
-    llm_provider: Literal["anthropic", "offline"] = "anthropic"
+    llm_provider: Literal["anthropic", "openai", "offline"] = "anthropic"
     anthropic_api_key: SecretStr | None = None  # from ANTHROPIC_API_KEY; SecretStr keeps it out of reprs and logs
+    # LLM_PROVIDER=openai: any OpenAI-compatible endpoint (an Azure AI Foundry deployment's
+    # https://<resource>.openai.azure.com/openai/v1/). No default, so data never goes to a public API by omission.
+    # The model settings below then name deployments, not Claude models.
+    openai_base_url: str | None = None
+    openai_api_key: SecretStr | None = None
+    openai_reasoning_effort: bool = True  # send the effort settings as reasoning_effort; false if a deployment rejects it
     llm_timeout_seconds: float = 300  # Opus extraction with thinking can take minutes
     relevance_model: str = "claude-haiku-5-5"
     relevance_effort: Literal["low", "medium", "high"] = "low"
@@ -42,6 +48,8 @@ class Settings(BaseSettings):
     # Workflow runs are failed as stalled after run_stale_after_seconds without progress, like pipeline runs.
     workflow_max_token_budget: int = 1_000_000
     workflow_max_steps: int = 50
+    # The most model turns a skill that calls tools (an agent step) may ask for.
+    workflow_max_turns: int = 10
     # Skills name a tier, never a model; these map the tiers to models (worker only, like the pipeline's models).
     workflow_fast_model: str = "claude-haiku-5-5"
     workflow_strong_model: str = "claude-opus-5-5"

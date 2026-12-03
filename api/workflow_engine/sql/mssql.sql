@@ -66,6 +66,7 @@ CREATE TABLE wf_step_results (
 	tokens_used INTEGER NOT NULL, 
 	model NVARCHAR(200) NULL, 
 	reused_from INTEGER NULL, 
+	trace NVARCHAR(max) NULL, 
 	started_at DATETIMEOFFSET NOT NULL, 
 	finished_at DATETIMEOFFSET NULL, 
 	CONSTRAINT pk_wf_step_results PRIMARY KEY (id), 

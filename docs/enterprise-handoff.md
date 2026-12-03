@@ -24,8 +24,10 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | Setting | Local default | Enterprise value |
 | --- | --- | --- |
 | `DATABASE_URL` | compose Postgres on 127.0.0.1 | Azure Database for PostgreSQL (version 17), `sslmode=require`, as a secret reference. |
-| `ANTHROPIC_API_KEY` (worker only) | `api/.env` | Key Vault or Container Apps secret reference. An approved enterprise model provider would replace this (`LLMClient` in `app/llm/`). |
-| `RELEVANCE_MODEL`, `EXTRACTION_MODEL`, `RULES_MODEL` | Haiku 5.5, Opus 5.5, Opus 5.5 | Whatever the enterprise approves. |
+| `LLM_PROVIDER` (worker only) | `anthropic` | `openai` for Azure AI Foundry or another OpenAI-compatible endpoint (`app/llm/openai_client.py`); `offline` runs without a model. |
+| `ANTHROPIC_API_KEY` (worker only) | `api/.env` | Key Vault or Container Apps secret reference, when the provider is `anthropic`. |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_REASONING_EFFORT` (worker only) | unset | With `LLM_PROVIDER=openai`: the endpoint's v1 base URL (for Foundry, `https://<resource>.openai.azure.com/openai/v1/`), the key as a secret reference, and `false` if the deployments reject `reasoning_effort`. API keys only: Entra ID (managed identity) authentication is not built. |
+| `RELEVANCE_MODEL`, `EXTRACTION_MODEL`, `RULES_MODEL` | Haiku 5.5, Opus 5.5, Opus 5.5 | Whatever the enterprise approves; with `openai`, the deployment names (the worker refuses to start with Claude names there). |
 | `RULES_DIR` | `../rules` (this repo's `rules/`) | A checkout of the enterprise rules repository, in the sync job. |
 | `REFERENCE_RULE_DIRS` | empty, meaning `RULES_DIR` (our own approved rules) | Comma-separated checkouts of the organisation's existing Sigma rulesets, in the job that runs `crossref-rules`. |
 | `TELEMETRY_TABLES` | empty, meaning the seven Device* event tables | The Defender XDR tables the organisation actually collects, on the api, the worker and the sync-rules job (so `.meta.json` agrees with Review). Unknown names fail at startup. |
@@ -79,14 +81,17 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-02): slice 5 of 9.** Workflows of tool, skill (model) and `for_each` steps, with `when`
-conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their failed steps
-through the API. The seeded `article-behaviours` workflow extracts an article's detectable behaviours with verified
+**Status (2026-12-03): slice 6 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
+steps, with `when` conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their
+failed steps through the API. The same workflows run on Anthropic or an OpenAI-compatible endpoint such as Azure AI
+Foundry (`LLM_PROVIDER`); the OpenAI-compatible path is tested against hand-written responses in the API's shape,
+not yet against a real deployment. The seeded `article-behaviours` workflow extracts an article's detectable behaviours with verified
 quotes and checked ATT&CK ids; `article-coverage` also judges each behaviour against the detection catalog, reports
 coverage by behaviour and by technique, and drafts a Sigma rule (with its Defender KQL) for each gap, pending in
 Review. The UI has a coverage run page (`ui/src/workflows/`), started from the article page, showing each gap's
-draft, and a library (`/library`) that lists workflows and skills, draws a workflow as a read-only graph, keeps every
-version viewable and runnable, and edits definitions as JSON with problems placed on their lines. The step-by-step instructions are in
+draft and, for an agent judge, its tool calls; and a library (`/library`) that lists workflows and skills, draws a
+workflow as a read-only graph, keeps every version viewable and runnable, and edits definitions as JSON with problems
+placed on their lines. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
 tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
@@ -109,10 +114,10 @@ each one also adds it to `PORTING.md`.
 | Tool registry | Register the enterprise's tools (`ToolRegistry`); see `api/app/workflows/tools.py`. | built (slice 1) |
 | Identity | Pass the signed-in user as `author` and `started_by` strings. | built (slice 1) |
 | Runner liveness | Optional `runner_id -> bool`, so a dead runner's run is failed or cancelled at once. | built (slice 1) |
-| `ModelClient` | Calls the Foundry endpoint with structured output (standard tool calling too from slice 6). Maps the tiers `fast` and `strong` to deployed model names; see `api/app/workflows/model.py`. | built (slice 2) |
+| `ModelClient` | Calls the Foundry endpoint with structured output (`complete_json`) and, for agent steps, tool calling (`call_tools`). Maps the tiers `fast` and `strong` to deployed model names; see `api/app/workflows/model.py`, which wraps this repository's `LLMClient` (`app/llm/openai_client.py` speaks to Foundry's OpenAI v1 endpoint). | built (slices 2 and 6) |
 | Detection catalog | `load_json_catalog` with a `map_entry` that maps each enterprise entry to `id`, `title`, `attack.tactics`, `attack.techniques`, `query_language` (`kql` or `xql`), `query`, `severity`. Technique search compares current ATT&CK ids, so rules tagged with since-renumbered ids still match. | built (slice 2) |
-| Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`, `judge-coverage`, `draft-sigma-rule`, `article-coverage`). They need a `get_article` tool, and `article-coverage` the drafting tools below. | built (slices 2 to 4) |
-| Coverage evaluation | `api/app/workflows/evaluation.py` and `eval/coverage-cases.json`: expected verdicts for the judge on the synthetic catalog. Write cases for the enterprise catalog the same way before trusting the judge there. | built (slice 3) |
+| Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`, `judge-coverage`, `judge-coverage-agent`, `draft-sigma-rule`, `article-coverage`). They need a `get_article` tool, and `article-coverage` the drafting tools below. | built (slices 2 to 4 and 6) |
+| Coverage evaluation | `api/app/workflows/evaluation.py` and `eval/coverage-cases.json`: expected verdicts for the judge on the synthetic catalog. Write cases for the enterprise catalog the same way before trusting the judge there. `--judge both` compares the fixed judge with the agent judge. | built (slices 3 and 6) |
 | `DraftSink` | A host interface, not the engine's (`api/app/workflows/drafts.py`): `submit(draft)` sends a drafted rule, with its run and behaviour, to wherever new rules are reviewed, and `find(key)` returns one sent before. Idempotent on the draft's key; it must never approve or deploy. Here it is the review queue (`ReviewQueueSink`). PORTING.md "Drafting rules" explains the tools around it. | built (slice 4) |
 | Assistant tool set | Register the engine's assistant functions with the existing assistant. | planned (slice 7) |
 
@@ -120,17 +125,18 @@ each one also adds it to `PORTING.md`.
 
 The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
 runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py`,
-`0012_workflow_skill_pins_and_step_model.py` and `0013_workflow_reruns.py`) if the enterprise backend uses Alembic, otherwise
+`0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py` and `0015_workflow_step_trace.py`) if the
+enterprise backend uses Alembic, otherwise
 `api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 `0014_rule_drafts_from_workflow_runs.py` is this application's, not the engine's: it lets a `detection_rules` row come
 from a workflow run instead of a pipeline run (`workflow_run_id`, `behaviour`, `draft_key`). The enterprise stores
 drafts in its own review path instead.
 
-Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET` and `WORKFLOW_MAX_STEPS` (platform maximums a
-definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
+Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET`, `WORKFLOW_MAX_STEPS` and
+`WORKFLOW_MAX_TURNS` (platform maximums a definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
 for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
-`Caps.max_items`; this repository doesn't change it). Migrations: 0011, 0012 and 0013.
+`Caps.max_items`; this repository doesn't change it). Migrations: 0011, 0012, 0013 and 0015.
 
 ### Running workflows
 

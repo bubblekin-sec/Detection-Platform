@@ -69,6 +69,7 @@ describe('CoverageLine', () => {
           reused_from: null,
           started_at: '2026-12-02T10:01:00Z',
           finished_at: '2026-12-02T10:01:00Z',
+          trace: null,
         },
       ],
     }

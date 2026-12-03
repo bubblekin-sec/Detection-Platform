@@ -84,7 +84,7 @@ services:
     env_file:
       - path: api/.env
         required: false
-    # LLM_PROVIDER and ANTHROPIC_API_KEY come from api/.env only: `environment:` would override it.
+    # LLM_PROVIDER, ANTHROPIC_API_KEY and OPENAI_* come from api/.env only: `environment:` would override them.
     environment: *api-database
     depends_on:
       migrate:

@@ -147,12 +147,7 @@ def test_workflows_are_checked_against_the_saved_skill(session_factory):
     ]
 
 
-def test_a_skill_with_an_unsupported_schema_or_tools_is_rejected():
-    with pytest.raises(Invalid) as raised:
-        validate_skill({**BEHAVIOURS_SKILL, "input_schema": {"type": "array", "items": {"type": "string"}},
-                        "allowed_tools": ["greet"]})
-
-    assert raised.value.errors == ["allowed_tools: List should have at most 0 items after validation, not 1"]
+def test_a_skill_with_an_unsupported_schema_is_rejected():
     with pytest.raises(Invalid) as raised:
         validate_skill({**BEHAVIOURS_SKILL, "input_schema": {"type": "array", "items": {"type": "string"}}})
     assert raised.value.errors == ['input_schema: must be a JSON Schema object with "type": "object"']

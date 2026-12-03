@@ -9,6 +9,32 @@
           "minimum": 1,
           "title": "Max Output Tokens",
           "type": "integer"
+        },
+        "max_step_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Step Tokens"
+        },
+        "max_turns": {
+          "anyOf": [
+            {
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Turns"
         }
       },
       "title": "SkillLimits",
@@ -24,7 +50,7 @@
         "pattern": "^[a-z][a-z0-9_]{0,62}$",
         "type": "string"
       },
-      "maxItems": 0,
+      "maxItems": 10,
       "title": "Allowed Tools",
       "type": "array"
     },

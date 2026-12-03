@@ -87,7 +87,7 @@ def test_saving_again_versions_only_real_changes(db_client, db_session):
     assert db_client.get("/api/workflows").json()[0] | {"updated_at": None} == {
         "slug": "article-twice", "name": "Renamed", "description": "", "latest_version": 2, "updated_at": None,
         "author": "local", "inputs": [{"name": "article_id", "type": "integer"}], "steps": 2, "loops": 0,
-        "model_tier": None, "used_by": None,
+        "model_tier": None, "used_by": None, "allowed_tools": None, "max_turns": None, "max_step_tokens": None,
     }
     assert db_client.get("/api/workflows/article-twice").json()["document"]["name"] == "Renamed"
 

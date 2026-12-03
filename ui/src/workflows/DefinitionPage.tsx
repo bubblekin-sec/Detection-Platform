@@ -18,6 +18,7 @@ import { formatDate } from '../format'
 import { definitionHref, followLink } from '../routes'
 import { RUN_STATUS_TEXT } from './coverage'
 import {
+  agentLimitsText,
   allSteps,
   conditionText,
   describePath,
@@ -25,6 +26,7 @@ import {
   KIND_TEXT,
   parseReference,
   referenceText,
+  skillOf,
   TIER_TEXT,
   DEFINITION_VIEWS as VIEWS,
   parseDefinitionView,
@@ -224,6 +226,10 @@ export function DefinitionPage({
             selected={selected}
             onSelect={setSelected}
             skillLabel={skillLabel}
+            agentText={(skill) => {
+              const found = skillsBySlug.get(skill)
+              return found ? agentLimitsText(found) : null
+            }}
             onOpenSkill={(skill) => onNavigate(definitionHref('skill', skill))}
             focusPanelRef={focusPanelRef}
           />
@@ -256,6 +262,7 @@ function StepPanel({
   selected,
   onSelect,
   skillLabel,
+  agentText,
   onOpenSkill,
   focusPanelRef,
 }: {
@@ -263,6 +270,7 @@ function StepPanel({
   selected: string | null
   onSelect: (id: string | null) => void
   skillLabel: (slug: string) => string
+  agentText: (slug: string) => string | null // what the agent skill may do, when its summary is loaded
   onOpenSkill: (slug: string) => void
   focusPanelRef: RefObject<boolean>
 }) {
@@ -284,7 +292,7 @@ function StepPanel({
   )
   const step = selected ? allSteps(document).find((candidate) => candidate.id === selected) : undefined
   if (!step) {
-    const skillSlugs = [...new Set(allSteps(document).flatMap((s) => (s.type === 'skill' && s.skill ? [s.skill] : [])))]
+    const skillSlugs = [...new Set(allSteps(document).flatMap((s) => skillOf(s) ?? []))]
     return (
       <aside className="step-panel panel" aria-label="Workflow details" tabIndex={-1} ref={panel}>
         {document.description && <p>{document.description}</p>}
@@ -332,6 +340,14 @@ function StepPanel({
         <p>
           Skill {skillLink(step.skill)}
         </p>
+      )}
+      {step.type === 'agent' && step.skill && (
+        <>
+          <p>
+            Agent running skill {skillLink(step.skill)}
+          </p>
+          {agentText(step.skill) && <p className="muted small">It {agentText(step.skill)}.</p>}
+        </>
       )}
       {step.when && <p className="step-panel-when">{conditionText(step.when)}</p>}
       {step.type === 'for_each' && (
@@ -515,8 +531,14 @@ function SkillOverview({
       {document.description && <p>{document.description}</p>}
       <p>
         {TIER_TEXT[document.model_tier ?? 'strong']} · up to {(document.limits?.max_output_tokens ?? 8000).toLocaleString('en-US')}{' '}
-        output tokens
+        output tokens{document.allowed_tools?.length ? ' per turn' : ''}
       </p>
+      {document.allowed_tools?.length ? (
+        <p>
+          An agent: it {agentLimitsText({ allowed_tools: document.allowed_tools, ...document.limits })}. Run it with an
+          agent step.
+        </p>
+      ) : null}
       <section aria-labelledby="skill-instructions">
         <h3 id="skill-instructions">Instructions</h3>
         <div className="skill-instructions">{document.instructions}</div>
@@ -611,7 +633,7 @@ function RunPanel({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formErrors, setFormErrors] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
-  const skillSlugs = [...new Set(allSteps(document).flatMap((s) => (s.type === 'skill' && s.skill ? [s.skill] : [])))]
+  const skillSlugs = [...new Set(allSteps(document).flatMap((s) => skillOf(s) ?? []))]
 
   function convert(input: WorkflowInputDoc, raw: string | boolean | undefined): { value?: unknown; error?: string } {
     if (input.type === 'boolean') return { value: raw === true }

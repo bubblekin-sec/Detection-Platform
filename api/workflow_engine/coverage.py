@@ -4,7 +4,9 @@
 and a judging skill step. It never asks a model anything; it checks what the judge said against what the judge was
 shown, so the report only names rules that exist:
 
-- A cited rule id that was not among that behaviour's candidates is dropped and listed under `dropped_rules`.
+- A cited rule id that was not among that behaviour's candidates is dropped and listed under `dropped_rules`. When
+  the judge is an agent step, the candidates its own successful tool calls returned (any output with a `candidates`
+  list, such as `catalog_candidates`) count as shown too; the item's `traces` record them.
 - The verdict must be backed by the rules that remain: `covered` needs a rule judged to cover it fully, and
   `partially_covered` needs at least one rule. Otherwise the verdict is lowered (covered to partially_covered or
   not_covered, partially_covered to not_covered) and `adjusted` says why.
@@ -81,6 +83,8 @@ def _behaviour(entry: dict[str, Any], given: CoverageReportInput) -> BehaviourCo
     item = entry.get("item") if isinstance(entry.get("item"), dict) else {}
     outputs = entry.get("outputs") or {}
     shown = {c["id"]: c for c in (outputs.get(given.candidates_step) or {}).get("candidates", []) if "id" in c}
+    for c in _searched(entry, given.judge_step):
+        shown.setdefault(c["id"], c)
     judged = outputs.get(given.judge_step)
     base = dict(
         index=entry.get("index", 0), summary=str(item.get("summary", "")), quote=str(item.get("quote", "")),
@@ -105,6 +109,18 @@ def _behaviour(entry: dict[str, Any], given: CoverageReportInput) -> BehaviourCo
     verdict, adjusted = _checked_verdict(judged.get("verdict"), rules, dropped)
     return BehaviourCoverage(**base, verdict=verdict, reason=judged.get("reason"), rules=rules, dropped_rules=dropped,
                              adjusted=adjusted)
+
+
+def _searched(entry: dict[str, Any], judge_step: str) -> list[dict[str, Any]]:
+    """Candidates an agent judge found itself: those in the output of its successful tool calls."""
+    trace = (entry.get("traces") or {}).get(judge_step)
+    calls = trace.get("calls") if isinstance(trace, dict) else None
+    found = []
+    for call in calls if isinstance(calls, list) else []:
+        output = call.get("output") if isinstance(call, dict) and call.get("status") == "ok" else None
+        candidates = output.get("candidates") if isinstance(output, dict) else None
+        found += [c for c in candidates if isinstance(c, dict) and "id" in c] if isinstance(candidates, list) else []
+    return found
 
 
 def _checked_verdict(said: Any, rules: list[CoveringRule], dropped: list[str]) -> tuple[Verdict, str | None]:

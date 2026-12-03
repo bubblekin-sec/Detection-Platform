@@ -52,6 +52,23 @@ def test_cited_rules_carry_their_catalog_details_once():
     assert behaviour.candidates == 2
 
 
+def test_an_agent_judge_may_also_cite_rules_its_own_successful_searches_showed_it():
+    """An agent judge (an agent step) can search the catalog itself; what a call returned counts as shown to it, but
+    not what a refused or failed call asked for."""
+    searched = {"turns": 3, "stop": "answered", "calls": [
+        {"turn": 1, "tool": "catalog_candidates", "input": {"text": "x"}, "status": "ok",
+         "output": {"candidates": [RULES["R2"]]}},
+        {"turn": 2, "tool": "catalog_candidates", "input": {"text": "y"}, "status": "error", "error": "no catalog"},
+    ]}
+    entry = item(0, ["T1105"], verdict("covered", ("R2", "full"), ("R3", "partial")), shown=("R1",))
+    entry["traces"] = {"judge": searched}
+
+    (behaviour,) = report(entry).behaviours
+
+    assert (behaviour.verdict, [rule.id for rule in behaviour.rules], behaviour.dropped_rules) == ("covered", ["R2"], ["R3"])
+    assert behaviour.candidates == 2
+
+
 def test_failed_items_are_not_assessed_with_their_error():
     (behaviour,) = report(item(0, ["T1105"], status="failed", error="Step 'judge' failed: refused")).behaviours
     assert (behaviour.verdict, behaviour.reason, behaviour.rules) == ("not_assessed", "Step 'judge' failed: refused", [])

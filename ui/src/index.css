@@ -1836,7 +1836,8 @@ a.tab {
   gap: 2px;
 }
 
-.step-node-skill {
+.step-node-skill,
+.step-node-agent {
   background: var(--tag-seed-bg);
 }
 
@@ -1870,7 +1871,8 @@ a.tab {
   color: var(--muted);
 }
 
-.step-node-skill .step-node-kind {
+.step-node-skill .step-node-kind,
+.step-node-agent .step-node-kind {
   color: var(--tag-seed-text);
 }
 
@@ -2088,4 +2090,12 @@ table.wiring td {
   .library-table thead th:nth-child(3) {
     display: none;
   }
+}
+
+.agent-calls {
+  margin: 0;
+  padding-left: 1.4rem;
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
 }

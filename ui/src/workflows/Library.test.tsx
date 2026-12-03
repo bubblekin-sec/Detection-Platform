@@ -20,10 +20,12 @@ const workflowSummary: DefinitionSummary = {
   slug: 'article-coverage', name: 'Article coverage', description: 'Checks coverage and drafts rules for gaps.',
   latest_version: 4, updated_at: '2026-12-02T14:02:00Z', author: 'local',
   inputs: [{ name: 'article_id', type: 'integer' }], steps: 7, loops: 2, model_tier: null, used_by: null,
+  allowed_tools: null, max_turns: null, max_step_tokens: null,
 }
 const skill = (slug: string, tier: 'fast' | 'strong', usedBy: string[]): DefinitionSummary => ({
   slug, name: slug.replace('-', ' '), description: `The ${slug} skill.`, latest_version: 2, updated_at: '2026-12-01T09:00:00Z',
   author: 'local', inputs: null, steps: null, loops: null, model_tier: tier, used_by: usedBy,
+  allowed_tools: null, max_turns: null, max_step_tokens: null,
 })
 const skills = [skill('draft-sigma-rule', 'strong', ['article-coverage']), skill('judge-coverage', 'strong', ['article-coverage']), skill('unused-skill', 'fast', [])]
 
@@ -227,6 +229,66 @@ describe('Skill page', () => {
     expect(screen.getByText('verdict').closest('li')).toHaveTextContent('one of covered, not_covered')
     expect(screen.getByText('behaviour').closest('li')).toHaveTextContent('required')
     expect(screen.getByRole('link', { name: 'article-coverage' })).toBeInTheDocument()
+  })
+})
+
+describe('Agent steps', () => {
+  const agentSkill: DefinitionSummary = {
+    ...skill('judge-coverage-agent', 'strong', ['coverage-eval-agent']),
+    allowed_tools: ['catalog_candidates'], max_turns: 6, max_step_tokens: 120000,
+  }
+  const agentDocument = {
+    slug: 'judge-coverage-agent', name: 'Judge (agent)', description: 'Searches, then decides.', model_tier: 'strong',
+    instructions: 'Search first.', allowed_tools: ['catalog_candidates'],
+    limits: { max_output_tokens: 3000, max_turns: 6, max_step_tokens: 120000 },
+    input_schema: { type: 'object', properties: {} }, output_schema: { type: 'object', properties: {} },
+  }
+
+  it('marks agent skills in the list and says what one may call', async () => {
+    routes({
+      'GET /api/skills': () => ({ status: 200, body: [...skills, agentSkill] }),
+      'GET /api/skills/judge-coverage-agent': () => ({ status: 200, body: { ...version(1, agentDocument), slug: 'judge-coverage-agent', name: 'Judge (agent)' } }),
+      'GET /api/skills/judge-coverage-agent/versions': () => ({ status: 200, body: versions.slice(3) }),
+    })
+    const user = userEvent.setup()
+    open('/library')
+
+    const row = (await screen.findByRole('link', { name: 'judge coverage-agent' })).closest('tr')!
+    expect(row).toHaveTextContent('strong model · agent')
+    expect(screen.getByRole('link', { name: 'judge coverage' }).closest('tr')).not.toHaveTextContent('agent')
+
+    await user.click(screen.getByRole('link', { name: 'judge coverage-agent' }))
+    expect(await screen.findByText('strong model · up to 3,000 output tokens per turn')).toBeInTheDocument()
+    expect(screen.getByText(/An agent: it may call catalog_candidates · up to 6 turns and 120,000 tokens\./)).toBeInTheDocument()
+  })
+
+  it('draws an agent step and says what its skill may call', async () => {
+    const workflow = {
+      ...coverage,
+      steps: (coverage.steps as { id: string; steps?: { id: string }[] }[]).map((step) =>
+        step.id === 'assess'
+          ? { ...step, steps: step.steps!.map((sub) => (sub.id === 'judge' ? { ...sub, type: 'agent', skill: 'judge-coverage-agent' } : sub)) }
+          : step,
+      ),
+    }
+    routes({
+      'GET /api/skills': () => ({ status: 200, body: [...skills, agentSkill] }),
+      'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4, workflow) }),
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage')
+
+    const graph = await screen.findByLabelText(/Graph of Article coverage/)
+    expect(within(graph).getByText('judge-coverage-agent v2 · strong model')).toBeInTheDocument()
+    expect(within(graph).getByLabelText('Agent step judge in assess')).toBeInTheDocument()
+    await user.click(within(graph).getByText('judge'))
+    const panel = await screen.findByRole('complementary', { name: 'Step judge' })
+    expect(within(panel).getByText('Agent running skill', { exact: false })).toBeInTheDocument()
+    expect(within(panel).getByText('It may call catalog_candidates · up to 6 turns and 120,000 tokens.')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    const details = screen.getByRole('complementary', { name: 'Workflow details' })
+    expect(within(details).getByRole('link', { name: 'judge-coverage-agent v2 · strong model' })).toBeInTheDocument()
   })
 })
 

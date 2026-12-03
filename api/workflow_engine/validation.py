@@ -12,7 +12,15 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, create_model
 
 from workflow_engine import references
-from workflow_engine.definitions import ForEachStep, SkillDefinition, SkillStep, ToolStep, WorkflowDefinition, WorkflowInput
+from workflow_engine.definitions import (
+    AgentStep,
+    ForEachStep,
+    SkillDefinition,
+    SkillStep,
+    ToolStep,
+    WorkflowDefinition,
+    WorkflowInput,
+)
 from workflow_engine.registry import ToolRegistry
 from workflow_engine.schemas import check_schema, model_from_schema
 
@@ -24,6 +32,7 @@ class Caps:
     max_token_budget: int = 1_000_000
     max_steps: int = 50  # counting the steps inside each for_each
     max_items: int = 100  # the largest for_each `max_items` a definition may ask for
+    max_turns: int = 10  # the largest `limits.max_turns` a skill that calls tools may ask for
 
 
 class Invalid(ValueError):
@@ -32,7 +41,7 @@ class Invalid(ValueError):
         self.errors = errors
 
 
-_STEP_TYPES = {"tool", "skill", "for_each"}
+_STEP_TYPES = {"tool", "skill", "agent", "for_each"}
 
 
 def pydantic_errors(error: ValidationError, prefix: tuple[str, ...] = ()) -> list[str]:
@@ -69,7 +78,9 @@ def validate_workflow(
     return definition
 
 
-def validate_skill(document: Any, caps: Caps = Caps()) -> SkillDefinition:
+def validate_skill(document: Any, caps: Caps = Caps(), registry: ToolRegistry | None = None) -> SkillDefinition:
+    """The parsed skill, or Invalid listing every problem. A skill that lists `allowed_tools` needs the `registry` to
+    check them against."""
     try:
         skill = SkillDefinition.model_validate(document)
     except ValidationError as error:
@@ -77,6 +88,7 @@ def validate_skill(document: Any, caps: Caps = Caps()) -> SkillDefinition:
     errors = check_schema(skill.input_schema, "input_schema") + check_schema(skill.output_schema, "output_schema")
     if skill.limits.max_output_tokens > caps.max_token_budget:
         errors.append(f"limits.max_output_tokens: at most {caps.max_token_budget} on this platform")
+    errors += _agent_errors(skill, caps, registry)
     if not errors:
         try:  # what the runner will build; a failure here would otherwise surface only when the skill is used
             skill_models(skill)
@@ -85,6 +97,44 @@ def validate_skill(document: Any, caps: Caps = Caps()) -> SkillDefinition:
     if errors:
         raise Invalid(errors)
     return skill
+
+
+def _agent_errors(skill: SkillDefinition, caps: Caps, registry: ToolRegistry | None) -> list[str]:
+    """The limits a skill that calls tools must set, and the tools it may call."""
+    limits = skill.limits
+    if not skill.allowed_tools:
+        return [f"limits.{name}: only for skills that call tools (allowed_tools)"
+                for name in ("max_turns", "max_step_tokens") if getattr(limits, name) is not None]
+    errors = [] if registry is not None else ["allowed_tools: cannot be checked without the tool registry"]
+    if registry is not None:
+        errors += agent_tool_errors(skill, registry, "allowed_tools")
+    if limits.max_turns is None:
+        errors.append("limits.max_turns: required for a skill that calls tools")
+    elif limits.max_turns > caps.max_turns:
+        errors.append(f"limits.max_turns: at most {caps.max_turns} on this platform")
+    if limits.max_step_tokens is None:
+        errors.append("limits.max_step_tokens: required for a skill that calls tools")
+    else:
+        if limits.max_step_tokens > caps.max_token_budget:
+            errors.append(f"limits.max_step_tokens: at most {caps.max_token_budget} on this platform")
+        if limits.max_output_tokens > limits.max_step_tokens:
+            errors.append("limits.max_output_tokens: must not exceed limits.max_step_tokens")
+    return errors
+
+
+def agent_tool_errors(skill: SkillDefinition, registry: ToolRegistry, where: str) -> list[str]:
+    """Each allowed tool must be registered, marked for agents, and listed once."""
+    errors, seen = [], set()
+    available = ", ".join(tool.name for tool in registry if tool.for_agents) or "none"
+    for index, name in enumerate(skill.allowed_tools):
+        tool = registry.get(name)
+        if name in seen:
+            errors.append(f"{where}.{index}: '{name}' is listed twice")
+        elif tool is None or not tool.for_agents:
+            reason = "an unknown tool" if tool is None else "not a tool agents may call"
+            errors.append(f"{where}.{index}: '{name}' is {reason}; available: {available}")
+        seen.add(name)
+    return errors
 
 
 def skill_models(skill: SkillDefinition) -> tuple[type[BaseModel], type[BaseModel]]:
@@ -158,9 +208,9 @@ def _check_id(where: str, step_id: str, ids: set[str]) -> list[str]:
 
 
 def _check_call(
-    where: str, step: ToolStep | SkillStep, registry: ToolRegistry, skills: SkillLookup, scope: _Scope
+    where: str, step: ToolStep | SkillStep | AgentStep, registry: ToolRegistry, skills: SkillLookup, scope: _Scope
 ) -> tuple[list[str], dict[str, Any] | None]:
-    """Errors in a tool or skill step, and the schema of its output (None when unknown)."""
+    """Errors in a tool, skill or agent step, and the schema of its output (None when unknown)."""
     errors, output_schema = [], None
     if step.type == "tool":
         tool = registry.get(step.tool)
@@ -173,7 +223,14 @@ def _check_call(
         skill = skills(step.skill)
         if skill is None:
             errors.append(f"{where}.skill: no saved skill '{step.skill}'")
+        elif step.type == "skill" and skill.allowed_tools:
+            errors.append(f"{where}.skill: skill '{skill.slug}' calls tools; use an agent step")
+        elif step.type == "agent" and not skill.allowed_tools:
+            errors.append(f"{where}.skill: skill '{skill.slug}' calls no tools; use a skill step")
         else:
+            if step.type == "agent":  # a tool may have been removed or unmarked since the skill was saved
+                errors += [f"{where}.skill: in skill '{skill.slug}', {problem}"
+                           for problem in agent_tool_errors(skill, registry, "allowed_tools")]
             input_model, output_model = skill_models(skill)
             errors += _check_step_input(where, step.input, f"skill '{skill.slug}'", input_model.model_json_schema(), scope)
             output_schema = output_model.model_json_schema()
@@ -235,6 +292,8 @@ def for_each_output_schema(item_schema: dict[str, Any], outputs: dict[str, dict[
             "status": {"type": "string", "enum": ["succeeded", "failed"]},
             "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "outputs": {"type": "object", "properties": outputs},
+            # Only when the item ran an agent sub-step: {sub-step id: trace} (see agent.py).
+            "traces": {"type": "object"},
         }}},
         "succeeded": {"type": "integer"},
         "failed": {"type": "integer"},

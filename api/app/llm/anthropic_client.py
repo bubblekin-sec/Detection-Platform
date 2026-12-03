@@ -9,7 +9,17 @@ import anthropic
 import httpx2
 from pydantic import BaseModel, ValidationError
 
-from app.llm.client import Effort, LLMError, LLMRefusal, LLMResult, LLMUsage
+from app.llm.client import (
+    Effort,
+    LLMError,
+    LLMHistory,
+    LLMRefusal,
+    LLMResult,
+    LLMTool,
+    LLMToolCall,
+    LLMToolTurn,
+    LLMUsage,
+)
 
 MAX_ERROR_DETAIL = 300
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -47,13 +57,90 @@ class AnthropicLLMClient:
             "messages": [{"role": "user", "content": user}],
             "output_config": output_config,
         }
-        try:
-            if fallbacks:
-                # Threat content can trip safety classifiers; on a decline the API re-runs the request on a
-                # fallback model chosen by refusal category ("default"), inside the same call.
-                response = self._client.beta.messages.create(**request, betas=[FALLBACK_BETA], fallbacks="default")
+        if fallbacks:
+            # Threat content can trip safety classifiers; on a decline the API re-runs the request on a fallback
+            # model chosen by refusal category ("default"), inside the same call.
+            response = self._send(model, lambda: self._client.beta.messages.create(
+                **request, betas=[FALLBACK_BETA], fallbacks="default"))
+        else:
+            response = self._send(model, lambda: self._client.messages.create(**request))
+
+        spent = _usage(response)
+        _check_stop(response, spent, max_tokens)
+        # After a fallback, content holds the declined model's partial output, a fallback block, then the
+        # served model's output: only text after the last fallback block is the answer.
+        blocks = list(response.content)
+        fallback_indexes = [index for index, block in enumerate(blocks) if block.type == "fallback"]
+        answer_blocks = blocks[fallback_indexes[-1] + 1 :] if fallback_indexes else blocks
+        text = next((block.text for block in answer_blocks if block.type == "text"), None)
+        served_model, fallback_from = response.model, None
+        if fallback_indexes:
+            last = blocks[fallback_indexes[-1]]
+            served_model, fallback_from = _model_of(last, "to"), _model_of(blocks[fallback_indexes[0]], "from")
+        parsed = _parse(text, schema, spent, response.stop_reason)
+        return LLMResult(
+            output=parsed,
+            model=served_model,
+            fallback_from=fallback_from,
+            usage=spent,
+            request_id=response._request_id,
+        )
+
+    def complete_with_tools[T: BaseModel](
+        self,
+        *,
+        model: str,
+        system: str,
+        user: str,
+        history: LLMHistory,
+        tools: list[LLMTool],
+        schema: type[T],
+        final: bool = False,
+        effort: Effort | None = None,
+        max_tokens: int = 16000,
+    ) -> LLMToolTurn[T]:
+        # Tools and structured output together: a reply either calls a tool (stop_reason "tool_use") or ends with
+        # JSON text matching `schema`. Forced tool choice ("any"/"tool") is refused by current models, so the turn
+        # limit is kept with tool choice "none" on the last turn instead. The tools are still sent: the API needs
+        # their definitions to read earlier tool calls.
+        messages: list[dict] = [{"role": "user", "content": user}]
+        for item in history:
+            if isinstance(item, LLMToolTurn):
+                messages.append({"role": "assistant", "content": item.native})  # unchanged, thinking blocks included
             else:
-                response = self._client.messages.create(**request)
+                messages.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": result.call_id, "content": result.content,
+                     "is_error": result.is_error} for result in item]})
+        output_config: dict = {"format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}}
+        if effort:
+            output_config["effort"] = effort
+        request: dict = {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages,
+                         "output_config": output_config}
+        if tools:
+            request["tools"] = [{"name": tool.name, "description": tool.description, "input_schema": tool.input_schema}
+                                for tool in tools]
+            request["tool_choice"] = {"type": "none"} if final else {"type": "auto", "disable_parallel_tool_use": True}
+        response = self._send(model, lambda: self._client.messages.create(**request))
+
+        spent = _usage(response)
+        _check_stop(response, spent, max_tokens)
+        native = [block.to_dict() for block in response.content]
+        calls = tuple(LLMToolCall(id=block.id, name=block.name,
+                                  arguments=block.input if isinstance(block.input, dict) else None)
+                      for block in response.content if block.type == "tool_use")
+        if calls:
+            if final:
+                raise LLMError("The model called a tool on its last turn, where it had to answer.", usage=spent)
+            return LLMToolTurn(calls=calls, answer=None, model=response.model, usage=spent, native=native,
+                               request_id=response._request_id)
+        text = next((block.text for block in response.content if block.type == "text"), None)
+        return LLMToolTurn(calls=(), answer=_parse(text, schema, spent, response.stop_reason), model=response.model,
+                           usage=spent, native=native, request_id=response._request_id)
+
+    def _send(self, model: str, create):
+        """Make the request, turning SDK errors into LLMError with secret-free messages."""
+        try:
+            return create()
         except anthropic.AuthenticationError as error:
             raise LLMError("Anthropic rejected the API key (401). Check ANTHROPIC_API_KEY in api/.env.", systemic=True) from error
         except anthropic.PermissionDeniedError as error:
@@ -70,39 +157,29 @@ class AnthropicLLMClient:
         except anthropic.APIError as error:  # e.g. APIResponseValidationError
             raise LLMError(f"Unexpected response from the Anthropic API ({type(error).__name__}).") from error
 
-        usage = response.usage
-        spent = LLMUsage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                         cache_read_tokens=usage.cache_read_input_tokens or 0)
-        if response.stop_reason == "refusal":
-            category = getattr(response.stop_details, "category", None) if response.stop_details else None
-            raise LLMRefusal(f"The model declined this request (category: {category or 'unspecified'}).", usage=spent)
-        if response.stop_reason == "max_tokens":
-            raise LLMError(f"The response hit the {max_tokens}-token limit before finishing.", usage=spent)
-        # After a fallback, content holds the declined model's partial output, a fallback block, then the
-        # served model's output: only text after the last fallback block is the answer.
-        blocks = list(response.content)
-        fallback_indexes = [index for index, block in enumerate(blocks) if block.type == "fallback"]
-        answer_blocks = blocks[fallback_indexes[-1] + 1 :] if fallback_indexes else blocks
-        text = next((block.text for block in answer_blocks if block.type == "text"), None)
-        served_model, fallback_from = response.model, None
-        if fallback_indexes:
-            last = blocks[fallback_indexes[-1]]
-            served_model, fallback_from = _model_of(last, "to"), _model_of(blocks[fallback_indexes[0]], "from")
-        if text is None:
-            raise LLMError(f"No text in the response (stop_reason={response.stop_reason}).", usage=spent)
-        try:
-            parsed = schema.model_validate_json(text)
-        except ValidationError as error:
-            raise LLMError(f"The model returned output that does not match the schema ({error.error_count()} errors).",
-                           usage=spent) from error
 
-        return LLMResult(
-            output=parsed,
-            model=served_model,
-            fallback_from=fallback_from,
-            usage=spent,
-            request_id=response._request_id,
-        )
+def _usage(response) -> LLMUsage:
+    usage = response.usage
+    return LLMUsage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                    cache_read_tokens=usage.cache_read_input_tokens or 0)
+
+
+def _check_stop(response, spent: LLMUsage, max_tokens: int) -> None:
+    if response.stop_reason == "refusal":
+        category = getattr(response.stop_details, "category", None) if response.stop_details else None
+        raise LLMRefusal(f"The model declined this request (category: {category or 'unspecified'}).", usage=spent)
+    if response.stop_reason == "max_tokens":
+        raise LLMError(f"The response hit the {max_tokens}-token limit before finishing.", usage=spent)
+
+
+def _parse[T: BaseModel](text: str | None, schema: type[T], spent: LLMUsage, stop_reason: str | None) -> T:
+    if text is None:
+        raise LLMError(f"No text in the response (stop_reason={stop_reason}).", usage=spent)
+    try:
+        return schema.model_validate_json(text)
+    except ValidationError as error:
+        raise LLMError(f"The model returned output that does not match the schema ({error.error_count()} errors).",
+                       usage=spent) from error
 
 
 def _detail(error: anthropic.APIStatusError) -> str:

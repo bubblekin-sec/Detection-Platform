@@ -1,4 +1,14 @@
-import type { CoverageReport, CoverageVerdict, WorkflowRun, WorkflowRunStatus, WorkflowStep } from '../api'
+import type {
+  AgentCall,
+  AgentCallStatus,
+  AgentStop,
+  AgentTrace,
+  CoverageReport,
+  CoverageVerdict,
+  WorkflowRun,
+  WorkflowRunStatus,
+  WorkflowStep,
+} from '../api'
 
 /**
  * What the coverage run page reads from an `article-coverage` run (api/app/workflows/seed/article-coverage.workflow.json):
@@ -24,7 +34,13 @@ interface ExtractedBehaviour {
 }
 
 interface ForEachOutput {
-  items: { index: number; status: 'succeeded' | 'failed'; error: string | null; outputs: Record<string, unknown> }[]
+  items: {
+    index: number
+    status: 'succeeded' | 'failed'
+    error: string | null
+    outputs: Record<string, unknown>
+    traces?: Record<string, AgentTrace> // agent sub-steps only
+  }[]
   succeeded: number
   failed: number
 }
@@ -111,12 +127,59 @@ export function reportOf(run: WorkflowRun): CoverageReport | undefined {
   return outputOf<CoverageReport>(run, 'report')
 }
 
-/** Catalog rules shown to the judge for one behaviour (the for_each item with the same index). */
+function assessed(run: WorkflowRun, index: number) {
+  return outputOf<ForEachOutput>(run, 'assess')?.items.find((entry) => entry.index === index)
+}
+
+/**
+ * Catalog rules shown to the judge for one behaviour (the for_each item with the same index): the search step's, then
+ * any an agent judge found with its own successful tool calls, as the report counts them (workflow_engine/coverage.py).
+ */
 export function candidatesFor(run: WorkflowRun, index: number): Candidate[] {
-  const assess = outputOf<ForEachOutput>(run, 'assess')
-  const item = assess?.items.find((entry) => entry.index === index)
-  const found = item?.outputs.candidates as { candidates?: Candidate[] } | undefined
-  return found?.candidates ?? []
+  const item = assessed(run, index)
+  const found = (item?.outputs.candidates as { candidates?: Candidate[] } | undefined)?.candidates ?? []
+  const seen = new Set(found.map((candidate) => candidate.id))
+  const searched = (item?.traces?.judge?.calls ?? []).flatMap((call) => (call.status === 'ok' ? searchResults(call) : []))
+  return [...found, ...searched.filter((candidate) => !seen.has(candidate.id) && seen.add(candidate.id))]
+}
+
+function searchResults(call: AgentCall): Candidate[] {
+  const candidates = (call.output as { candidates?: unknown } | undefined)?.candidates
+  return Array.isArray(candidates) ? (candidates as Candidate[]) : []
+}
+
+/** An agent judge's turns and tool calls for one behaviour; null when the judge was a plain skill step. */
+export function judgeTraceFor(run: WorkflowRun, index: number): AgentTrace | null {
+  return assessed(run, index)?.traces?.judge ?? null
+}
+
+export const CALL_STATUS_TEXT: Record<AgentCallStatus, string> = {
+  ok: 'done',
+  error: 'failed',
+  invalid_input: 'invalid arguments',
+  refused: 'refused: not a tool this step may call',
+  too_large: 'result too large',
+}
+
+export const STOP_TEXT: Record<AgentStop, string> = {
+  answered: 'answered',
+  turn_limit: 'stopped at its turn limit',
+  token_limit: 'stopped at its token limit',
+  budget: "stopped: the run's token budget was spent",
+  cancelled: 'stopped: the run was cancelled',
+  failed: 'failed',
+}
+
+/** One tool call in words: its arguments, compactly, and what came of it. */
+export function callText(call: AgentCall): { input: string; result: string } {
+  const input = JSON.stringify(call.input ?? {})
+  const found = call.status === 'ok' && Array.isArray((call.output as { candidates?: unknown } | undefined)?.candidates)
+  const result = found
+    ? plural(searchResults(call).length, 'rule')
+    : call.status === 'ok'
+      ? CALL_STATUS_TEXT.ok
+      : `${CALL_STATUS_TEXT[call.status]}${call.error ? `: ${call.error}` : ''}`
+  return { input: input.length > 160 ? `${input.slice(0, 159)}…` : input, result }
 }
 
 export interface Progress {

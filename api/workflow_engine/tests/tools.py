@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from workflow_engine.ports import ModelError, ModelResult
+from workflow_engine.ports import AgentTurn, ModelError, ModelResult, ToolCall
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
 
 
@@ -20,6 +20,24 @@ class FakeModel:
             raise reply
         return ModelResult(output=schema.model_validate(reply), model=f"fake-{tier}", input_tokens=100, output_tokens=50)
 
+    def call_tools(self, *, tier, system, user, history, tools, schema, final, max_tokens):
+        """Replies are `calls(...)` for tool calls, a dict for the answer, or a ModelError."""
+        self.calls.append({"tier": tier, "system": system, "user": user, "history": list(history),
+                           "tools": [tool.name for tool in tools], "final": final, "max_tokens": max_tokens})
+        reply = self.replies.pop(0)
+        if isinstance(reply, ModelError):
+            raise reply
+        if isinstance(reply, tuple):
+            return AgentTurn(calls=reply, answer=None, model=f"fake-{tier}", input_tokens=100, output_tokens=50)
+        return AgentTurn(calls=(), answer=schema.model_validate(reply), model=f"fake-{tier}", input_tokens=100,
+                         output_tokens=50)
+
+
+def calls(*requested: tuple[str, dict | None]) -> tuple[ToolCall, ...]:
+    """A scripted reply that calls tools: calls(("shout", {"name": "ann"}))."""
+    return tuple(ToolCall(id=f"call-{index}", name=name, arguments=arguments)
+                 for index, (name, arguments) in enumerate(requested))
+
 
 BEHAVIOURS_SKILL = {
     "slug": "find-behaviours", "name": "Find behaviours", "instructions": "List the behaviours.",
@@ -31,6 +49,17 @@ BEHAVIOURS_SKILL = {
         }}}}},
     "model_tier": "fast",
     "limits": {"max_output_tokens": 500},
+}
+
+
+# A skill that calls tools (an agent step's skill): shout and greet may be called, counter may not (not for agents).
+AGENT_SKILL = {
+    "slug": "loud-greeter", "name": "Loud greeter", "instructions": "Greet the person loudly, using the tools.",
+    "input_schema": {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"]},
+    "output_schema": {"type": "object", "required": ["greeting"], "properties": {"greeting": {"type": "string"}}},
+    "model_tier": "strong",
+    "allowed_tools": ["shout", "greet"],
+    "limits": {"max_output_tokens": 300, "max_turns": 4, "max_step_tokens": 5000},
 }
 
 
@@ -67,7 +96,7 @@ def make_registry(calls: list[str] | None = None, fail: set[str] | None = None) 
     registry = ToolRegistry()
 
     @registry.tool(name="shout", description="Upper-cases a name; fails on the names in `fail`.", input_model=Name,
-                   output_model=Text)
+                   output_model=Text, for_agents=True)
     def shout(given: Name, context: ToolContext) -> Text:
         calls.append(f"shout:{given.name}")
         if given.name in fail:
@@ -75,12 +104,12 @@ def make_registry(calls: list[str] | None = None, fail: set[str] | None = None) 
         context.record_tokens(10)
         return Text(text=given.name.upper())
 
-    @registry.tool(name="greet", description="Greets someone.", input_model=Name, output_model=Text)
+    @registry.tool(name="greet", description="Greets someone.", input_model=Name, output_model=Text, for_agents=True)
     def greet(given: Name, context: ToolContext) -> Text:
         calls.append(f"greet:{given.name}")
         return Text(text=f"hello {given.name}")
 
-    @registry.tool(name="count_words", description="Counts words.", input_model=Text, output_model=Words)
+    @registry.tool(name="count_words", description="Counts words.", input_model=Text, output_model=Words, for_agents=True)
     def count_words(given: Text, context: ToolContext) -> Words:
         calls.append("count_words")
         return Words(words=len(given.text.split()))
@@ -91,11 +120,11 @@ def make_registry(calls: list[str] | None = None, fail: set[str] | None = None) 
         context.record_tokens(given.tokens)
         return Nothing()
 
-    @registry.tool(name="refuse", description="Fails with a message.", input_model=Nothing, output_model=Nothing)
+    @registry.tool(name="refuse", description="Fails with a message.", input_model=Nothing, output_model=Nothing, for_agents=True)
     def refuse(given: Nothing, context: ToolContext) -> Nothing:
         raise ToolError("Article 7 not found.")
 
-    @registry.tool(name="explode", description="Has a bug.", input_model=Nothing, output_model=Nothing)
+    @registry.tool(name="explode", description="Has a bug.", input_model=Nothing, output_model=Nothing, for_agents=True)
     def explode(given: Nothing, context: ToolContext) -> Nothing:
         raise RuntimeError("secret connection string")
 

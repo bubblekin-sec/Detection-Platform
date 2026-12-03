@@ -28,12 +28,13 @@ def test_seeding_adds_the_built_in_skill_and_workflow_once(db_client, db_session
         **db_client.get("/api/skills/extract-behaviours").json()["document"], "instructions": "Edited by an engineer."})
     second = seed(db_session, test_settings)
 
-    seeded = ["skill draft-sigma-rule", "skill extract-behaviours", "skill judge-coverage",
+    seeded = ["skill draft-sigma-rule", "skill extract-behaviours", "skill judge-coverage-agent", "skill judge-coverage",
               "workflow article-behaviours", "workflow article-coverage"]
     assert first == {"added": seeded, "existing": [], "invalid": []}
     assert second == {"added": [], "existing": seeded, "invalid": []}
     assert db_client.get("/api/skills/extract-behaviours").json()["document"]["instructions"] == "Edited by an engineer."
-    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["draft-sigma-rule", "extract-behaviours", "judge-coverage"]
+    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["draft-sigma-rule", "extract-behaviours", "judge-coverage",
+                                                                         "judge-coverage-agent"]
 
 
 def test_a_skill_is_saved_and_versioned_and_an_invalid_one_rejected_per_field(db_client, db_session):
@@ -133,3 +134,43 @@ def test_the_synthetic_catalog_loads_and_its_old_technique_ids_still_resolve():
     hits = catalog.by_technique(["T1685"])
     assert [(hit.entry.id, hit.relation, hit.matched) for hit in hits] == [
         ("DET-0018", "sub_technique", "T1070.001"), ("DET-0019", "exact", "T1562.001")]
+
+
+AGENT = {**SKILL, "name": "Title finder", "instructions": "Look the article up, then answer.",
+         "input_schema": {"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}}},
+         "allowed_tools": ["get_article"], "limits": {"max_output_tokens": 500, "max_turns": 3, "max_step_tokens": 9000}}
+
+
+def test_an_agent_skill_may_call_only_tools_marked_for_agents(db_client, db_session):
+    refused = db_client.put("/api/skills/title-finder", json={**AGENT, "allowed_tools": ["draft_sigma_rule"]})
+
+    assert refused.status_code == 422
+    (error,) = refused.json()["detail"]["errors"]
+    assert error.startswith("allowed_tools.0: 'draft_sigma_rule' is not a tool agents may call; available: ")
+    assert "get_article" in error and "catalog_candidates" in error
+    assert db_client.put("/api/skills/title-finder", json=AGENT).status_code == 201
+    (summary,) = db_client.get("/api/skills").json()
+    assert (summary["allowed_tools"], summary["max_turns"], summary["max_step_tokens"]) == (["get_article"], 3, 9000)
+
+
+def test_an_agent_step_runs_through_the_worker_and_its_trace_is_shown(db_client, db_session, article, monkeypatch,
+                                                                      test_settings):
+    db_client.put("/api/skills/title-finder", json=AGENT)
+    db_client.put("/api/workflows/titles", json={"name": "Titles", "inputs": [{"name": "article_id", "type": "integer"}],
+                                                 "steps": [{"id": "find", "type": "agent", "skill": "title-finder",
+                                                            "input": {"article_id": "$input.article_id"}}]})
+    llm = ScriptedLLM()
+    llm.queue_tool_turns([("get_article", {"article_id": article.id})], {"summary": "A title"})
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+    run_id = db_client.post("/api/workflows/titles/runs", json={"input": {"article_id": article.id}}).json()["id"]
+
+    run_worker_once(monkeypatch, test_settings)
+
+    shown = db_client.get(f"/api/workflow-runs/{run_id}").json()
+    (step,) = shown["steps"]
+    assert (shown["status"], step["output"], step["model"]) == ("succeeded", {"summary": "A title"},
+                                                                test_settings.workflow_strong_model)
+    assert (step["trace"]["turns"], step["trace"]["stop"]) == (2, "answered")
+    assert [(c["tool"], c["status"]) for c in step["trace"]["calls"]] == [("get_article", "ok")]
+    assert [(c["tools"], c["final"], c["history"]) for c in llm.calls] == [(["get_article"], False, 0),
+                                                                           (["get_article"], False, 2)]

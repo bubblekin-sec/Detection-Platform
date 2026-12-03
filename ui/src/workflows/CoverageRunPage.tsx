@@ -4,6 +4,7 @@ import {
   COVERAGE_WORKFLOW,
   listRules,
   listWorkflowRuns,
+  type AgentTrace,
   type CoverageReport,
   type CoverageVerdict,
   type RuleDetail,
@@ -16,7 +17,10 @@ import { WorkerBanners } from '../RunSections'
 import {
   articleId as articleIdOf,
   articleTitle,
+  callText,
   candidatesFor,
+  judgeTraceFor,
+  STOP_TEXT,
   corrections,
   draftFor,
   draftingProgress,
@@ -477,6 +481,7 @@ function ByBehaviour({
                 key={behaviour.index}
                 behaviour={behaviour}
                 candidates={candidatesFor(run, behaviour.index)}
+                trace={judgeTraceFor(run, behaviour.index)}
                 draft={
                   <Draft
                     state={draftFor(run, report, behaviour.index)}
@@ -535,7 +540,17 @@ function Draft({
   )
 }
 
-function BehaviourRow({ behaviour, candidates, draft }: { behaviour: Behaviour; candidates: Candidate[]; draft: ReactNode }) {
+function BehaviourRow({
+  behaviour,
+  candidates,
+  trace,
+  draft,
+}: {
+  behaviour: Behaviour
+  candidates: Candidate[]
+  trace: AgentTrace | null
+  draft: ReactNode
+}) {
   const [open, setOpen] = useState(false)
   const cited = new Set(behaviour.rules.map((rule) => rule.id))
   const others = candidates.filter((candidate) => !cited.has(candidate.id))
@@ -635,9 +650,35 @@ function BehaviourRow({ behaviour, candidates, draft }: { behaviour: Behaviour; 
               </ul>
             </>
           )}
+          {trace && <JudgeTrace trace={trace} />}
         </div>
       )}
     </li>
+  )
+}
+
+/** An agent judge's tool calls, in order, with what came of each. */
+function JudgeTrace({ trace }: { trace: AgentTrace }) {
+  return (
+    <>
+      <h4>Judge's tool calls ({trace.calls.length})</h4>
+      <p className="muted small">
+        {plural(trace.turns, 'turn')}, {STOP_TEXT[trace.stop]}.
+      </p>
+      {trace.calls.length > 0 && (
+        <ol className="agent-calls small" aria-label="Judge's tool calls">
+          {trace.calls.map((call, position) => {
+            const text = callText(call)
+            return (
+              <li key={position}>
+                <code>{call.tool}</code> <span className="muted">{text.input}</span>{' '}
+                <span>→ {text.result}</span>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </>
   )
 }
 

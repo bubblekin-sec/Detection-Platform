@@ -114,6 +114,8 @@ class StepResult(EngineBase):
     model: Mapped[str | None] = mapped_column(Unicode(200))  # the model that served a skill step
     # Set when this result was copied from an earlier run (a re-run) instead of executed; it spent no tokens here.
     reused_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # An agent step's turns and tool calls (see agent.py); None for every other step.
+    trace: Mapped[Any] = mapped_column(Json, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

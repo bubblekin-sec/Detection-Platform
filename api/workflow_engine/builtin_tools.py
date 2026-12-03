@@ -172,9 +172,9 @@ def register_builtin_tools(
     """Register the built-in tools. `catalog_candidates` only when a catalog is given; `attack` defaults to the
     ATT&CK data shipped in workflow_engine/attack/."""
     registry.tool(name="verify_quotes", description="Keep items whose quote appears in the text; count the rest.",
-                  input_model=VerifyQuotesInput, output_model=VerifyQuotesOutput)(verify_quotes)
+                  input_model=VerifyQuotesInput, output_model=VerifyQuotesOutput, for_agents=True)(verify_quotes)
     registry.tool(name="check_techniques", description="Keep valid ATT&CK technique ids; replace revoked ones; drop the rest.",
-                  input_model=CheckTechniquesInput, output_model=CheckTechniquesOutput)(
+                  input_model=CheckTechniquesInput, output_model=CheckTechniquesOutput, for_agents=True)(
         check_techniques_with(attack or default_catalog()))
     registry.tool(name="coverage_report",
                   description="Turns a for_each that judged each behaviour against catalog candidates into a coverage "
@@ -184,5 +184,5 @@ def register_builtin_tools(
         registry.tool(name="catalog_candidates",
                       description="Detection catalog rules for some ATT&CK techniques (exact, parent or sub-technique) "
                                   "and for a description (title and query text).",
-                      input_model=CatalogCandidatesInput, output_model=CatalogCandidatesOutput)(
+                      input_model=CatalogCandidatesInput, output_model=CatalogCandidatesOutput, for_agents=True)(
             catalog_candidates_with(catalog))

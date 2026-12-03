@@ -316,6 +316,25 @@ export interface WorkflowStep {
   reused_from: number | null // copied from this earlier run by a re-run
   started_at: string
   finished_at: string | null
+  trace: AgentTrace | null // an agent step's turns and tool calls (api/workflow_engine/agent.py)
+}
+
+export type AgentStop = 'answered' | 'turn_limit' | 'token_limit' | 'budget' | 'cancelled' | 'failed'
+export type AgentCallStatus = 'ok' | 'error' | 'invalid_input' | 'refused' | 'too_large'
+
+export interface AgentCall {
+  turn: number
+  tool: string
+  input: Record<string, unknown> | null
+  status: AgentCallStatus
+  output?: unknown
+  error?: string
+}
+
+export interface AgentTrace {
+  turns: number
+  stop: AgentStop
+  calls: AgentCall[]
 }
 
 export interface WorkflowRunSummary {
@@ -398,6 +417,9 @@ export interface DefinitionSummary {
   loops: number | null // for_each steps among them
   model_tier: 'fast' | 'strong' | null
   used_by: string[] | null // workflows whose latest version calls the skill
+  allowed_tools: string[] | null // an agent skill's tools; null for a workflow or a skill that calls none
+  max_turns: number | null
+  max_step_tokens: number | null
 }
 
 export interface VersionSummary {

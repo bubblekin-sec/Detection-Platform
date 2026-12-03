@@ -14,7 +14,10 @@ Control flow (format version 1 since slice 3):
   for_each   runs its sub-steps once per item of a list, one item at a time. A failed item doesn't stop the run: the
              item is recorded as failed, the rest carry on, and the run ends `partially_succeeded`. Its output is
              {"items": [{"index", "item", "status", "error", "outputs": {sub-step id: output}}], "succeeded", "failed"}.
-  when       on a tool or skill step: run it only when a referenced value is (or is not) one of some literals,
+  agent      (slice 6) runs a skill that lists `allowed_tools`: the model may call those tools over several turns, up
+             to the skill's `limits.max_turns` and `limits.max_step_tokens`, then answers in the skill's output
+             schema. It is wired and conditioned like a skill step and can sit inside a for_each.
+  when       on a tool, skill or agent step: run it only when a referenced value is (or is not) one of some literals,
              otherwise record it `skipped` with no output. A step that may be skipped has an output that may be null.
 Step ids are unique across the whole workflow, sub-steps included. A sub-step can reference earlier steps outside
 its for_each and earlier sub-steps of the same item; steps after the for_each reach sub-step outputs only through
@@ -116,7 +119,18 @@ class SkillStep(_Strict):
     when: Condition | None = None
 
 
-SubStep = Annotated[ToolStep | SkillStep, Field(discriminator="type")]
+class AgentStep(_Strict):
+    """Runs a saved skill that calls tools (its `allowed_tools`): a loop of model turns, each either calling one of
+    those tools or answering. The answer is validated against the skill's output schema like a skill step's."""
+
+    id: Identifier
+    type: Literal["agent"]
+    skill: Slug
+    input: dict[str, Any] = Field(default_factory=dict)
+    when: Condition | None = None
+
+
+SubStep = Annotated[ToolStep | SkillStep | AgentStep, Field(discriminator="type")]
 
 
 class ForEachStep(_Strict):
@@ -129,12 +143,16 @@ class ForEachStep(_Strict):
     steps: list[SubStep] = Field(min_length=1)
 
 
-Step = Annotated[ToolStep | SkillStep | ForEachStep, Field(discriminator="type")]
+Step = Annotated[ToolStep | SkillStep | AgentStep | ForEachStep, Field(discriminator="type")]
 
 
 class SkillLimits(_Strict):
     # Ceiling on the model's reply. The run's remaining token budget lowers it further when that is smaller.
     max_output_tokens: int = Field(default=8000, ge=1, le=64000)
+    # Skills that call tools only (agent steps): the most model calls, and the most tokens (input and output of every
+    # turn together) one step may spend. Optional, so the stored form of every other skill is unchanged.
+    max_turns: int | None = Field(default=None, ge=2)
+    max_step_tokens: int | None = Field(default=None, ge=1)
 
 
 class SkillDefinition(_Strict):
@@ -153,8 +171,8 @@ class SkillDefinition(_Strict):
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
     model_tier: Literal["fast", "strong"] = "strong"
-    # Tools the model may call; agent steps (slice 6) will use it. Must be empty until then.
-    allowed_tools: list[Identifier] = Field(default_factory=list, max_length=0)
+    # Tools the model may call. A skill with tools runs only in an agent step; one without, only in a skill step.
+    allowed_tools: list[Identifier] = Field(default_factory=list, max_length=10)
     limits: SkillLimits = Field(default_factory=SkillLimits)
 
     def document(self) -> dict[str, Any]:
@@ -178,9 +196,9 @@ class WorkflowDefinition(_Strict):
         unchanged."""
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
-    def all_steps(self) -> list[ToolStep | SkillStep | ForEachStep]:
+    def all_steps(self) -> list[ToolStep | SkillStep | AgentStep | ForEachStep]:
         """Every step in document order, each for_each followed by its sub-steps."""
-        flat: list[ToolStep | SkillStep | ForEachStep] = []
+        flat: list[ToolStep | SkillStep | AgentStep | ForEachStep] = []
         for step in self.steps:
             flat.append(step)
             if step.type == "for_each":
@@ -188,4 +206,4 @@ class WorkflowDefinition(_Strict):
         return flat
 
     def skills(self) -> list[str]:
-        return list(dict.fromkeys(step.skill for step in self.all_steps() if step.type == "skill"))
+        return list(dict.fromkeys(step.skill for step in self.all_steps() if step.type in ("skill", "agent")))

@@ -35,7 +35,8 @@ def build_registry(
 
 
 def caps(settings: Settings) -> Caps:
-    return Caps(max_token_budget=settings.workflow_max_token_budget, max_steps=settings.workflow_max_steps)
+    return Caps(max_token_budget=settings.workflow_max_token_budget, max_steps=settings.workflow_max_steps,
+                max_turns=settings.workflow_max_turns)
 
 
 def runner_alive(session_factory: sessionmaker[Session]) -> RunnerAlive:

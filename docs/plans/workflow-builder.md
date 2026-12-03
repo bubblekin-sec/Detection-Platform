@@ -1,7 +1,7 @@
 # Plan: Workflow builder
 
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
-5 (library and graph) done on 2026-12-02; see their notes. Slice 6 is next.
+5 (library and graph) done on 2026-12-02, and 6 (agent step) on 2026-12-03; see their notes. Slice 7 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -47,7 +47,7 @@ These come from the platform's owner. Nothing here can be checked from this repo
 | 16 | The engine owns its tables (prefix `wf_`), uses generic column types, and runs on PostgreSQL and SQL Server. Storage tests run against both. It ships SQLAlchemy models, an Alembic migration and generated SQL scripts for both databases. |
 | 17 | Control flow in v1 is `condition` (skip a branch) and `for_each` (run a sub-step per item, one at a time). No free loops, no pause for approval. |
 | 18 | A failed `for_each` item does not stop the run. The run ends `partially_succeeded` (renamed from `succeeded_with_errors` in slice 3), the item shows `not_assessed`, and the run can be re-run from its failed steps using stored results. |
-| 19 | A run is cancellable between steps. |
+| 19 | A run is cancellable between steps, and between an agent step's turns. |
 | 20 | Every run has a token budget and every agent step a turn limit, set in the definition and capped by settings. Article text, catalog content and tool results are untrusted inside prompts. |
 | 21 | Author and run-starter are plain strings supplied by the host. No permission model in v1. |
 | 22 | Technique and behaviour extraction is a new skill used only by workflows. The profile-driven extraction and stored observables are unchanged. |
@@ -120,9 +120,12 @@ A skill:
   "output_schema": { "…": "JSON Schema" },
   "allowed_tools": [],
   "model_tier": "strong",
-  "limits": { "max_turns": 1, "max_tokens": 4000 }
+  "limits": { "max_output_tokens": 3000 }
 }
 ```
+
+An agent skill lists its tools and adds `"max_turns"` and `"max_step_tokens"` to `limits` (see "Slice 6 notes"); a
+workflow runs it with a step of `"type": "agent"`.
 
 The coverage workflow (illustrative; slice 1 fixed the exact field names, and slice 4 replaced the `draft` step with
 a separate drafting loop after the report, see "Slice 4 notes"; the seeded definition is
@@ -161,7 +164,7 @@ a separate drafting loop after the report, see "Slice 4 notes"; the seeded defin
 | `wf_definitions` | `kind` (skill or workflow), `slug`, name |
 | `wf_definition_versions` | Immutable document, version number, author, created time |
 | `wf_runs` | Pinned workflow version, input, status, started by, claimed by, heartbeat, tokens used, budget, cancel requested, error |
-| `wf_step_results` | Run, step id, item key (for `for_each`), status, output, error, model, tokens |
+| `wf_step_results` | Run, step id, item key (for `for_each`), status, output, error, model, tokens, an agent step's trace (turns and tool calls) |
 
 Run statuses: `queued`, `running`, `succeeded`, `partially_succeeded`, `failed`, `cancelled`. A run pins the versions
 of its workflow and of every skill it uses at queue time.
@@ -409,6 +412,62 @@ The original goal (coverage from an article, with suggested rules) is complete a
   can't import from outside `ui/`. Update it when the seed changes shape. jsdom gets `ResizeObserver` and
   `DOMMatrixReadOnly` stubs (`src/test/setup.ts`) for React Flow.
 
+## Slice 6 notes
+
+- **An agent is a skill with tools.** A skill that lists `allowed_tools` must set `limits.max_turns` (2 to
+  `WORKFLOW_MAX_TURNS`, default cap 10) and `limits.max_step_tokens`; a skill without tools may set neither, so
+  existing skill documents are unchanged. A workflow runs it with an `agent` step (same fields as a skill step);
+  validation refuses a skill step naming an agent skill and the reverse, so a reader of the document always knows
+  which steps loop. Tools are opt-in for agents (`registry.tool(..., for_agents=True)`): the read-only checks and
+  searches (`verify_quotes`, `check_techniques`, `catalog_candidates`, `get_article`, `validate_sigma`,
+  `convert_to_kql`) are; `draft_sigma_rule` (writes to the review queue), `find_draft` and `coverage_report` are not.
+- **The loop** is `workflow_engine/agent.py`. One tool call per turn (`disable_parallel_tool_use` on Anthropic,
+  `parallel_tool_calls: false` on OpenAI), so the trace reads as a sequence and the limits are checked before each
+  call. Refused tools, invalid arguments and `ToolError`s go back to the model as errors; only an unexpected
+  exception in a tool fails the step. Results go back escaped inside `<tool_result>` tags. Every turn's tokens count
+  against the step limit (fails the step or item) and the run budget (stops the run).
+- **Finishing with structured output, not a "final answer" tool.** The plan was to force a `final_answer` tool on
+  the last turn. Claude Opus 5.5 and Sonnet 5.5 reject forced tool choice (`any` or a named tool) with a 400, so each
+  turn instead offers the tools with tool choice `auto` and asks for the skill's output schema as structured output;
+  the model either calls a tool or answers. The last allowed turn sets tool choice `none` (the tools are still sent:
+  Anthropic needs their definitions to read the calls already in the conversation). A step therefore never makes more
+  than `max_turns` model calls, and a tool call on the last turn is an error.
+- **Liveness inside a step** (open since slice 2): before each turn the runner checks the claim and the cancel flag
+  and writes the run's heartbeat, so a long agent step isn't failed as stalled and a cancel stops it after the
+  current turn.
+- **Trace.** `wf_step_results.trace` (migration 0015) holds `turns`, why the loop stopped and each call with its
+  arguments, status and output or error, on failure too; a `for_each` item carries its agent sub-steps' traces under
+  `traces`. A re-run copies a succeeded agent step with its trace. `coverage_report` treats the rules an agent judge's
+  own successful searches returned as shown to it, so it can cite them.
+- **Providers.** `LLM_PROVIDER=openai` builds `OpenAILLMClient` (`app/llm/openai_client.py`, the official `openai`
+  SDK) for Azure AI Foundry or any OpenAI v1 endpoint: Chat Completions (Foundry's v1 endpoint and gateways speak it;
+  the cost is that a reasoning model's hidden reasoning isn't carried between turns), strict `json_schema` output from
+  the SDK's own `to_strict_json_schema` (a test converts every schema the app asks for and checks it is strict),
+  `max_completion_tokens`, `reasoning_effort` unless `OPENAI_REASONING_EFFORT=false`, and Azure content filtering
+  reported as a refusal. There is no refusal fallback on this provider. The model settings must name deployments; the
+  worker refuses to start while they still name Claude models. API keys only.
+- **"Unchanged on both providers"** is shown by `tests/test_workflow_providers.py`: the real worker runs the seeded
+  `article-coverage` (and an agent step) through each real client class against hand-written responses in each API's
+  shape. It has
+  not run against a real Foundry deployment; that is an open fact below.
+- **Agent judge.** `judge-coverage-agent` (seeded) is `judge-coverage` with `catalog_candidates`, 6 turns and 40,000
+  tokens per behaviour, told to search by what the quote names before answering `not_covered` or
+  `partially_covered`. `cli eval-coverage --judge agent` runs it as `coverage-eval-agent`; `--judge both` queues both
+  and prints agreement and tokens side by side with the cases they judged differently. `coverage-eval` itself is
+  unchanged. The seeded `article-coverage` keeps the fixed judge (decision 14) until a comparison favours the agent.
+  First real comparison (2026-12-03, Opus 5.5, all 22 cases): both judges agreed with 21 of 22 and gave every case the
+  same verdict; the agent used 155,039 tokens to the fixed judge's 64,621. It searched in 6 cases (two searches each,
+  three turns) and answered at once in 16; a case used at most 19,424 tokens, so the step limit is 40,000 (22 × 40,000
+  fits the 1,000,000 budget; a test keeps it so). On this catalog the extra searches bought nothing, so
+  `article-coverage` keeps the fixed judge. Both judges miss `copper-mshta-local` the same way: they cite DET-0003 as
+  partial while their reason says no rule fires.
+  Agent turns have no refusal fallback on either provider (the Anthropic fallback is wired for single structured
+  calls only), so a refused case is `not_assessed` for the agent where the fixed judge may still answer; the
+  comparison reports such cases separately.
+- **UI.** Agent steps are their own node kind in the graph; the step panel says what the skill may call and its
+  limits; the skill page and library list mark agent skills. The run page lists an agent judge's tool calls in each
+  behaviour's details, with refused and failed calls in words.
+
 ## Keeping the handoff current
 
 The enterprise receives this feature by cloning the repository, so the repository must explain itself to an agent that
@@ -432,6 +491,10 @@ None of these blocks work here. Each is answered by looking at the enterprise co
 - How the signed-in user is exposed to backend code.
 - Where the runner is hosted, and the restart behaviour that follows.
 - Whether the frontend can take `@xyflow/react`.
+- Whether the Foundry deployments accept these strict schemas, tool calling with `parallel_tool_calls: false` and
+  `reasoning_effort`, and whether reasoning tokens leave room for the answer within `max_output_tokens`. One
+  `cli eval-coverage --judge both` against a deployment settles it.
+- Whether Foundry should be reached with Entra ID (managed identity) instead of an API key.
 
 ## Deferred
 

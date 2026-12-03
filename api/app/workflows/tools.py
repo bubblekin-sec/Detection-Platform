@@ -27,7 +27,7 @@ def register_tools(registry: ToolRegistry, session_factory: sessionmaker[Session
     @registry.tool(
         name="get_article",
         description=f"One ingested article: title, URL, publication time and text (cut at {MAX_ARTICLE_CHARS} characters).",
-        input_model=ArticleRef, output_model=ArticleContent,
+        input_model=ArticleRef, output_model=ArticleContent, for_agents=True,
     )
     def get_article(given: ArticleRef, context: ToolContext) -> ArticleContent:
         with session_factory() as session:

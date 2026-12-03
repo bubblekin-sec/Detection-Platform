@@ -5,6 +5,9 @@
 it would any run, so this costs money and needs a running worker. The command then compares the checked verdicts
 (what people see in the report) with the expected ones.
 
+`--judge agent` runs `coverage-eval-agent` instead: the same search, then the `judge-coverage-agent` skill as an agent
+step, which may search the catalog again before deciding. `--judge both` queues the two and compares them.
+
 Cases live in eval/coverage-cases.json; their quotes come from the synthetic articles in tests/fixtures/articles/.
 """
 
@@ -21,7 +24,8 @@ from workflow_engine.coverage import VERDICTS
 from workflow_engine.store import latest_skill, queue_run, save_workflow
 
 CASES_PATH = Path(__file__).parent / "eval" / "coverage-cases.json"
-EVAL_WORKFLOW = "coverage-eval"
+EVAL_WORKFLOWS = {"fixed": "coverage-eval", "agent": "coverage-eval-agent"}
+JUDGE_OF = {slug: judge for judge, slug in EVAL_WORKFLOWS.items()}
 
 
 @dataclass(frozen=True)
@@ -43,35 +47,57 @@ def load_cases(path: Path = CASES_PATH, only: list[str] | None = None) -> list[C
     return cases
 
 
-def eval_workflow(max_items: int) -> dict[str, Any]:
+def eval_workflow(max_items: int, judge: str = "fixed") -> dict[str, Any]:
+    judging: dict[str, Any] = {"id": "judge", "type": "skill", "skill": "judge-coverage",
+                               "input": {"behaviour": "$item", "candidates": "$steps.candidates.output.candidates"}}
+    if judge == "fixed":
+        return {
+            "kind": "workflow", "slug": EVAL_WORKFLOWS[judge], "name": "Coverage judge evaluation",
+            "description": "Judges the evaluation set's behaviours against the catalog (app/workflows/evaluation.py). "
+                           "Started by `cli eval-coverage`.",
+            "inputs": [{"name": "behaviours", "type": "array", "description": "The cases' behaviours, in case order."}],
+            "limits": {"token_budget": 400_000},
+            "steps": _eval_steps(max_items, judging),
+        }
     return {
-        "kind": "workflow", "slug": EVAL_WORKFLOW, "name": "Coverage judge evaluation",
-        "description": "Judges the evaluation set's behaviours against the catalog (app/workflows/evaluation.py). "
-                       "Started by `cli eval-coverage`.",
+        "kind": "workflow", "slug": EVAL_WORKFLOWS[judge], "name": "Coverage judge evaluation (agent judge)",
+        "description": "Judges the evaluation set's behaviours with the judge-coverage-agent skill, which may search "
+                       "the catalog itself (app/workflows/evaluation.py). Started by `cli eval-coverage --judge agent`.",
         "inputs": [{"name": "behaviours", "type": "array", "description": "The cases' behaviours, in case order."}],
-        "limits": {"token_budget": 400_000},
-        "steps": [
+        "limits": {"token_budget": 1_000_000},  # each case may take several turns; the platform cap still applies
+        "steps": _eval_steps(max_items, {**judging, "type": "agent", "skill": "judge-coverage-agent"}),
+    }
+
+
+def _eval_steps(max_items: int, judging: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
             {"id": "assess", "type": "for_each", "items": "$input.behaviours", "max_items": max_items, "steps": [
                 {"id": "candidates", "type": "tool", "tool": "catalog_candidates",
                  "input": {"techniques": "$item.techniques", "text": "$item.summary", "limit": 8,
                            "technique_limit": 40}},
-                {"id": "judge", "type": "skill", "skill": "judge-coverage",
-                 "input": {"behaviour": "$item", "candidates": "$steps.candidates.output.candidates"}},
+                judging,
             ]},
             {"id": "report", "type": "tool", "tool": "coverage_report", "input": {"assessment": "$steps.assess.output"}},
-        ],
-    }
+        ]
 
 
-def queue_evaluation(session: Session, registry: ToolRegistry, caps: Caps, author: str, cases: list[Case]) -> int:
-    """Save the evaluation workflow (a new version only when it changed) and queue a run over `cases`."""
-    document = eval_workflow(max_items=caps.max_items)  # fixed, so a subset of cases doesn't save a new version
-    definition = validate_workflow(document, registry, caps, skills=lambda slug: latest_skill(session, slug))
+def queue_evaluation(session: Session, registry: ToolRegistry, caps: Caps, author: str, cases: list[Case],
+                     judges: tuple[str, ...] = ("fixed",)) -> list[int]:
+    """Save each judge's evaluation workflow (a new version only when it changed) and queue a run over `cases`, in
+    `judges` order. Every workflow is validated before anything is queued, so a missing judge skill queues nothing."""
     now = datetime.now(UTC)
-    version, _ = save_workflow(session, definition, author, now)
-    run_input = validate_run_input(definition, {"behaviours": [case.behaviour for case in cases]})
-    budget = min(definition.limits.token_budget, caps.max_token_budget)
-    return queue_run(session, version, run_input, started_by=author, token_budget=budget, now=now).id
+    definitions = [  # max_items fixed, so a subset of cases doesn't save a new version
+        validate_workflow(eval_workflow(max_items=caps.max_items, judge=judge), registry, caps,
+                          skills=lambda slug: latest_skill(session, slug))
+        for judge in judges
+    ]
+    run_ids = []
+    for definition in definitions:
+        version, _ = save_workflow(session, definition, author, now)
+        run_input = validate_run_input(definition, {"behaviours": [case.behaviour for case in cases]})
+        budget = min(definition.limits.token_budget, caps.max_token_budget)
+        run_ids.append(queue_run(session, version, run_input, started_by=author, token_budget=budget, now=now).id)
+    return run_ids
 
 
 @dataclass
@@ -121,10 +147,11 @@ def score(cases: list[Case], report: dict[str, Any]) -> Evaluation:
     return evaluation
 
 
-def format_evaluation(evaluation: Evaluation, run_id: int, tokens_used: int) -> str:
+def format_evaluation(evaluation: Evaluation, run_id: int, tokens_used: int, judge: str = "fixed") -> str:
     assessed = evaluation.assessed
     agreement = evaluation.agreement
-    lines = [f"Coverage judge evaluation, run {run_id}: {len(evaluation.results)} cases, {tokens_used} tokens."]
+    title = "Coverage judge evaluation" if judge == "fixed" else "Coverage judge evaluation (agent judge)"
+    lines = [f"{title}, run {run_id}: {len(evaluation.results)} cases, {tokens_used} tokens."]
     if agreement is None:
         lines.append("No case was assessed.")
     else:
@@ -152,4 +179,34 @@ def format_evaluation(evaluation: Evaluation, run_id: int, tokens_used: int) -> 
         lines.append("Agreed, but without an expected rule:")
         for result in missing:
             lines.append(f"  {result.case.id}: did not cite {', '.join(result.missing_rules)}")
+    return "\n".join(lines)
+
+
+def format_comparison(fixed: tuple[Evaluation, int], agent: tuple[Evaluation, int]) -> str:
+    """The fixed and agent judges side by side: agreement, tokens, and the cases where their verdicts differ."""
+    def agreement(evaluation: Evaluation) -> str:
+        assessed = evaluation.assessed
+        agreed = sum(result.agrees for result in assessed)
+        missing = len(evaluation.results) - len(assessed)
+        text = f"{agreed} of {len(assessed)}" if assessed else "none assessed"
+        return text + (f" ({missing} not assessed)" if missing and assessed else "")
+
+    (fixed_eval, fixed_tokens), (agent_eval, agent_tokens) = fixed, agent
+    lines = ["Fixed judge against agent judge:",
+             f"  agreement  fixed {agreement(fixed_eval)}, agent {agreement(agent_eval)}",
+             f"  tokens     fixed {fixed_tokens}, agent {agent_tokens}"]
+    by_case = {result.case.id: result for result in agent_eval.results}
+    differ = [(result, by_case[result.case.id]) for result in fixed_eval.results
+              if result.case.id in by_case and result.verdict != by_case[result.case.id].verdict]
+    if differ:
+        lines.append("Cases judged differently (* agrees with the expected verdict):")
+        for mine, theirs in differ:
+            lines.append(f"  {mine.case.id}: expected {mine.case.expected}; fixed {mine.verdict}{'*' * mine.agrees}, "
+                         f"agent {theirs.verdict}{'*' * theirs.agrees}")
+    else:
+        lines.append("Both judges gave every case the same verdict.")
+    if len(fixed_eval.assessed) < len(fixed_eval.results) or len(agent_eval.assessed) < len(agent_eval.results):
+        lines.append("Cases not assessed (a failed or refused judge call) are left out of agreement, not counted as "
+                     "disagreements. The fixed judge's calls fall back to another model on a refusal; the agent's "
+                     "turns do not.")
     return "\n".join(lines)

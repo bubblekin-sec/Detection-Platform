@@ -31,7 +31,7 @@ def seed_definitions(session: Session, registry: ToolRegistry, caps: Caps, autho
                 continue
             try:
                 if kind == "skill":
-                    save_skill(session, validate_skill(document, caps), author, now)
+                    save_skill(session, validate_skill(document, caps, registry), author, now)
                 else:
                     definition = validate_workflow(document, registry, caps, skills=lambda slug: latest_skill(session, slug))
                     save_workflow(session, definition, author, now)

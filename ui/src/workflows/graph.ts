@@ -5,7 +5,7 @@
  * longer ones loop round in lanes to the right. Pure: WorkflowGraph.tsx draws it with @xyflow/react.
  */
 
-import { allSteps, conditionText, KIND_TEXT, stepReferences, type StepDoc, type WorkflowDoc } from './definitions'
+import { allSteps, conditionText, KIND_TEXT, skillOf, stepReferences, type StepDoc, type WorkflowDoc } from './definitions'
 
 export const NODE_WIDTH = 240
 const LOOP_PAD = 14
@@ -20,7 +20,7 @@ export const INPUT_NODE = '$input'
 
 export interface GraphNode {
   id: string // the step id, or INPUT_NODE
-  kind: 'input' | 'tool' | 'skill' | 'for_each'
+  kind: 'input' | 'tool' | 'skill' | 'agent' | 'for_each'
   title: string
   subtitle: string
   when: string | null // the condition in words
@@ -49,13 +49,20 @@ export interface Graph {
   height: number
 }
 
+function nodeKind(step: StepDoc): 'tool' | 'skill' | 'agent' {
+  return step.type === 'skill' || step.type === 'agent' ? step.type : 'tool'
+}
+
 function stepHeight(step: StepDoc): number {
   return STEP_HEIGHT + (step.when ? WHEN_HEIGHT : 0)
 }
 
 function subtitle(step: StepDoc, skillLabel: (slug: string) => string): string {
   if (step.type === 'tool') return step.tool ?? 'no tool named'
-  if (step.type === 'skill') return step.skill ? skillLabel(step.skill) : 'no skill named'
+  if (step.type === 'skill' || step.type === 'agent') {
+    const skill = skillOf(step)
+    return skill ? skillLabel(skill) : 'no skill named'
+  }
   const items = step.items?.startsWith('$') ? step.items.slice(1).replace(/^steps\./, '') : step.items
   return `item in ${items ?? '?'} · up to ${step.max_items ?? 50}`
 }
@@ -100,7 +107,7 @@ export function graphOf(
       const childNodes = children.map((sub) => {
         parentOf.set(sub.id, step.id)
         const node: GraphNode = {
-          id: sub.id, kind: sub.type === 'skill' ? 'skill' : 'tool', title: sub.id, subtitle: subtitle(sub, skillLabel),
+          id: sub.id, kind: nodeKind(sub), title: sub.id, subtitle: subtitle(sub, skillLabel),
           when: sub.when ? conditionText(sub.when) : null, parent: step.id, x: LOOP_PAD, y: inner, width: NODE_WIDTH,
           height: stepHeight(sub), problems: problems[sub.id] ?? 0,
           ariaLabel: `${KIND_TEXT[sub.type] ?? sub.type} step ${sub.id} in ${step.id}${sub.when ? `, ${conditionText(sub.when).toLowerCase()}` : ''}`,
@@ -120,7 +127,7 @@ export function graphOf(
     } else {
       const height = stepHeight(step)
       nodes.push({
-        id: step.id, kind: step.type === 'skill' ? 'skill' : 'tool', title: step.id, subtitle: subtitle(step, skillLabel),
+        id: step.id, kind: nodeKind(step), title: step.id, subtitle: subtitle(step, skillLabel),
         when: step.when ? conditionText(step.when) : null, parent: null, x: 0, y, width: NODE_WIDTH + 2 * LOOP_PAD,
         height, problems: problems[step.id] ?? 0,
         ariaLabel: `${number}, ${KIND_TEXT[step.type] ?? step.type} step ${step.id}${step.when ? `, ${conditionText(step.when).toLowerCase()}` : ''}`,

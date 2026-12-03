@@ -22,6 +22,7 @@ function step(step_id: string, output: unknown, extra: Partial<WorkflowStep> = {
     reused_from: null,
     started_at: '2026-12-02T10:00:00Z',
     finished_at: '2026-12-02T10:00:02Z',
+    trace: null,
     ...extra,
   }
 }
@@ -212,6 +213,52 @@ describe('Coverage run page', () => {
     expect(window.location.pathname).toBe('/workflow-runs/32')
     expect(await screen.findByRole('link', { name: 'Re-run of #31' })).toHaveAttribute('href', '/workflow-runs/31')
     expect(api.calls.some((call) => call.route === 'POST /api/workflow-runs/31/rerun')).toBe(true)
+  })
+
+  it("lists an agent judge's tool calls and shows the rules its own searches found", async () => {
+    const searched = candidate('DET-0040', 'Rundll32 StartW export', 'text')
+    const trace = {
+      turns: 3,
+      stop: 'answered',
+      calls: [
+        { turn: 1, tool: 'draft_sigma_rule', input: { behaviour: 'x' }, status: 'refused', error: "Tool 'draft_sigma_rule' is not available to this step; available: catalog_candidates." },
+        { turn: 2, tool: 'catalog_candidates', input: { text: 'rundll32 StartW' }, status: 'ok', output: { candidates: [searched] } },
+      ],
+    }
+    const agentReport: CoverageReport = {
+      ...report,
+      behaviours: [
+        { ...report.behaviours[0], rules: [...report.behaviours[0].rules, { id: 'DET-0040', title: 'Rundll32 StartW export', query_language: 'kql', techniques: ['T1218.011'], coverage: 'full', reason: 'Export name.' }], candidates: 3 },
+        ...report.behaviours.slice(1),
+      ],
+    }
+    const assess = run31.steps[4].output as { items: { index: number }[] }
+    const agentRun: WorkflowRun = {
+      ...run31,
+      steps: run31.steps.map((s) =>
+        s.step_id === 'assess'
+          ? { ...s, output: { ...assess, items: assess.items.map((item) => (item.index === 0 ? { ...item, traces: { judge: trace } } : item)) } }
+          : s.step_id === 'report'
+            ? { ...s, output: agentReport }
+            : s,
+      ),
+    }
+    routes({ 'GET /api/workflow-runs/31': () => ({ status: 200, body: agentRun }) })
+    const user = userEvent.setup()
+    openRun()
+
+    const covered = (await screen.findByText('rundll32 runs a DLL from C:\\Users\\Public')).closest('li')!
+    await user.click(within(covered).getByRole('button', { name: /Details/ }))
+
+    expect(within(covered).getByRole('heading', { name: "Judge's tool calls (2)" })).toBeInTheDocument()
+    expect(within(covered).getByText('3 turns, answered.')).toBeInTheDocument()
+    const calls = within(within(covered).getByRole('list', { name: "Judge's tool calls" })).getAllByRole('listitem')
+    expect(calls.map((call) => call.textContent)).toEqual([
+      `draft_sigma_rule {"behaviour":"x"} → refused: not a tool this step may call: Tool 'draft_sigma_rule' is not available to this step; available: catalog_candidates.`,
+      'catalog_candidates {"text":"rundll32 StartW"} → 1 rule',
+    ])
+    const cited = within(covered).getByText('Export name.').closest('li')!
+    expect(within(cited).getByText('Show query')).toBeInTheDocument()
   })
 
   it('rolls the verdicts up by technique and links back to the behaviours', async () => {

@@ -4,30 +4,33 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 5 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
-queued, run, cancelled, inspected and re-run from their failed steps. Every saved version stays readable and runnable. A tool or skill step can carry a `when`
-condition. Built-in tools verify quotes, check ATT&CK technique ids, search a detection catalog and build a coverage
-report. Drafting rules for coverage gaps is the host's (see "Drafting rules"). Agent steps and the assistant tool set
-are not built yet (see "What is not here yet").
+Status: **slice 6 of 9.** Workflows of `tool`, `skill`, `agent` and `for_each` steps can be defined, validated,
+versioned, queued, run, cancelled, inspected and re-run from their failed steps. Every saved version stays readable
+and runnable. A tool, skill or agent step can carry a `when` condition. Built-in tools verify quotes, check ATT&CK
+technique ids, search a detection catalog and build a coverage report. An agent step runs a skill that may call tools,
+in a loop the engine owns, with turn and token limits (see "Agent steps"). Drafting rules for coverage gaps is the
+host's (see "Drafting rules"). The assistant tool set is not built yet (see "What is not here yet").
 
 ## What this package is
 
 A workflow is a JSON document: an ordered list of steps, with step inputs wired to the run's input or to earlier
 steps' outputs. A step either calls a registered **tool** (a Python function with pydantic input and output models)
 or a saved **skill** (instructions for one structured model call, with a JSON Schema subset for its input and output;
-`schemas.py`). The engine validates documents, stores them as immutable versions, queues runs (pinning the skill
+`schemas.py`). An **agent** step runs a skill that lists `allowed_tools`: the model may call those tools, one per
+turn, before it answers in the skill's output schema. The engine validates documents, stores them as immutable versions, queues runs (pinning the skill
 versions each uses), and executes them step by step, recording each step's output, error, token use and model.
 
 Two kinds of control flow, both in format version 1:
 
 - A `for_each` step (`{"id", "type": "for_each", "items": "<reference to a list>", "max_items": 50, "steps": [...]}`)
-  runs its tool and skill sub-steps once per item, in order. Inside it, `$item` (or `$item.<path>`) is the current
+  runs its tool, skill and agent sub-steps once per item, in order. Inside it, `$item` (or `$item.<path>`) is the current
   item, and `$steps.<sub-step id>.output` is that sub-step's output for the same item. Sub-steps can't nest another
   `for_each`. One item failing doesn't stop the others; its error is recorded and the step ends
   `partially_succeeded`. Its output is `{"items": [{"index", "item", "status", "error", "outputs": {<sub-step id>:
-  output}}], "succeeded", "failed"}`, and later steps use it as `$steps.<for_each id>.output.items`. More items than
+  output}}], "succeeded", "failed"}` (an item also has `"traces": {<sub-step id>: trace}` when an agent sub-step
+  ran), and later steps use it as `$steps.<for_each id>.output.items`. More items than
   `max_items` (a missing list counts as empty) fails the step.
-- `when` on a tool or skill step: `{"value": "<reference>", "in": [...]}` or `{"value": ..., "not_in": [...]}`, exactly
+- `when` on a tool, skill or agent step: `{"value": "<reference>", "in": [...]}` or `{"value": ..., "not_in": [...]}`, exactly
   one of the two. The step runs only if the value is (or isn't) one of the listed JSON values; `true` never equals
   `1`. A skipped step's output is `null`, so validation treats every reference to it as possibly null.
 
@@ -41,8 +44,9 @@ fails if any other import appears, including one from the host application.
 | `definitions.py` | The workflow and skill documents (format version 1) and the reference syntax |
 | `validation.py` | `validate_workflow`, `validate_skill`, `validate_run_input`, `Caps` (platform maximums), `Invalid` (list of `"field: message"`) |
 | `schemas.py` | The JSON Schema subset skills use, and pydantic models built from it |
-| `ports.py` | `ModelClient` and `CatalogProvider`: what the host implements |
-| `registry.py` | `ToolRegistry`, `Tool`, `ToolContext` (`record_tokens`), `ToolError` |
+| `ports.py` | `ModelClient` and `CatalogProvider`: what the host implements; the tool-calling types (`ToolSpec`, `ToolCall`, `ToolOutcome`, `AgentTurn`, `History`) |
+| `registry.py` | `ToolRegistry`, `Tool` (`for_agents`), `ToolContext` (`record_tokens`), `ToolError` |
+| `agent.py` | `run_agent`: an agent step's loop of model turns and tool calls, and its prompt framing (`AGENT_FRAME`) |
 | `builtin_tools.py` | `verify_quotes`, `check_techniques`, `catalog_candidates`, `coverage_report`; `register_builtin_tools` |
 | `coverage.py` | `coverage_report`: checks a judge's verdicts against the rules it was shown and rolls them up by technique |
 | `catalog.py` | `CatalogEntry`, `InMemoryCatalog`, `load_json_catalog` (technique and text search) |
@@ -60,7 +64,8 @@ fails if any other import appears, including one from the host application.
 2. **Create the tables.** The engine's tests build their tables from the scripts in `sql/`, so those are exactly what
    was tested.
    - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`,
-     `0012_workflow_skill_pins_and_step_model.py` and `0013_workflow_reruns.py`, set their `revision` and
+     `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py` and `0015_workflow_step_trace.py`
+     (0014 is the host's own), set their `revision` and
      `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
      `target_metadata` in the host's `env.py` (a list is accepted).
    - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
@@ -73,11 +78,16 @@ fails if any other import appears, including one from the host application.
      - Slice 3, both: `ALTER TABLE wf_runs ADD rerun_of INTEGER NULL;`,
        `ALTER TABLE wf_runs ADD CONSTRAINT fk_wf_runs_rerun_of FOREIGN KEY (rerun_of) REFERENCES wf_runs (id);` and
        `ALTER TABLE wf_step_results ADD reused_from INTEGER NULL;` (PostgreSQL also accepts `ADD COLUMN`).
+     - Slice 6, SQL Server: `ALTER TABLE wf_step_results ADD trace NVARCHAR(max) NULL;`
+     - Slice 6, PostgreSQL: `ALTER TABLE wf_step_results ADD COLUMN trace JSON;`
 3. **Register tools.** Build one `ToolRegistry` at start-up.
    - Call `register_builtin_tools(registry, catalog=..., attack=...)` (step 4 for the catalog).
    - Register the host's own tools. A tool is `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise
      `ToolError("message")` for a failure the user should read; any other exception is recorded as an internal error
-     without its message. Call `context.record_tokens(n)` for model tokens spent. Tools read and propose only: never
+     without its message. Call `context.record_tokens(n)` for model tokens spent. Pass `for_agents=True` to
+     `registry.tool(...)` only for a tool an agent may call (see "Agent steps"): it must be safe to call with whatever
+     arguments a model invents, read-only, and quick. The built-in `verify_quotes`, `check_techniques` and
+     `catalog_candidates` are; `coverage_report` is not. Tools read and propose only: never
      register one that approves, deploys or pushes. The source repository's `api/app/workflows/tools.py` (`get_article`)
      is an example; the seeded workflows need a `get_article` tool with that output shape.
 4. **Connect the detection catalog.** `load_json_catalog(path, map_entry=...)` reads a JSON list of entries;
@@ -91,11 +101,22 @@ fails if any other import appears, including one from the host application.
    `model_json_schema()` is the JSON Schema), validate the reply into `schema`, and raise `ModelError(message)` on
    failure (the message is shown to people). The source repository's `api/app/workflows/model.py` adapts its own
    client the same way. Never put credentials in the message.
+   For agent steps, also implement `call_tools(tier, system, user, history, tools, schema, final, max_tokens)` (its
+   docstring in `ports.py` is the contract). Without it, agent steps fail with "this runner's model client does not
+   support tool calling" and everything else runs. Map the engine's neutral types to the provider's: `ToolSpec` to a
+   tool definition, each `AgentTurn` in `history` to the provider's own assistant message (keep it in `native`; the
+   engine passes it back untouched and never stores it), and each tuple of `ToolOutcome` to tool-result messages
+   (`is_error` where the API has it). Ask for one tool call per turn and structured output in `schema`; with `final`,
+   set tool choice to "none". The source repository's `api/app/workflows/model.py` adapts two providers this way:
+   Anthropic (`app/llm/anthropic_client.py`) and any OpenAI-compatible endpoint such as Azure AI Foundry
+   (`app/llm/openai_client.py`). Forcing a "final answer" tool is not an option on every model (Claude Opus 5.5
+   rejects forced tool choice), which is why the answer is structured output instead.
 6. **Seed the built-in definitions.** Copy `api/app/workflows/seed/*.json` and `api/app/workflows/seed.py` from the
    source repository (or save the documents through the routes). Seeding adds only missing definitions, so edits made
    in the library survive later deploys.
 7. **Add HTTP routes** that call the engine. The source repository's `api/app/workflows/router.py` is a complete example:
-   - `PUT /api/skills/{slug}`: `validate_skill(document, caps)` then `store.save_skill`.
+   - `PUT /api/skills/{slug}`: `validate_skill(document, caps, registry)` then `store.save_skill`. Without the
+     registry, a skill that lists `allowed_tools` is refused, because its tools can't be checked.
    - `PUT /api/workflows/{slug}`: `validate_workflow(document, registry, caps, skills=lambda s: store.latest_skill(session, s))`
      then `store.save_workflow`. Return `Invalid.errors` as a 422 and `VersionConflict` as a 409.
    - `POST /api/workflows/{slug}/runs`: `validate_run_input`, then `store.queue_run` (it pins skill versions and
@@ -137,9 +158,10 @@ fails if any other import appears, including one from the host application.
    - A separate worker process is the durable choice. Any number of runners may share the queue: the claim locks the
      row and skips locked rows (`FOR UPDATE SKIP LOCKED` on PostgreSQL, `WITH (UPDLOCK, ROWLOCK, READPAST)` on
      SQL Server), and `tests/test_store.py` proves two runners never claim the same run on both databases.
-10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...)` for
-    validation (`max_steps` counts sub-steps; `max_items` bounds each `for_each`'s `max_items`, default 100), and the
-    same budget maximum when queueing.
+10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...,
+    max_turns=...)` for validation (`max_steps` counts sub-steps; `max_items` bounds each `for_each`'s `max_items`,
+    default 100; `max_turns` bounds an agent skill's `limits.max_turns`, default 10), and the same budget maximum when
+    queueing.
 11. **Run the engine's tests** against the host's database (below).
 
 ## Skills and prompt safety
@@ -155,6 +177,44 @@ fails if any other import appears, including one from the host application.
 - Tokens billed for an unusable reply (refusal, token limit, wrong shape) count too: raise `ModelError` with
   `input_tokens` and `output_tokens` when the provider reported them.
 - A skill's output is validated against its schema by the model client and again by the engine before it is stored.
+
+## Agent steps
+
+An agent skill is a skill with `allowed_tools` (at most 10 tool names) and two more limits, both required with tools
+and refused without them: `limits.max_turns` (at least 2, at most `Caps.max_turns`) counts model calls, the answer
+included, and `limits.max_step_tokens` limits every turn's input and output tokens together (plus what tools
+record). Both token limits are checked before each turn and cap that turn's reply, but not its input, so the turn
+that crosses `max_step_tokens` or the run budget can exceed it by that turn's input (the whole conversation so far).
+`max_output_tokens` is then per turn and may not exceed `max_step_tokens`. `Caps.max_turns` is checked when a skill is
+saved; lowering it later doesn't shorten skills already saved, which run with their own `max_turns`.
+
+In a `for_each`, a spent run budget stops the run before the `for_each` writes its output, so steps after it (a
+coverage report, say) don't run: size an agent's `max_step_tokens` so that items × that limit fits the budget. Validation refuses a tool the registry
+doesn't have, one not registered `for_agents`, and a skill step that names an agent skill (or an agent step that names
+a plain one). These fields are optional in format version 1, so earlier documents are unchanged.
+
+`agent.run_agent` runs the loop:
+
+- Each turn the model calls one allowed tool or answers in the output schema. On the last allowed turn it may not call
+  tools, so a step never makes more than `max_turns` model calls. No answer by then fails the step ("no answer within N
+  turns"); so does reaching `max_step_tokens`.
+- Calls are checked, never trusted. A tool outside the list is refused, invalid arguments are refused with the
+  validation errors, and a `ToolError` is reported; each goes back to the model as an error so it can correct itself.
+  Only an unexpected exception in a tool fails the step. A result over 60,000 characters goes back as an error asking
+  for a narrower call.
+- Tool results go back inside `<tool_result>` tags, escaped like skill input, and the framing (`AGENT_FRAME`) tells
+  the model they are data.
+- Before each turn the runner checks for a cancel request and records progress (so `stale_after` measures one turn,
+  not the whole step). A cancel or a spent run budget stops the run mid-step, not just between steps.
+- The step's `trace` (`wf_step_results.trace`, and the item's `traces` inside a `for_each`) records `turns`, why it
+  stopped (`answered`, `turn_limit`, `token_limit`, `budget`, `cancelled`, `failed`) and each call with its `turn`,
+  `tool`, `input`, `status` (`ok`, `error`, `invalid_input`, `refused`, `too_large`) and `output` or `error`. It is
+  written on failure too. A re-run copies a succeeded agent step with its trace.
+
+Use an agent step only where the tool calls depend on what the model finds; a fixed sequence of tool and skill steps
+is cheaper, reproducible and easier to review. The source repository measures one against the other: `cli
+eval-coverage --judge both` runs the coverage judge as a skill after one catalog search, and as an agent
+(`judge-coverage-agent`) that may search again, and compares their agreement with expected verdicts and their tokens.
 
 ## Run and step statuses
 
@@ -184,7 +244,9 @@ copy the same results and redo, and pay again for, what the first re-run already
 `coverage_report` turns a `for_each` that searched the catalog (`catalog_candidates`) and judged each behaviour (a
 skill like the source repository's `judge-coverage`) into a report. It calls no model. It:
 
-- drops any rule id the judge cited but was not shown for that behaviour (`dropped_rules`);
+- drops any rule id the judge cited but was not shown for that behaviour (`dropped_rules`). An agent judge was also
+  shown what its own successful tool calls returned: any call output with a `candidates` list, read from the item's
+  `traces`;
 - lowers a verdict the remaining rules don't support: `covered` needs a rule judged `full`, `partially_covered` at
   least one rule (`adjusted` says why);
 - marks a behaviour whose item failed `not_assessed`, with the error as its reason;
@@ -269,6 +331,5 @@ no system driver.
 
 Planned, in order, with the document format extended rather than changed:
 
-- Agent steps (tool calling with turn and token limits).
 - An assistant tool set: functions with JSON schemas that a chat assistant registers to draft and validate workflows.
 - Triggers other than manual, and export of definitions to files.

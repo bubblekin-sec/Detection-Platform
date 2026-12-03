@@ -61,6 +61,7 @@ CREATE TABLE wf_step_results (
 	tokens_used INTEGER NOT NULL, 
 	model VARCHAR(200), 
 	reused_from INTEGER, 
+	trace JSON, 
 	started_at TIMESTAMP WITH TIME ZONE NOT NULL, 
 	finished_at TIMESTAMP WITH TIME ZONE, 
 	CONSTRAINT pk_wf_step_results PRIMARY KEY (id), 

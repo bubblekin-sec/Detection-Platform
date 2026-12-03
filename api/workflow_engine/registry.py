@@ -39,6 +39,9 @@ class Tool:
     input_model: type[BaseModel]
     output_model: type[BaseModel]
     run: Callable[[Any, ToolContext], BaseModel]
+    # May an agent step's model call it? Opt-in: only tools that read (or check) and are safe to run with whatever
+    # input a model chooses. Never one that writes somewhere people rely on.
+    for_agents: bool = False
 
     def input_schema(self) -> dict[str, Any]:
         return self.input_model.model_json_schema()
@@ -57,11 +60,12 @@ class ToolRegistry:
         self._tools[tool.name] = tool
         return tool
 
-    def tool(self, *, name: str, description: str, input_model: type[BaseModel], output_model: type[BaseModel]):
+    def tool(self, *, name: str, description: str, input_model: type[BaseModel], output_model: type[BaseModel],
+             for_agents: bool = False):
         """Decorator form of `register`."""
 
         def decorate(run: Callable[[Any, ToolContext], BaseModel]) -> Callable[[Any, ToolContext], BaseModel]:
-            self.register(Tool(name, description, input_model, output_model, run))
+            self.register(Tool(name, description, input_model, output_model, run, for_agents))
             return run
 
         return decorate

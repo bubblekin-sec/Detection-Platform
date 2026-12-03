@@ -19,7 +19,8 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from workflow_engine import references
-from workflow_engine.definitions import ForEachStep, SkillDefinition, SkillStep, ToolStep, WorkflowDefinition
+from workflow_engine.agent import AgentFailed, AgentStopped, run_agent
+from workflow_engine.definitions import AgentStep, ForEachStep, SkillDefinition, SkillStep, ToolStep, WorkflowDefinition
 from workflow_engine.ports import ModelClient, ModelError
 from workflow_engine.quotes import escape_markup
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
@@ -39,7 +40,7 @@ def utcnow() -> datetime:
 
 @dataclass(frozen=True)
 class RunnerSettings:
-    # Must exceed the longest single step (a model call with its retries); there is no heartbeat inside a step yet.
+    # Must exceed the longest single model call with its retries (agent steps record progress before each turn).
     stale_after: timedelta = timedelta(minutes=30)
     # Optional: whether a runner id is still running. With it, a run whose runner died is failed by the next runner
     # at once (and can be cancelled), instead of after `stale_after`.
@@ -116,6 +117,19 @@ class _Owner:
             session.commit()
             return run.token_budget - run.tokens_used
 
+    def before_turn(self, step_id: str) -> tuple[str, str] | None:
+        """Inside an agent step, before each model turn: why the run must stop, or None. Records progress, so a long
+        agent step is not failed as stalled."""
+        with self.session_factory() as session:
+            run = session.get(Run, self.run_id)
+            if run.status != RUNNING or run.claimed_by != self.runner_id:
+                raise RunAbandoned
+            if run.cancel_requested:
+                return CANCELLED, f"Cancelled during step '{step_id}'."
+            self.update_run(session, heartbeat_at=self.clock())
+            session.commit()
+            return None
+
     def start_step(self, step_id: str, position: int, item_key: str = "") -> int:
         with self.session_factory() as session:
             result = StepResult(run_id=self.run_id, step_id=step_id, item_key=item_key, position=position,
@@ -136,18 +150,19 @@ class _Owner:
         self._record(step_id=step_id, item_key=item_key, position=position, status=SKIPPED, output=None)
 
     def copy_step(self, step_id: str, item_key: str, position: int, status: str, output: Any, model: str | None,
-                  source_run: int | None) -> None:
+                  trace: Any, source_run: int | None) -> None:
         self._record(step_id=step_id, item_key=item_key, position=position, status=status, output=output, model=model,
-                     reused_from=source_run)
+                     trace=trace, reused_from=source_run)
 
-    def end_step(self, result_id: int, status: str, output: Any, error: str | None, context: ToolContext) -> None:
+    def end_step(self, result_id: int, status: str, output: Any, error: str | None, context: ToolContext,
+                 trace: Any = None) -> None:
         with self.session_factory() as session:
             now = self.clock()
             self.update_run(session, tokens_used=Run.tokens_used + context.tokens_used, heartbeat_at=now)
             session.execute(
                 update(StepResult).where(StepResult.id == result_id)
                 .values(status=status, output=output, error=error, tokens_used=context.tokens_used,
-                        model=context.model, finished_at=now)
+                        model=context.model, trace=trace, finished_at=now)
             )
             session.commit()
 
@@ -186,9 +201,9 @@ class _Run:
     model: ModelClient | None
     skills: dict[str, SkillDefinition]
     run_input: dict[str, Any]
-    # From the run this one re-runs: (step id, item key) -> (status, output, model) of steps that succeeded or were
-    # skipped there. Empty for a first run.
-    reusable: dict[tuple[str, str], tuple[str, Any, str | None]]
+    # From the run this one re-runs: (step id, item key) -> (status, output, model, trace) of steps that succeeded or
+    # were skipped there. Empty for a first run.
+    reusable: dict[tuple[str, str], tuple[str, Any, str | None, Any]]
     source_run: int | None
 
 
@@ -202,7 +217,7 @@ def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -
                   for slug, version_id in (run.skill_versions or {}).items()}
         loops = {step.id for step in definition.steps if step.type == "for_each"}
         reusable = {} if run.rerun_of is None else {
-            (result.step_id, result.item_key): (result.status, result.output, result.model)
+            (result.step_id, result.item_key): (result.status, result.output, result.model, result.trace)
             for result in step_results(session, run.rerun_of)
             if result.status in (SUCCEEDED, SKIPPED) and result.step_id not in loops  # a for_each is always rebuilt
         }
@@ -216,7 +231,7 @@ def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -
                 output, executed, failed_items = _run_for_each(context, step, position, outputs, changed)
                 partial = partial or failed_items > 0
             else:
-                ok, output, executed = _run_call(context, step, position, "", outputs, _NO_ITEM, changed)
+                ok, output, executed, _ = _run_call(context, step, position, "", outputs, _NO_ITEM, changed)
                 if not ok:
                     raise _Stop(FAILED, f"Step '{step.id}' failed: {output}")
             changed = changed or executed
@@ -231,16 +246,17 @@ _NO_ITEM = object()
 
 
 def _run_call(
-    context: _Run, step: ToolStep | SkillStep, position: int, item_key: str, outputs: dict[str, Any], item: Any,
-    changed: bool,
-) -> tuple[bool, Any, bool]:
-    """Run (or reuse, or skip) one tool or skill step: (succeeded, output or error message, executed here)."""
+    context: _Run, step: ToolStep | SkillStep | AgentStep, position: int, item_key: str, outputs: dict[str, Any],
+    item: Any, changed: bool,
+) -> tuple[bool, Any, bool, Any]:
+    """Run (or reuse, or skip) one tool, skill or agent step: (succeeded, output or error message, executed here, the
+    agent step's trace or None)."""
     owner = context.owner
     reused = None if changed else context.reusable.get((step.id, item_key))
     if reused is not None:
-        status, output, model = reused
-        owner.copy_step(step.id, item_key, position, status, output, model, context.source_run)
-        return True, output, False
+        status, output, model, trace = reused
+        owner.copy_step(step.id, item_key, position, status, output, model, trace, context.source_run)
+        return True, output, False, trace
     allowance = owner.before_step(step.id)
     if isinstance(allowance, tuple):
         raise _Stop(*allowance)
@@ -248,20 +264,37 @@ def _run_call(
         lambda value: references.resolve(value, context.run_input, outputs, item))
     if step.when is not None and not step.when.holds(resolve(step.when.value)):
         owner.skip_step(step.id, item_key, position)
-        return True, None, True
+        return True, None, True, None
     result_id = owner.start_step(step.id, position, item_key)
     tool_context = ToolContext(run_id=owner.run_id, step_id=step.id)
+    trace: dict[str, Any] | None = {} if step.type == "agent" else None
     try:
         given = {field: resolve(value) for field, value in step.input.items()}
         if step.type == "tool":
             output = _run_tool(context.registry, step.tool, given, tool_context)
-        else:
+        elif step.type == "skill":
             output = _run_skill(context.model, context.skills.get(step.skill), step.skill, given, tool_context, allowance)
-    except (StepFailed, references.InvalidReference) as failure:
-        owner.end_step(result_id, FAILED, None, str(failure), tool_context)
-        return False, str(failure), True
-    owner.end_step(result_id, SUCCEEDED, output, None, tool_context)
-    return True, output, True
+        else:
+            output = _run_agent(context, step, given, tool_context, allowance, trace)
+    except (StepFailed, AgentFailed, references.InvalidReference) as failure:
+        owner.end_step(result_id, FAILED, None, str(failure), tool_context, trace or None)
+        return False, str(failure), True, trace or None
+    except AgentStopped as stop:  # cancelled or out of budget mid-step: the step fails and the run stops
+        owner.end_step(result_id, FAILED, None, stop.error, tool_context, trace or None)
+        raise _Stop(stop.status, stop.error) from None
+    owner.end_step(result_id, SUCCEEDED, output, None, tool_context, trace)
+    return True, output, True, trace
+
+
+def _run_agent(context: _Run, step: AgentStep, given: dict[str, Any], tool_context: ToolContext, allowance: int,
+               trace: dict[str, Any]) -> Any:
+    if context.model is None:
+        raise StepFailed("no model is configured for this runner")
+    skill = context.skills.get(step.skill)
+    if skill is None:
+        raise StepFailed(f"skill '{step.skill}' was not pinned when this run was queued")
+    return run_agent(context.model, skill, context.registry, given, tool_context, allowance,
+                     lambda: context.owner.before_turn(step.id), trace, render_skill_input)
 
 
 def _run_for_each(
@@ -288,17 +321,22 @@ def _run_for_each(
         raise _Stop(FAILED, f"Step '{step.id}' failed: {problem}")
     results, executed_any = [], False
     for index, item in enumerate(items):
-        item_outputs, produced = dict(outputs), {}
+        item_outputs, produced, traces = dict(outputs), {}, {}
         status, error, item_changed = SUCCEEDED, None, changed
         for sub in step.steps:
-            ok, output, executed = _run_call(context, sub, position, str(index), item_outputs, item, item_changed)
+            ok, output, executed, trace = _run_call(context, sub, position, str(index), item_outputs, item, item_changed)
             item_changed = item_changed or executed
             executed_any = executed_any or executed
+            if trace is not None:
+                traces[sub.id] = trace
             if not ok:
                 status, error = FAILED, f"Step '{sub.id}' failed: {output}"
                 break
             item_outputs[sub.id] = produced[sub.id] = output
-        results.append({"index": index, "item": item, "status": status, "error": error, "outputs": produced})
+        result = {"index": index, "item": item, "status": status, "error": error, "outputs": produced}
+        if traces:  # agent sub-steps: what each called, e.g. for a report on what the agent was shown
+            result["traces"] = traces
+        results.append(result)
     failed = sum(1 for result in results if result["status"] == FAILED)
     output = {"items": results, "succeeded": len(results) - failed, "failed": failed}
     owner.end_step(result_id, PARTIALLY_SUCCEEDED if failed else SUCCEEDED, output, None, tool_context)

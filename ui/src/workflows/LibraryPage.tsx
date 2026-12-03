@@ -154,7 +154,10 @@ function DefinitionTable({
                     </>
                   ) : (
                     <>
-                      <td className="library-optional">{entry.model_tier ? TIER_TEXT[entry.model_tier] : ''}</td>
+                      <td className="library-optional">
+                        {entry.model_tier ? TIER_TEXT[entry.model_tier] : ''}
+                        {entry.allowed_tools?.length ? <span className="muted"> · agent</span> : null}
+                      </td>
                       <td className="library-optional">
                         {entry.used_by?.length
                           ? entry.used_by.map((slug, index) => (

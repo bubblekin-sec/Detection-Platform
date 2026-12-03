@@ -41,6 +41,28 @@ class ScriptedLLM:
         self.queued: dict[str, list] = {}
         self.defaults: dict[str, object] = {}
         self.calls: list[dict] = []
+        self.tool_turns: list = []  # replies to complete_with_tools, in order
+
+    def queue_tool_turns(self, *turns) -> None:
+        """Each turn: a list of (tool name, arguments) the model calls, a dict answer, or an exception to raise."""
+        self.tool_turns.extend(turns)
+
+    def complete_with_tools(self, *, model, system, user, history, tools, schema, final=False, effort=None,
+                            max_tokens=16000):
+        from app.llm.client import LLMToolCall, LLMToolTurn, LLMUsage
+
+        self.calls.append({"model": model, "system": system, "user": user, "schema": schema.__name__,
+                           "tools": [tool.name for tool in tools], "final": final, "history": len(history)})
+        if not self.tool_turns:
+            raise AssertionError("ScriptedLLM has no queued tool turn")
+        reply = self.tool_turns.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        usage = LLMUsage(input_tokens=1000, output_tokens=100, cache_read_tokens=0)
+        if isinstance(reply, list):
+            calls = tuple(LLMToolCall(f"call_{len(self.calls)}_{i}", name, args) for i, (name, args) in enumerate(reply))
+            return LLMToolTurn(calls=calls, answer=None, model=model, usage=usage, native={"turn": len(self.calls)})
+        return LLMToolTurn(calls=(), answer=schema.model_validate(reply), model=model, usage=usage)
 
     def default(self, schema: type | str, output) -> None:
         """Output returned whenever nothing is queued for this schema."""
