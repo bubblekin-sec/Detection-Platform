@@ -183,7 +183,8 @@ describe('Coverage run page', () => {
 
     expect(await screen.findByRole('heading', { name: 'Coverage: Operation Paper Lantern', level: 1 })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '← Operation Paper Lantern' })).toHaveAttribute('href', '/articles/10')
-    expect(screen.getByText(/article-coverage v1 · run #31 · Finished with errors · 1 min 05 s · 52,000 of 400,000 tokens/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'article-coverage v1' })).toHaveAttribute('href', '/library/workflows/article-coverage/versions/1')
+    expect(screen.getByText(/run #31 · Finished with errors · 1 min 05 s · 52,000 of 400,000 tokens/)).toBeInTheDocument()
 
     const groups = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
     expect(groups).toEqual(['Not covered (1)', 'Not assessed (1)', 'Covered (1)'])
@@ -338,5 +339,27 @@ describe('Coverage run page', () => {
     // a run is re-run only once: carry on from the newer one
     expect(screen.getByText(/Continue from the newer run\./)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry failed steps' })).not.toBeInTheDocument()
+  })
+
+  it('shows another workflow’s run by its name and its final output, linked to the version that ran', async () => {
+    const other: WorkflowRun = {
+      ...run31,
+      id: 52,
+      workflow: 'article-behaviours',
+      workflow_version: 3,
+      status: 'succeeded',
+      steps: [run31.steps[0], step('extract', { behaviours: [{ summary: 'Rundll32 from Public' }] })],
+    }
+    routes({
+      'GET /api/workflow-runs/52': () => ({ status: 200, body: other }),
+      'GET /api/workflow-runs?workflow=article-behaviours&article_id=10': () => ({ status: 200, body: [other] }),
+    })
+    openRun('/workflow-runs/52')
+
+    expect(await screen.findByRole('heading', { name: 'article-behaviours: run #52', level: 1 })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'article-behaviours v3' })).toHaveAttribute('href', '/library/workflows/article-behaviours/versions/3')
+    const output = screen.getByRole('region', { name: /^Output of / })
+    expect(output).toHaveTextContent('"summary": "Rundll32 from Public"')
+    expect(screen.queryByText(/gaps/i)).not.toBeInTheDocument()
   })
 })

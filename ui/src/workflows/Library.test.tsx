@@ -1,0 +1,359 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { App } from '../App'
+import type { DefinitionSummary, DefinitionVersion, WorkflowRun } from '../api'
+import { fakeApi } from '../test/fakeApi'
+// A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
+import seed from './fixtures/article-coverage.workflow.json?raw'
+
+afterEach(() => {
+  window.history.pushState(null, '', '/')
+  vi.restoreAllMocks()
+})
+
+const coverage = JSON.parse(seed) as Record<string, unknown>
+const counts = { pending_review: 0, approved: 0, rejected: 0 }
+
+const workflowSummary: DefinitionSummary = {
+  slug: 'article-coverage', name: 'Article coverage', description: 'Checks coverage and drafts rules for gaps.',
+  latest_version: 4, updated_at: '2026-12-02T14:02:00Z', author: 'local',
+  inputs: [{ name: 'article_id', type: 'integer' }], steps: 7, loops: 2, model_tier: null, used_by: null,
+}
+const skill = (slug: string, tier: 'fast' | 'strong', usedBy: string[]): DefinitionSummary => ({
+  slug, name: slug.replace('-', ' '), description: `The ${slug} skill.`, latest_version: 2, updated_at: '2026-12-01T09:00:00Z',
+  author: 'local', inputs: null, steps: null, loops: null, model_tier: tier, used_by: usedBy,
+})
+const skills = [skill('draft-sigma-rule', 'strong', ['article-coverage']), skill('judge-coverage', 'strong', ['article-coverage']), skill('unused-skill', 'fast', [])]
+
+const version = (number: number, document = coverage): DefinitionVersion => ({
+  slug: 'article-coverage', name: 'Article coverage', version: number, author: 'local', created_at: '2026-12-02T14:02:00Z', document,
+})
+const versions = [4, 3, 2, 1].map((number) => ({ version: number, author: 'local', created_at: '2026-12-02T14:02:00Z' }))
+
+function routes(extra: Parameters<typeof fakeApi>[0] = {}) {
+  return fakeApi({
+    'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+    'GET /api/workflows': () => ({ status: 200, body: [workflowSummary] }),
+    'GET /api/skills': () => ({ status: 200, body: skills }),
+    'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4) }),
+    'GET /api/workflows/article-coverage/versions': () => ({ status: 200, body: versions }),
+    'GET /api/workflows/article-coverage/versions/1': () => ({ status: 200, body: version(1) }),
+    ...extra,
+  })
+}
+
+function open(path: string) {
+  window.history.pushState(null, '', path)
+  return render(<App />)
+}
+
+describe('Library list', () => {
+  it('lists workflows and skills, filters in the URL and opens an entry', async () => {
+    routes()
+    const user = userEvent.setup()
+    open('/library')
+
+    expect(await screen.findByRole('heading', { name: 'Workflows (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('aria-current', 'page')
+    const row = screen.getByRole('link', { name: 'Article coverage' }).closest('tr')!
+    expect(row).toHaveTextContent('article_id: integer')
+    expect(row).toHaveTextContent('7 · 2 loops')
+    expect(row).toHaveTextContent('v4')
+    const unused = screen.getByRole('link', { name: 'unused skill' }).closest('tr')!
+    expect(unused).toHaveTextContent('fast model')
+    expect(unused).toHaveTextContent('None')
+
+    await user.type(screen.getByLabelText('Filter'), 'judge')
+    expect(window.location.search).toBe('?q=judge')
+    expect(screen.queryByRole('heading', { name: /Workflows/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Skills (1)' })).toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText('Filter'))
+    await user.click(screen.getByRole('link', { name: 'Article coverage' }))
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage')
+    expect(await screen.findByRole('heading', { name: 'Article coverage', level: 1 })).toBeInTheDocument()
+  })
+
+  it('says how to add the built-in definitions to an empty library', async () => {
+    routes({ 'GET /api/workflows': () => ({ status: 200, body: [] }), 'GET /api/skills': () => ({ status: 200, body: [] }) })
+    open('/library')
+
+    expect(await screen.findByText(/seed-workflows/)).toBeInTheDocument()
+  })
+})
+
+describe('Workflow page', () => {
+  it('shows the graph and the selected step’s wiring', async () => {
+    routes()
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage')
+
+    expect(await screen.findByText(/v4 \(latest\)/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Graph' })).toHaveAttribute('aria-current', 'page')
+    const graph = await screen.findByLabelText(/Graph of Article coverage/)
+    expect(within(graph).getByText('judge')).toBeInTheDocument()
+    expect(within(graph).getAllByText('Only when existing.output.needed is true')).toHaveLength(3) // write, check, save
+    expect(within(graph).getByText('judge-coverage v2 · strong model')).toBeInTheDocument()
+
+    await user.click(within(graph).getByText('judge'))
+    const panel = await screen.findByRole('complementary', { name: 'Step judge' })
+    expect(within(panel).getByText('item')).toBeInTheDocument() // behaviour <- $item, as a chip
+    await user.click(within(panel).getByRole('button', { name: 'candidates.output.candidates' }))
+    expect(screen.getByRole('complementary', { name: 'Step candidates' })).toHaveFocus() // not lost with the button
+
+    const node = within(graph).getByText('report').closest<HTMLElement>('.react-flow__node')!
+    node.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('complementary', { name: 'Step report' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('complementary', { name: 'Workflow details' })).toBeInTheDocument()
+  })
+
+  it('names the steps when a version no longer fits its skills, and runs the version on screen', async () => {
+    const api = routes({
+      'POST /api/workflows/article-coverage/runs': () => ({
+        status: 409,
+        body: {
+          detail: {
+            errors: [
+              "Version 4 of 'article-coverage' no longer fits the current skills or tools; save a corrected version to run it.",
+              'steps.4.steps.1.input.candidates: is not an input of skill judge-coverage',
+            ],
+          },
+        },
+      }),
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage')
+
+    await user.click(await screen.findByRole('button', { name: 'Run' }))
+    await user.type(screen.getByLabelText('article_id'), '12')
+    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('assess › judge › input.candidates: is not an input of skill judge-coverage')
+    expect(within(alert).getByRole('button', { name: 'Open in editor' })).toBeInTheDocument()
+    // "Run" on the latest version queues that version, not whatever is latest by the time of the click
+    expect(api.calls.find((call) => call.route.startsWith('POST'))?.body).toEqual({ input: { article_id: 12 }, version: 4 })
+  })
+
+  it('shows the JSON and the version history, and an earlier version read-only', async () => {
+    routes()
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage?view=history')
+
+    const history = await screen.findByRole('table')
+    expect(within(history).getAllByRole('row')).toHaveLength(5)
+    await user.click(within(history).getByRole('link', { name: 'v1' }))
+
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage/versions/1')
+    expect(await screen.findByText(/You're viewing version 1 of 4/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Edit from this version' })).toHaveAttribute(
+      'href',
+      '/library/workflows/article-coverage/edit?from=1',
+    )
+    await user.click(screen.getByRole('link', { name: 'JSON' }))
+    expect(window.location.search).toBe('?view=json')
+    expect(screen.getByLabelText('Definition JSON')).toHaveTextContent('"slug": "article-coverage"')
+  })
+
+  it('runs an earlier version with its inputs and opens the run', async () => {
+    const run = { id: 77, workflow: 'article-coverage', workflow_version: 1, status: 'queued', steps: [] } as unknown as WorkflowRun
+    const api = routes({
+      'POST /api/workflows/article-coverage/runs': (body) =>
+        (body as { input: { article_id: number } }).input.article_id === 404
+          ? { status: 422, body: { detail: { errors: ['input.article_id: Article 404 not found'] } } }
+          : { status: 202, body: run },
+      'GET /api/workflow-runs/77': () => ({ status: 200, body: { ...run, input: {}, steps: [], token_budget: 1, tokens_used: 0 } }),
+      'GET /api/workflow-runs?workflow=article-coverage&article_id=12': () => ({ status: 200, body: [] }),
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 1, running: 0, orphaned: 0 } }),
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/versions/1')
+
+    await user.click(await screen.findByRole('button', { name: 'Run v1' }))
+    const field = screen.getByLabelText('article_id')
+    await user.type(field, 'abc')
+    await user.click(screen.getByRole('button', { name: 'Queue a run of v1' }))
+    expect(screen.getByText('Enter a whole number.')).toBeInTheDocument()
+    expect(api.calls.some((call) => call.route.startsWith('POST'))).toBe(false)
+
+    await user.clear(field)
+    await user.type(field, '404')
+    await user.click(screen.getByRole('button', { name: 'Queue a run of v1' }))
+    expect(await screen.findByText('Article 404 not found')).toBeInTheDocument()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+
+    await user.clear(field)
+    await user.type(field, '12')
+    await user.click(screen.getByRole('button', { name: 'Queue a run of v1' }))
+    expect(api.calls.filter((call) => call.route.startsWith('POST')).at(-1)?.body).toEqual({ input: { article_id: 12 }, version: 1 })
+    expect(window.location.pathname).toBe('/workflow-runs/77')
+  })
+
+  it('says when a version does not exist', async () => {
+    routes({
+      'GET /api/workflows/article-coverage/versions/9': () => ({
+        status: 404,
+        body: { detail: { errors: ["Workflow 'article-coverage' has no version 9; the latest is version 4."] } },
+      }),
+    })
+    open('/library/workflows/article-coverage/versions/9')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('has no version 9; the latest is version 4.')
+    expect(screen.getByRole('link', { name: 'Go to the latest version' })).toBeInTheDocument()
+  })
+})
+
+describe('Skill page', () => {
+  it('shows the instructions as text, the schemas as fields and which workflows use it', async () => {
+    const document = {
+      slug: 'judge-coverage', name: 'Judge coverage', description: 'Decides coverage.', model_tier: 'strong',
+      instructions: 'First paragraph.\n\nSecond paragraph.', limits: { max_output_tokens: 3000 },
+      input_schema: { type: 'object', required: ['behaviour'], properties: { behaviour: { type: 'object' } } },
+      output_schema: { type: 'object', properties: { verdict: { type: 'string', enum: ['covered', 'not_covered'] } } },
+    }
+    routes({
+      'GET /api/skills/judge-coverage': () => ({ status: 200, body: { ...version(2, document), slug: 'judge-coverage', name: 'Judge coverage' } }),
+      'GET /api/skills/judge-coverage/versions': () => ({ status: 200, body: versions.slice(2) }),
+    })
+    open('/library/skills/judge-coverage')
+
+    expect(await screen.findByText(/First paragraph\.\s+Second paragraph\./)).toBeInTheDocument()
+    expect(screen.queryByText(/\\n/)).not.toBeInTheDocument()
+    expect(screen.getByText('strong model · up to 3,000 output tokens')).toBeInTheDocument()
+    expect(screen.getByText('verdict').closest('li')).toHaveTextContent('one of covered, not_covered')
+    expect(screen.getByText('behaviour').closest('li')).toHaveTextContent('required')
+    expect(screen.getByRole('link', { name: 'article-coverage' })).toBeInTheDocument()
+  })
+})
+
+describe('Definition editor', () => {
+  it('puts problems on the line that caused them, saves a new version and says so', async () => {
+    let saves = 0
+    const api = routes({
+      'PUT /api/workflows/article-coverage': () =>
+        ++saves === 1
+          ? { status: 422, body: { detail: { errors: ['steps.4.steps.1.input.candidates: expected list, got string', 'limits.nope: Extra inputs are not permitted'] } } }
+          : { status: 201, body: version(5) },
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/edit')
+
+    const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.type(text, ' ')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    const heading = await screen.findByRole('heading', { name: '2 problems. Nothing was saved.' })
+    expect(heading).toHaveFocus()
+    const first = screen.getByText('assess › judge › input.candidates').closest('li')!
+    expect(first).toHaveTextContent('expected list, got string')
+    await user.click(within(first).getByRole('button', { name: /^Line \d+$/ }))
+    expect(text).toHaveFocus()
+    expect(text.value.slice(text.selectionStart, text.selectionEnd).trim()).toBe('"candidates": "$steps.candidates.output.candidates"')
+    expect(screen.getByText('limits.nope').closest('li')).toHaveTextContent('(missing)')
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage')
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved as version 5.')
+    expect(api.calls.filter((call) => call.route.startsWith('PUT'))).toHaveLength(2)
+  })
+
+  it('reports a syntax error without asking the API, and an unchanged save', async () => {
+    const api = routes({ 'PUT /api/workflows/article-coverage': () => ({ status: 200, body: version(4) }) })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/edit')
+
+    const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
+    const original = text.value
+    fireEvent.change(text, { target: { value: `${original}x` } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('heading', { name: '1 problem. Nothing was saved.' })).toHaveFocus()
+    const problem = screen.getByText('Not valid JSON: unexpected text after the end of the document.').closest('li')!
+    await user.click(within(problem).getByRole('button', { name: /^Line \d+$/ }))
+    expect(text).toHaveFocus()
+    expect(text.value.slice(text.selectionStart, text.selectionEnd)).toBe('}x') // the line with the problem is selected
+    expect(api.calls.some((call) => call.route.startsWith('PUT'))).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: 'Format JSON' })) // still broken: nothing changes
+    expect(text.value).toBe(`${original}x`)
+    fireEvent.change(text, { target: { value: `${original} ` } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('No changes: identical to version 4, so nothing was saved.')
+  })
+
+  it('keeps an unsaved edit when the graph preview cannot draw it', async () => {
+    routes()
+    open('/library/workflows/article-coverage/edit')
+
+    const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
+    expect(await screen.findByLabelText(/Graph of Article coverage/)).toBeInTheDocument()
+    const broken = JSON.stringify({ ...coverage, steps: {} }, null, 2)
+    vi.spyOn(console, 'error').mockImplementation(() => {}) // React reports the caught render error
+    fireEvent.change(text, { target: { value: broken } })
+
+    expect(await screen.findByText(/The graph can't be drawn until each step has the right shape/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Definition (JSON)')).toHaveValue(broken)
+
+    fireEvent.change(text, { target: { value: JSON.stringify(coverage, null, 2) } }) // fixed: drawn again
+    expect(await screen.findByLabelText(/Graph of Article coverage/)).toBeInTheDocument()
+  })
+
+  it('saves an earlier version unchanged as the newest', async () => {
+    const api = routes({ 'PUT /api/workflows/article-coverage': () => ({ status: 201, body: version(5) }) })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/edit?from=1')
+
+    expect(await screen.findByText(/You're editing version 1; the latest is version 4/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved as version 5.')
+    expect(api.calls.filter((call) => call.route.startsWith('PUT'))).toHaveLength(1)
+  })
+
+  it('asks before Back leaves an unsaved edit, and stays when told to', async () => {
+    routes()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/edit')
+
+    await user.type(await screen.findByLabelText('Definition (JSON)'), ' ')
+    act(() => {
+      window.history.replaceState(null, '', '/library') // what Back does to the URL before the page hears of it
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(confirm).toHaveBeenCalled()
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage/edit')
+    expect(screen.getByLabelText('Definition (JSON)')).toBeInTheDocument()
+  })
+
+  it('asks before leaving an unsaved edit, and stays when told to', async () => {
+    routes()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage/edit')
+
+    await user.type(await screen.findByLabelText('Definition (JSON)'), ' ')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+
+    expect(confirm).toHaveBeenCalledWith('Discard your unsaved edit of article-coverage?')
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage/edit')
+  })
+
+  it('edits a skill’s instructions as text and refuses a new slug that already exists', async () => {
+    routes({ 'GET /api/skills/new-skill': () => ({ status: 200, body: version(1) }) })
+    const user = userEvent.setup()
+    open('/library/new/skill')
+
+    const instructions = await screen.findByLabelText('Instructions')
+    expect(instructions).toHaveValue('Say what the model should do with its input, and what to return.')
+    expect(screen.getByLabelText('Everything else (JSON)')).not.toHaveValue(expect.stringContaining('instructions'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText("'new-skill' already exists: open it to edit it, or choose another slug.")).toBeInTheDocument()
+  })
+})

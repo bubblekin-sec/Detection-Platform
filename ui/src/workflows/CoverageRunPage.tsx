@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 
 import {
+  COVERAGE_WORKFLOW,
   listRules,
   listWorkflowRuns,
   type CoverageReport,
@@ -9,7 +10,7 @@ import {
   type WorkflowRun,
   type WorkflowStep,
 } from '../api'
-import { followLink, reveal } from '../routes'
+import { definitionHref, followLink, reveal } from '../routes'
 import { RULE_STATUS_LABELS } from '../labels'
 import { WorkerBanners } from '../RunSections'
 import {
@@ -75,6 +76,7 @@ export function CoverageRunPage({
   onViewChange,
   onOpenArticle,
   onOpenRun,
+  onNavigate,
   pollMs,
 }: {
   id: number
@@ -82,6 +84,7 @@ export function CoverageRunPage({
   onViewChange: (view: CoverageView) => void
   onOpenArticle: OpenArticle
   onOpenRun: (runId: number) => void
+  onNavigate?: (href: string) => void // to the workflow version in the library
   pollMs?: number
 }) {
   const state = useWorkflowRun(id, pollMs)
@@ -167,8 +170,10 @@ export function CoverageRunPage({
   const title = articleTitle(run)
   const report = reportOf(run)
   const fixes = corrections(run)
+  // The page reads the coverage report; other workflows get their steps and final output.
+  const isCoverage = report !== undefined || run.workflow === COVERAGE_WORKFLOW
+  const versionHref = definitionHref('workflow', run.workflow, { version: run.workflow_version })
   const meta = [
-    `${run.workflow} v${run.workflow_version}`,
     `run #${run.id}`,
     RUN_STATUS_TEXT[run.status],
     duration(run.started_at, run.finished_at),
@@ -184,8 +189,12 @@ export function CoverageRunPage({
       )}
       <header className="coverage-header">
         <div>
-          <h1>Coverage: {title}</h1>
+          <h1>{isCoverage ? `Coverage: ${title}` : `${run.workflow}: run #${run.id}`}</h1>
           <p className="muted small">
+            <a href={versionHref} onClick={(event) => onNavigate && followLink(event, () => onNavigate(versionHref))}>
+              {run.workflow} v{run.workflow_version}
+            </a>
+            {' · '}
             {meta.join(' · ')}
             {run.rerun_of !== null && (
               <>
@@ -284,8 +293,21 @@ export function CoverageRunPage({
         </>
       )}
 
+      {!isCoverage && <FinalOutput run={run} />}
       <RunSteps run={run} open={!report} />
     </article>
+  )
+}
+
+/** A run of a workflow other than the coverage check: the output of its last top-level step that finished. */
+function FinalOutput({ run }: { run: WorkflowRun }) {
+  const last = run.steps.filter((step) => step.item_key === '' && step.status === 'succeeded').at(-1)
+  if (!last) return null
+  return (
+    <section aria-labelledby="final-output">
+      <h2 id="final-output">Output of {stepLabel(last.step_id).toLowerCase()}</h2>
+      <pre className="code-block">{JSON.stringify(last.output, null, 2)}</pre>
+    </section>
   )
 }
 

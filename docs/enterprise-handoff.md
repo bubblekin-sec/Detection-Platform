@@ -79,13 +79,14 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-02): slice 4 of 9.** Workflows of tool, skill (model) and `for_each` steps, with `when`
+**Status (2026-12-02): slice 5 of 9.** Workflows of tool, skill (model) and `for_each` steps, with `when`
 conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their failed steps
 through the API. The seeded `article-behaviours` workflow extracts an article's detectable behaviours with verified
 quotes and checked ATT&CK ids; `article-coverage` also judges each behaviour against the detection catalog, reports
 coverage by behaviour and by technique, and drafts a Sigma rule (with its Defender KQL) for each gap, pending in
 Review. The UI has a coverage run page (`ui/src/workflows/`), started from the article page, showing each gap's
-draft. The step-by-step instructions are in
+draft, and a library (`/library`) that lists workflows and skills, draws a workflow as a read-only graph, keeps every
+version viewable and runnable, and edits definitions as JSON with problems placed on their lines. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
 tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
@@ -95,7 +96,7 @@ tables below that don't exist yet belong to later slices; the status line of the
 | --- | --- |
 | `api/workflow_engine/` | Copy unchanged. It imports nothing from `api/app/`. If a change seems necessary, the need belongs in an adapter. |
 | `api/app/workflows/` | Read as worked examples, then write the enterprise equivalents. These are this repository's adapters, tools and routes. `drafts.py` (gap drafting) also uses `api/app/detection/` (`rules.py`, `sigma.py`, `kql.py`, `kql_schema.py`, `lint.py`), `app/rules/duplicates.py`, `app/pipeline/rule_generation.py` (`converted_query`, `rule_level`, `sigma_digest`) and `app/models.py` (`Article`, `DetectionRule`): the enterprise's own rule validation, conversion and storage replace them. |
-| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run calls and types, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*` and `.run-step*` styles and `--partial` tokens in `ui/src/index.css`. The canvas (slice 8) will add `@xyflow/react`. |
+| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run and definition calls and types, `ApiError.byField`, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`, `definitionHref`, and the leave guard `setLeaveGuard`/`mayLeave` that `App.tsx` checks before navigating), `ui/src/format.ts` (`formatDate`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*`, `.run-step*`, `.library-*`, `.step-*`, `.editor-*` and `.problems*` styles and `--partial` tokens in `ui/src/index.css`. The graph uses `@xyflow/react` (MIT), imported only by `WorkflowGraph.tsx` and loaded lazily; the canvas (slice 8) builds on it. `fixtures/` is a copy of a seeded workflow for the UI tests. |
 | Everything else | Not part of this feature. |
 
 ### Adapters to write

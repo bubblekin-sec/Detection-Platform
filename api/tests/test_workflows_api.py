@@ -8,7 +8,7 @@ from sqlalchemy import update
 from app import worker
 from app.models import Article, Source
 from app.pipeline.workers import register
-from workflow_engine.store import Run
+from workflow_engine.store import DefinitionVersion, Run
 
 TWO_STEPS = {
     "name": "Article twice",
@@ -85,9 +85,56 @@ def test_saving_again_versions_only_real_changes(db_client, db_session):
     assert db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "name": "Renamed"}).status_code == 201
 
     assert db_client.get("/api/workflows").json()[0] | {"updated_at": None} == {
-        "slug": "article-twice", "name": "Renamed", "latest_version": 2, "updated_at": None,
+        "slug": "article-twice", "name": "Renamed", "description": "", "latest_version": 2, "updated_at": None,
+        "author": "local", "inputs": [{"name": "article_id", "type": "integer"}], "steps": 2, "loops": 0,
+        "model_tier": None, "used_by": None,
     }
     assert db_client.get("/api/workflows/article-twice").json()["document"]["name"] == "Renamed"
+
+
+def test_every_version_stays_viewable_and_runnable(db_client, db_session, article, monkeypatch, test_settings):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "limits": {"token_budget": 2000}})
+
+    versions = db_client.get("/api/workflows/article-twice/versions").json()
+    assert [(v["version"], v["author"]) for v in versions] == [(2, "local"), (1, "local")]
+    first = db_client.get("/api/workflows/article-twice/versions/1").json()
+    assert (first["version"], first["document"]["limits"]["token_budget"]) == (1, 1000)
+    missing = db_client.get("/api/workflows/article-twice/versions/9")
+    assert (missing.status_code, missing.json()["detail"]["errors"]) == (
+        404, ["Workflow 'article-twice' has no version 9; the latest is version 2."])
+    assert db_client.get("/api/workflows/nope/versions").status_code == 404
+
+    old = db_client.post("/api/workflows/article-twice/runs", json={"version": 1, "input": {"article_id": article.id}})
+    latest = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}})
+    assert (old.status_code, old.json()["workflow_version"], old.json()["token_budget"]) == (202, 1, 1000)
+    assert (latest.json()["workflow_version"], latest.json()["token_budget"]) == (2, 2000)
+    assert db_client.post("/api/workflows/article-twice/runs", json={"version": 9, "input": {}}).status_code == 404
+
+    run_worker_once(monkeypatch, test_settings)
+    assert db_client.get(f"/api/workflow-runs/{old.json()['id']}").json()["status"] == "succeeded"
+
+
+def test_lowering_a_platform_maximum_caps_a_saved_version_instead_of_refusing_it(db_client, db_session, article):
+    db_client.put("/api/workflows/article-twice", json={**TWO_STEPS, "limits": {"token_budget": 2000}})
+    settings = db_client.app.state.settings
+    db_client.app.state.settings = settings.model_copy(update={"workflow_max_token_budget": 1000, "workflow_max_steps": 1})
+
+    queued = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}})
+
+    assert (queued.status_code, queued.json()["token_budget"]) == (202, 1000)
+
+
+def test_a_stored_document_that_no_longer_validates_is_listed_without_its_details(db_client, db_session):
+    db_client.put("/api/workflows/article-twice", json=TWO_STEPS)
+    db_session.execute(update(DefinitionVersion).values(document={"name": "Article twice", "steps": "not a list"}))
+    db_session.commit()
+
+    listed = db_client.get("/api/workflows")
+    skills = db_client.get("/api/skills")
+
+    assert listed.status_code == 200 and skills.status_code == 200
+    assert (listed.json()[0]["name"], listed.json()[0]["steps"], listed.json()[0]["inputs"]) == ("Article twice", None, None)
 
 
 def test_the_slug_in_the_document_must_match_the_url(db_client, db_session):

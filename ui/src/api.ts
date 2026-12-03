@@ -190,7 +190,7 @@ export class ApiError extends Error {
   byField(fields: readonly string[]): Record<string, string> {
     const result: Record<string, string> = {}
     for (const error of this.errors) {
-      const match = /^([a-z_]+): (.*)$/s.exec(error)
+      const match = /^([a-z_][a-z0-9_.]*): (.*)$/s.exec(error)
       const key = match && fields.includes(match[1]) ? match[1] : ''
       result[key] ??= match && key ? match[2] : error
     }
@@ -208,7 +208,8 @@ export function describeError(error: unknown): string {
   return error instanceof ApiError ? error.summary : 'could not reach the server. Check your connection and try again.'
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** A request's payload and status (some responses differ only by status, e.g. 201 new version vs 200 unchanged). */
+async function send<T>(method: string, path: string, body?: unknown): Promise<{ status: number; payload: T }> {
   const response = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
@@ -219,7 +220,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     const errors = (payload as { detail?: { errors?: unknown } } | null)?.detail?.errors
     throw new ApiError(response.status, Array.isArray(errors) ? errors.map(String) : [])
   }
-  return payload as T
+  return { status: response.status, payload: payload as T }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return (await send<T>(method, path, body)).payload
 }
 
 export const listSources = () => request<Source[]>('GET', '/api/sources')
@@ -371,7 +376,61 @@ export const listWorkflowRuns = (workflow: string, articleId?: number) =>
     `/api/workflow-runs?workflow=${encodeURIComponent(workflow)}${articleId === undefined ? '' : `&article_id=${articleId}`}`,
   )
 export const getWorkflowRun = (id: number) => request<WorkflowRun>('GET', `/api/workflow-runs/${id}`)
-export const startWorkflowRun = (workflow: string, input: Record<string, unknown>) =>
-  request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(workflow)}/runs`, { input })
+/** Queue a run of the latest version, or of `version`. 422: input errors ("input.<name>: ..."); 409: the version no
+ * longer fits the current skills or tools (a summary, then field-path errors). */
+export const startWorkflowRun = (workflow: string, input: Record<string, unknown>, version?: number) =>
+  request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(workflow)}/runs`, version === undefined ? { input } : { input, version })
+
+// ---------- The library: skill and workflow definitions (immutable versions) ----------
+
+export type DefinitionKind = 'workflow' | 'skill'
+
+/** One library entry, from its latest version. Workflow fields are null on skills and the reverse. */
+export interface DefinitionSummary {
+  slug: string
+  name: string
+  description: string
+  latest_version: number
+  updated_at: string
+  author: string
+  inputs: { name: string; type: string }[] | null
+  steps: number | null // top-level steps
+  loops: number | null // for_each steps among them
+  model_tier: 'fast' | 'strong' | null
+  used_by: string[] | null // workflows whose latest version calls the skill
+}
+
+export interface VersionSummary {
+  version: number
+  author: string
+  created_at: string
+}
+
+export interface DefinitionVersion {
+  slug: string
+  name: string
+  version: number
+  author: string
+  created_at: string
+  document: Record<string, unknown>
+}
+
+const definitionsPath = (kind: DefinitionKind) => (kind === 'workflow' ? '/api/workflows' : '/api/skills')
+
+export const listDefinitions = (kind: DefinitionKind) => request<DefinitionSummary[]>('GET', definitionsPath(kind))
+export const listDefinitionVersions = (kind: DefinitionKind, slug: string) =>
+  request<VersionSummary[]>('GET', `${definitionsPath(kind)}/${encodeURIComponent(slug)}/versions`)
+/** The latest version, or `version`. */
+export const getDefinition = (kind: DefinitionKind, slug: string, version?: number) =>
+  request<DefinitionVersion>(
+    'GET',
+    `${definitionsPath(kind)}/${encodeURIComponent(slug)}${version === undefined ? '' : `/versions/${version}`}`,
+  )
+/** Save as the next version. `created` is false when the document is identical to the latest version (nothing saved).
+ * 422 lists "field.path: message" errors; nothing is saved. */
+export async function saveDefinition(kind: DefinitionKind, slug: string, document: Record<string, unknown>) {
+  const { status, payload } = await send<DefinitionVersion>('PUT', `${definitionsPath(kind)}/${encodeURIComponent(slug)}`, document)
+  return { saved: payload, created: status === 201 }
+}
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)

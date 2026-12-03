@@ -1,7 +1,7 @@
 # Plan: Workflow builder
 
-Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page) and 4 (gap drafts)
-done on 2026-12-02; see their notes. Slice 5 is next.
+Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
+5 (library and graph) done on 2026-12-02; see their notes. Slice 6 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -369,6 +369,45 @@ The original goal (coverage from an article, with suggested rules) is complete a
 - **Existing installs.** `seed-workflows` adds `draft-sigma-rule` but never versions an existing workflow, so an
   installation seeded before slice 4 keeps the old `article-coverage` until someone saves the seeded document again
   (`PUT /api/workflows/article-coverage`).
+
+## Slice 5 notes
+
+- **Routes.** `/library` (`?q=` filters both tables), `/library/{workflows|skills}/:slug` with `/versions/:n` for an
+  earlier version and `?view=` (workflow: `graph`, `json`, `runs`, `history`; skill: `overview`, `json`, `history`),
+  `.../edit` (`?from=N` edits from an earlier version) and `/library/new/{workflow|skill}`. The API adds
+  `GET /api/{workflows|skills}/{slug}/versions[/{n}]` (`store.definition_versions`, `store.definition_version`), and
+  the list responses carry what the tables show: description, author, inputs, step and loop counts, a skill's tier
+  and the workflows whose latest version uses it. A stored document that no longer validates is still listed,
+  without those details.
+- **Earlier versions run with the latest skills.** A run pins the latest version of each skill, as before. Run
+  always sends the version on screen, so a version saved meanwhile is never run unseen.
+  `POST /api/workflows/{slug}/runs` takes `version`, and every run is first checked with `validate_workflow` against
+  the current skills and tools (caps unlimited; the budget is still capped when queueing): a version that no longer
+  fits is refused with a 409 and the reasons, instead of failing part way. Pinning old skill versions per workflow
+  version was rejected: it would run prompts nobody maintains any more.
+- **The editor is a textarea**, not a code-editor dependency. Save checks JSON syntax locally (the line is selected),
+  then `PUT`s; the API's `field.path: message` errors are placed on their line by `jsonLocate.ts` (a strict scan
+  that records each value's offset by path; a missing key points at its parent and says "(missing)"), and the path
+  is described by step (`assess › judge › input.candidates`). A skill's instructions get their own text box, so
+  prose isn't edited as an escaped JSON string. An unchanged save says so and creates no version (the store's
+  existing behaviour). There is no `base_version` check: two people saving at once both get versions, and the
+  notice says when another version was saved in between. Leaving an unsaved edit asks first (in-app links, browser Back and
+  Forward, and `beforeunload`). Editing from an earlier version can save it unchanged, which restores it as the
+  newest version.
+- **Graph.** `graph.ts` lays out the document as one column in execution order, with `for_each` steps as groups
+  around their sub-steps; only `$steps` references become edges (adjacent steps straight, others routed down the
+  right in offset lanes), and an edge used only by a `when` is dashed and labelled. `WorkflowGraph.tsx` draws it with
+  `@xyflow/react` at a fixed scale with no pan, zoom, drag or connect, and is the only file importing it (a lazily
+  loaded chunk, about 87 kB gzipped). Nodes are focusable and selecting one shows its inputs, with each `$steps`
+  source a button that selects that step. The editor shows the same graph beside the text at 1200 px and wider, with
+  the steps that have problems marked. `GraphBoundary` keeps a graph failure (a half-edited document with fields of
+  the wrong type, or the chunk failing to load) inside the graph, so it never unmounts the page or an unsaved edit.
+  The graph has a fixed width and scrolls sideways where the column is narrower.
+- **Runs of other workflows.** The run page titles a run that isn't the coverage check by its workflow and shows its
+  last step's output; every run links to the workflow version it ran.
+- **UI tests** use a copy of the seeded `article-coverage` document (`ui/src/workflows/fixtures/`), because Vite
+  can't import from outside `ui/`. Update it when the seed changes shape. jsdom gets `ResizeObserver` and
+  `DOMMatrixReadOnly` stubs (`src/test/setup.ts`) for React Flow.
 
 ## Keeping the handoff current
 

@@ -8,6 +8,7 @@ from tests.fakes import ScriptedLLM
 from tests.test_workflows_api import article, run_worker_once  # noqa: F401  (fixture)
 from workflow_engine.attack import default_catalog
 from workflow_engine.catalog import load_json_catalog
+from workflow_engine.store import Run
 
 SKILL = {
     "name": "Summarise", "instructions": "Summarise the text.",
@@ -47,6 +48,39 @@ def test_a_skill_is_saved_and_versioned_and_an_invalid_one_rejected_per_field(db
     invalid = db_client.put("/api/skills/summarise", json={**SKILL, "output_schema": {"type": "object", "properties": {"x": {"type": "date"}}}})
     assert invalid.json()["detail"]["errors"] == [
         "output_schema.properties.x.type: must be one of object, array, string, integer, number, boolean"]
+
+
+def test_skills_list_their_tier_and_users_and_keep_every_version(db_client, db_session):
+    db_client.put("/api/skills/summarise", json=SKILL)
+    db_client.put("/api/skills/summarise", json={**SKILL, "instructions": "Summarise briefly."})
+    db_client.put("/api/workflows/brief", json={"name": "Brief", "inputs": [{"name": "t", "type": "string"}],
+                                                "steps": [{"id": "s", "type": "skill", "skill": "summarise",
+                                                           "input": {"text": "$input.t"}}]})
+
+    (summary,) = db_client.get("/api/skills").json()
+    assert (summary["model_tier"], summary["used_by"], summary["latest_version"]) == ("strong", ["brief"], 2)
+    assert [v["version"] for v in db_client.get("/api/skills/summarise/versions").json()] == [2, 1]
+    assert db_client.get("/api/skills/summarise/versions/1").json()["document"]["instructions"] == "Summarise the text."
+
+
+def test_a_version_that_no_longer_fits_its_skills_is_refused_before_anything_is_queued(db_client, db_session):
+    db_client.put("/api/skills/summarise", json=SKILL)
+    db_client.put("/api/workflows/brief", json={"name": "Brief", "inputs": [{"name": "t", "type": "string"}],
+                                                "steps": [{"id": "s", "type": "skill", "skill": "summarise",
+                                                           "input": {"text": "$input.t"}}]})
+    needs_more = {**SKILL, "input_schema": {"type": "object", "required": ["text", "style"], "properties": {
+        "text": {"type": "string"}, "style": {"type": "string"}}}}
+    db_client.put("/api/skills/summarise", json=needs_more)
+
+    refused = db_client.post("/api/workflows/brief/runs", json={"input": {"t": "x"}})
+
+    assert refused.status_code == 409
+    errors = refused.json()["detail"]["errors"]
+    assert errors[0].startswith("Version 1 of 'brief' no longer fits the current skills or tools")
+    assert any(error.startswith("steps.0.input") and "style" in error for error in errors[1:]), errors
+    assert db_session.query(Run).count() == 0
+    db_client.put("/api/skills/summarise", json=SKILL)  # compatible again
+    assert db_client.post("/api/workflows/brief/runs", json={"input": {"t": "x"}}).status_code == 202
 
 
 def test_a_workflow_must_name_a_saved_skill_and_wire_it_correctly(db_client, db_session):

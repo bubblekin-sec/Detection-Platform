@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest'
+
+// A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
+import seed from './fixtures/article-coverage.workflow.json?raw'
+import { conditionText, describePath, parseReference, splitError, type WorkflowDoc } from './definitions'
+import { graphOf, INPUT_NODE } from './graph'
+import { lineColumn, locate, scanJson } from './jsonLocate'
+
+const coverage = JSON.parse(seed) as WorkflowDoc
+const pretty = JSON.stringify(coverage, null, 2)
+
+describe('references and conditions', () => {
+  it('reads references the way the engine does', () => {
+    expect(parseReference('$steps.judge.output.verdict')).toEqual({ root: 'steps', stepId: 'judge', path: ['verdict'] })
+    expect(parseReference('$input.article_id')).toEqual({ root: 'input', stepId: null, path: ['article_id'] })
+    expect(parseReference('$item')).toEqual({ root: 'item', stepId: null, path: [] })
+    expect(parseReference('$$5')).toBeNull()
+    expect(parseReference('plain')).toBeNull()
+    expect(parseReference('$steps.judge')).toBeNull()
+  })
+
+  it('puts conditions in words', () => {
+    expect(conditionText({ value: '$steps.existing.output.needed', in: [true] })).toBe('Only when existing.output.needed is true')
+    expect(conditionText({ value: '$item.verdict', not_in: ['covered', 'not_assessed'] })).toBe(
+      'Only when item.verdict is none of covered, not_assessed',
+    )
+  })
+
+  it('names error paths by step id', () => {
+    expect(describePath(coverage, 'steps.4.steps.1.input.candidates')).toBe('assess › judge › input.candidates')
+    expect(describePath(coverage, 'limits.token_budget')).toBe('limits.token_budget')
+    expect(describePath(coverage, 'steps.99.input')).toBe('steps.99.input')
+    expect(splitError('steps.0.input.text: expected string, got integer')).toEqual({
+      path: 'steps.0.input.text',
+      message: 'expected string, got integer',
+    })
+    expect(splitError("Version 1 of 'x' no longer fits")).toEqual({ path: null, message: "Version 1 of 'x' no longer fits" })
+  })
+})
+
+describe('locating JSON paths', () => {
+  it('finds the line of a nested key and falls back to the nearest existing parent', () => {
+    const scan = scanJson(pretty)
+    expect(scan.error).toBeNull()
+    const judge = locate(scan, 'steps.4.steps.1.input.candidates')!
+    expect(judge.exact).toBe(true)
+    const line = pretty.split('\n')[lineColumn(pretty, judge.span.start).line - 1]
+    expect(line.trim()).toBe('"candidates": "$steps.candidates.output.candidates"')
+
+    const missing = locate(scan, 'steps.4.steps.1.input.nope')!
+    expect(missing.exact).toBe(false)
+    expect(pretty.slice(missing.span.start).startsWith('"input"')).toBe(true)
+  })
+
+  it('reports the first syntax error with its position', () => {
+    const text = '{\n  "name": "x",\n  "steps": [1, 2,]\n}'
+    const { error } = scanJson(text)
+    expect(error?.message).toBe('expected a value')
+    expect(lineColumn(text, error!.offset)).toEqual({ line: 3, column: 18 })
+    expect(scanJson('{"a": 1').error?.message).toBe('unexpected end of text, expected , or }')
+    expect(scanJson('{"a\\u00e9": "line\\nbreak"}').spans.has('aé')).toBe(true)
+    expect(scanJson('{"a": 1} x').error?.message).toBe('unexpected text after the end of the document')
+  })
+})
+
+describe('the workflow graph', () => {
+  const graph = graphOf(coverage)
+  const node = (id: string) => graph.nodes.find((candidate) => candidate.id === id)!
+  const edge = (source: string, target: string) => graph.edges.find((e) => e.source === source && e.target === target)
+
+  it('has the input, the top-level steps in order and each loop holding its sub-steps', () => {
+    expect(graph.nodes.filter((n) => n.parent === null).map((n) => n.id)).toEqual([
+      INPUT_NODE, 'article', 'extract', 'quotes', 'techniques', 'assess', 'report', 'drafts',
+    ])
+    expect(graph.nodes.filter((n) => n.parent === 'assess').map((n) => n.id)).toEqual(['candidates', 'judge'])
+    expect(graph.nodes.filter((n) => n.parent === 'drafts').map((n) => n.id)).toEqual(['existing', 'write', 'check', 'fix', 'save'])
+    expect(node('assess').subtitle).toBe('item in techniques.output.items · up to 40')
+    expect(node('write').when).toBe('Only when existing.output.needed is true')
+    expect(node('judge').kind).toBe('skill')
+    // parents come before their children, as @xyflow/react requires
+    expect(graph.nodes.findIndex((n) => n.id === 'drafts')).toBeLessThan(graph.nodes.findIndex((n) => n.id === 'existing'))
+  })
+
+  it('draws $steps references as edges, straight between neighbours and dashed for conditions', () => {
+    expect(edge('article', 'extract')).toMatchObject({ adjacent: true, when: false })
+    expect(edge('article', 'quotes')).toMatchObject({ adjacent: false, when: false })
+    expect(edge('techniques', 'assess')).toMatchObject({ adjacent: true }) // the loop's items
+    expect(edge('existing', 'write')).toMatchObject({ adjacent: true, when: true })
+    expect(edge('check', 'fix')).toMatchObject({ adjacent: true, when: false }) // its condition and its errors input
+    expect(edge('existing', 'save')).toMatchObject({ adjacent: false, when: true })
+    expect(graph.edges.some((e) => e.source === INPUT_NODE)).toBe(false) // $input and $item are not edges
+    expect(graph.edges.filter((e) => e.source === 'write' && e.target === 'fix')).toHaveLength(1)
+  })
+
+  it('marks steps with problems and survives a half-written document', () => {
+    expect(graphOf(coverage, { problems: { judge: 2 } }).nodes.find((n) => n.id === 'judge')!.problems).toBe(2)
+    expect(graphOf({ steps: [{ id: 'a', type: 'tool', input: { x: '$steps.missing.output' } }] }).edges).toEqual([])
+    expect(graphOf({}).nodes).toEqual([])
+  })
+})

@@ -4,8 +4,8 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 4 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
-queued, run, cancelled, inspected and re-run from their failed steps. A tool or skill step can carry a `when`
+Status: **slice 5 of 9.** Workflows of `tool`, `skill` and `for_each` steps can be defined, validated, versioned,
+queued, run, cancelled, inspected and re-run from their failed steps. Every saved version stays readable and runnable. A tool or skill step can carry a `when`
 condition. Built-in tools verify quotes, check ATT&CK technique ids, search a detection catalog and build a coverage
 report. Drafting rules for coverage gaps is the host's (see "Drafting rules"). Agent steps and the assistant tool set
 are not built yet (see "What is not here yet").
@@ -99,7 +99,14 @@ fails if any other import appears, including one from the host application.
    - `PUT /api/workflows/{slug}`: `validate_workflow(document, registry, caps, skills=lambda s: store.latest_skill(session, s))`
      then `store.save_workflow`. Return `Invalid.errors` as a 422 and `VersionConflict` as a 409.
    - `POST /api/workflows/{slug}/runs`: `validate_run_input`, then `store.queue_run` (it pins skill versions and
-     raises `SkillMissing` if one is gone).
+     raises `SkillMissing` if one is gone). The source repository also accepts `{"version": N}` to run an earlier
+     version (`store.definition_version`). A run always uses the latest version of each skill, so check the version
+     against them first: call `validate_workflow` with the current skills and caps set to `sys.maxsize` (a lowered
+     platform maximum is applied to the budget when queueing, not used to refuse a version), and return its errors
+     as a 409. Without that check, a version whose skill has since gained a required input fails part way.
+   - `GET /api/workflows/{slug}/versions` and `GET /api/skills/{slug}/versions` (`store.definition_versions`, newest
+     first), and `.../versions/{n}` (`store.definition_version`; versions never change). The library page lists
+     history and shows earlier versions from these.
    - `GET /api/workflow-runs/{id}`, `POST /api/workflow-runs/{id}/cancel` (`store.request_cancel`). Cancel is
      immediate for a queued run, and for a running one whose runner is gone (when you pass a liveness check, step 9).
      Otherwise it sets `cancel_requested` and the run stops before its next step; a request during the last step is

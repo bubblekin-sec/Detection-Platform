@@ -1,5 +1,7 @@
 import type { MouseEvent } from 'react'
 
+import type { DefinitionKind } from './api'
+
 export type Route =
   | { page: 'dashboard' }
   | { page: 'sources' }
@@ -7,7 +9,19 @@ export type Route =
   | { page: 'article'; id: number }
   | { page: 'review' }
   | { page: 'workflow-run'; id: number }
+  | { page: 'library' }
+  | { page: 'definition'; kind: DefinitionKind; slug: string; version: number | null } // null: the latest
+  | { page: 'definition-edit'; kind: DefinitionKind; slug: string } // ?from=<version>
+  | { page: 'definition-new'; kind: DefinitionKind }
   | { page: 'not-found' }
+
+const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }
+
+/** A library page: the latest version (or `version`), with its view (`?view=`). */
+export function definitionHref(kind: DefinitionKind, slug: string, options: { version?: number | null; view?: string } = {}) {
+  const base = `/library/${kind}s/${slug}${options.version ? `/versions/${options.version}` : ''}`
+  return options.view ? `${base}?view=${options.view}` : base
+}
 
 /** Path without a trailing slash (except the root). */
 export function normalize(path: string): string {
@@ -23,7 +37,31 @@ export function route(path: string): Route {
   if (article) return { page: 'article', id: Number(article[1]) }
   const run = /^\/workflow-runs\/(\d+)$/.exec(path)
   if (run) return { page: 'workflow-run', id: Number(run[1]) }
+  if (path === '/library') return { page: 'library' }
+  // "new" has its own segment: a definition may be called "new"
+  const created = /^\/library\/new\/(workflow|skill)$/.exec(path)
+  if (created) return { page: 'definition-new', kind: created[1] as DefinitionKind }
+  const definition = /^\/library\/(workflows|skills)\/([a-z0-9][a-z0-9-]{0,62})(?:\/versions\/(\d+)|\/(edit))?$/.exec(path)
+  if (definition) {
+    const [, kinds, slug, version, edit] = definition
+    if (edit) return { page: 'definition-edit', kind: KINDS[kinds], slug }
+    return { page: 'definition', kind: KINDS[kinds], slug, version: version ? Number(version) : null }
+  }
   return { page: 'not-found' }
+}
+
+/**
+ * A page with unsaved work (the definition editor) registers a guard; in-app navigation asks it first. Closing or
+ * reloading the tab is covered by the page's own `beforeunload` handler.
+ */
+let leaveGuard: (() => boolean) | null = null
+
+export function setLeaveGuard(guard: (() => boolean) | null) {
+  leaveGuard = guard
+}
+
+export function mayLeave(): boolean {
+  return leaveGuard ? leaveGuard() : true
 }
 
 /**

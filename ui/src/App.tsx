@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 
 import { getRuleCounts } from './api'
 import { ArticleReader } from './ArticleReader'
@@ -6,10 +6,13 @@ import { ArticlesPage } from './ArticlesPage'
 import { DashboardPage } from './DashboardPage'
 import { ReviewPage } from './ReviewPage'
 import { parseReaderView } from './readerView'
-import { followLink, normalize, route } from './routes'
+import { followLink, mayLeave, normalize, route } from './routes'
 import { SourcesPage } from './SourcesPage'
 import { parseCoverageView } from './workflows/coverage'
 import { CoverageRunPage } from './workflows/CoverageRunPage'
+import { DefinitionEditor } from './workflows/DefinitionEditor'
+import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
+import { LibraryPage } from './workflows/LibraryPage'
 
 interface Location {
   path: string
@@ -21,17 +24,33 @@ function current(): Location {
 }
 
 /** Minimal history-based routing (path + query string); swap for a router library if routes nest. */
-type Navigate = (href: string, options?: { keepScroll?: boolean }) => void
+type Navigate = (href: string, options?: { keepScroll?: boolean; replace?: boolean }) => void
+
+function shownHref(): string {
+  return window.location.pathname + window.location.search
+}
 
 function useLocation(): [Location, Navigate] {
   const [location, setLocation] = useState<Location>(current)
+  const shown = useRef(shownHref())
   useEffect(() => {
-    const onPop = () => setLocation(current())
+    const onPop = () => {
+      // Back or Forward has already changed the URL: put the page's own back if the user keeps an unsaved edit.
+      if (shownHref() !== shown.current && !mayLeave()) {
+        window.history.pushState(null, '', shown.current)
+        return
+      }
+      shown.current = shownHref()
+      setLocation(current())
+    }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
-  function navigate(href: string, options: { keepScroll?: boolean } = {}) {
-    window.history.pushState(null, '', href)
+  function navigate(href: string, options: { keepScroll?: boolean; replace?: boolean } = {}) {
+    if (!mayLeave()) return // e.g. an unsaved edit the user chose to keep
+    if (options.replace) window.history.replaceState(null, '', href)
+    else window.history.pushState(null, '', href)
+    shown.current = shownHref()
     setLocation(current())
     if (!options.keepScroll) window.scrollTo(0, 0)
   }
@@ -42,6 +61,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -67,6 +87,9 @@ export function App() {
     if (page.page === 'articles') setArticlesHref(here.href)
   }
   const fromReview = returnTo.href.startsWith('/review')
+  // A saved definition's "Saved as version N" note, shown once on the page the editor goes to.
+  const [notice, setNotice] = useState<{ path: string; notice: Notice } | null>(null)
+  if (notice && notice.path !== location.path) setNotice(null)
 
   // Refresh the review badge when the page changes or a rule is reviewed (cheap: one count query).
   useEffect(() => {
@@ -150,6 +173,7 @@ export function App() {
             }
             onOpenArticle={(articleId, view) => navigate(`/articles/${articleId}${view ? `?view=${view}` : ''}`)}
             onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
+            onNavigate={navigate}
           />
         )}
         {page.page === 'review' && (
@@ -159,6 +183,34 @@ export function App() {
             onOpenArticle={(id, view) => navigate(`/articles/${id}${view ? `?view=${view}` : ''}`)}
             onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
             onRulesChanged={() => setRulesChanged((count) => count + 1)}
+          />
+        )}
+        {page.page === 'library' && (
+          <LibraryPage search={location.search} onQueryChange={(search) => navigate(`/library${search}`, { keepScroll: true, replace: true })} onNavigate={navigate} />
+        )}
+        {page.page === 'definition' && (
+          <DefinitionPage
+            key={`${page.kind}/${page.slug}/${page.version}`}
+            kind={page.kind}
+            slug={page.slug}
+            version={page.version}
+            search={location.search}
+            notice={notice?.notice}
+            onNavigate={navigate}
+            onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
+          />
+        )}
+        {(page.page === 'definition-edit' || page.page === 'definition-new') && (
+          <DefinitionEditor
+            key={location.path + location.search}
+            kind={page.kind}
+            slug={page.page === 'definition-edit' ? page.slug : null}
+            from={Number(new URLSearchParams(location.search).get('from')) || null}
+            onSaved={(href, saved) => {
+              setNotice({ path: href, notice: saved })
+              navigate(href)
+            }}
+            onCancel={navigate}
           />
         )}
         {page.page === 'not-found' && (

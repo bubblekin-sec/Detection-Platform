@@ -1,0 +1,194 @@
+/**
+ * What the library pages read from skill and workflow documents (format version 1; the authority is
+ * api/workflow_engine/definitions.py). Documents being edited may be incomplete, so every field is optional here.
+ */
+
+export interface WorkflowInputDoc {
+  name: string
+  type: string
+  description?: string
+  required?: boolean
+}
+
+export interface ConditionDoc {
+  value: string
+  in?: unknown[]
+  not_in?: unknown[]
+}
+
+export interface StepDoc {
+  id: string
+  type: 'tool' | 'skill' | 'for_each'
+  tool?: string
+  skill?: string
+  input?: Record<string, unknown>
+  when?: ConditionDoc
+  items?: string
+  max_items?: number
+  steps?: StepDoc[]
+}
+
+export interface WorkflowDoc {
+  slug?: string
+  name?: string
+  description?: string
+  inputs?: WorkflowInputDoc[]
+  limits?: { token_budget?: number }
+  steps?: StepDoc[]
+}
+
+export interface SchemaDoc {
+  type?: string
+  description?: string
+  properties?: Record<string, SchemaDoc>
+  required?: string[]
+  items?: SchemaDoc
+  enum?: unknown[]
+  minimum?: number
+  maximum?: number
+  minLength?: number
+  maxLength?: number
+  minItems?: number
+  maxItems?: number
+}
+
+export interface SkillDoc {
+  slug?: string
+  name?: string
+  description?: string
+  instructions?: string
+  model_tier?: 'fast' | 'strong'
+  input_schema?: SchemaDoc
+  output_schema?: SchemaDoc
+  limits?: { max_output_tokens?: number }
+}
+
+export const KIND_TEXT = { tool: 'Tool', skill: 'Skill', for_each: 'For each' } as const
+
+export const TIER_TEXT: Record<string, string> = { fast: 'fast model', strong: 'strong model' }
+
+/** A step input reference, as workflow_engine/references.py parses it; null for a literal or a malformed one. */
+export interface Reference {
+  root: 'input' | 'steps' | 'item'
+  stepId: string | null
+  path: string[]
+}
+
+export function parseReference(value: unknown): Reference | null {
+  if (typeof value !== 'string' || !value.startsWith('$') || value.startsWith('$$')) return null
+  const parts = value.slice(1).split('.')
+  if (parts.some((part) => part === '')) return null
+  if (parts[0] === 'input' && parts.length >= 2) return { root: 'input', stepId: null, path: parts.slice(1) }
+  if (parts[0] === 'steps' && parts.length >= 3 && parts[2] === 'output') {
+    return { root: 'steps', stepId: parts[1], path: parts.slice(3) }
+  }
+  if (parts[0] === 'item') return { root: 'item', stepId: null, path: parts.slice(1) }
+  return null
+}
+
+/** A reference without its `$` and `steps.` prefixes: "candidates.output.candidates", "input.article_id", "item". */
+export function referenceText(reference: Reference): string {
+  if (reference.root === 'steps') return [reference.stepId, 'output', ...reference.path].join('.')
+  return [reference.root, ...reference.path].join('.')
+}
+
+/** Every `$steps` reference a step reads, with where it reads it: its inputs, its `when` and a for_each's items. */
+export function stepReferences(step: StepDoc): { field: string; reference: Reference }[] {
+  const found: { field: string; reference: Reference }[] = []
+  for (const [field, value] of Object.entries(step.input ?? {})) {
+    const reference = parseReference(value)
+    if (reference) found.push({ field, reference })
+  }
+  const when = step.when && parseReference(step.when.value)
+  if (when) found.push({ field: 'when', reference: when })
+  const items = step.type === 'for_each' ? parseReference(step.items) : null
+  if (items) found.push({ field: 'items', reference: items })
+  return found
+}
+
+function literalText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
+/** A `when` condition in words: "Only when existing.output.needed is true". */
+export function conditionText(when: ConditionDoc): string {
+  const reference = parseReference(when.value)
+  const subject = reference ? referenceText(reference) : when.value
+  const negated = when.in === undefined
+  const values = (negated ? when.not_in : when.in) ?? []
+  const listed = values.map(literalText)
+  const predicate =
+    listed.length === 1
+      ? `${negated ? 'is not' : 'is'} ${listed[0]}`
+      : `${negated ? 'is none of' : 'is one of'} ${listed.join(', ')}`
+  return `Only when ${subject} ${predicate}`
+}
+
+/** Every step in document order, each for_each followed by its sub-steps. */
+export function allSteps(document: WorkflowDoc): StepDoc[] {
+  return (document.steps ?? []).flatMap((step) => [step, ...(step.type === 'for_each' ? (step.steps ?? []) : [])])
+}
+
+/** An API error "field.path: message", split; `path` is null for an error about the whole document. */
+export function splitError(error: string): { path: string | null; message: string } {
+  const match = /^([A-Za-z0-9_$.-]+): (.*)$/s.exec(error)
+  return match ? { path: match[1], message: match[2] } : { path: null, message: error }
+}
+
+/** An error path in the ids the engineer wrote: "steps.4.steps.1.input.candidates" -> "assess › judge › input.candidates". */
+export function describePath(document: WorkflowDoc | SkillDoc, path: string): string {
+  const segments = path.split('.')
+  const names: string[] = []
+  let steps = (document as WorkflowDoc).steps
+  let index = 0
+  while (segments[index] === 'steps' && /^\d+$/.test(segments[index + 1] ?? '') && Array.isArray(steps)) {
+    const step = steps[Number(segments[index + 1])]
+    if (!step) break
+    names.push(typeof step.id === 'string' && step.id ? step.id : `step ${Number(segments[index + 1]) + 1}`)
+    steps = step.steps
+    index += 2
+  }
+  const rest = segments.slice(index).join('.')
+  return [...names, rest].filter(Boolean).join(' › ')
+}
+
+/** The innermost step an error path is about ("steps.4.steps.1.input.x" -> "judge"), for marking it in the graph. */
+export function stepOfPath(document: WorkflowDoc, path: string): string | null {
+  const segments = path.split('.')
+  let steps = document.steps
+  let found: string | null = null
+  for (let index = 0; segments[index] === 'steps' && Array.isArray(steps); index += 2) {
+    const step = steps[Number(segments[index + 1])]
+    if (!step || typeof step.id !== 'string') break
+    found = step.id
+    steps = step.steps
+  }
+  return found
+}
+
+/** A note the library shows once after a save ("Saved as version 5."). */
+export interface Notice {
+  tone: 'ok' | 'info'
+  text: string
+}
+
+/** The views of a definition page, kept in the URL as `?view=`; the first is the default. */
+export const DEFINITION_VIEWS = {
+  workflow: [
+    { id: 'graph', label: 'Graph' },
+    { id: 'json', label: 'JSON' },
+    { id: 'runs', label: 'Runs' },
+    { id: 'history', label: 'History' },
+  ],
+  skill: [
+    { id: 'overview', label: 'Overview' },
+    { id: 'json', label: 'JSON' },
+    { id: 'history', label: 'History' },
+  ],
+} as const satisfies Record<'workflow' | 'skill', readonly { id: string; label: string }[]>
+
+export function parseDefinitionView(kind: 'workflow' | 'skill', search: string): string {
+  const view = new URLSearchParams(search).get('view')
+  const views: readonly { id: string }[] = DEFINITION_VIEWS[kind]
+  return views.some((candidate) => candidate.id === view) ? view! : views[0].id
+}

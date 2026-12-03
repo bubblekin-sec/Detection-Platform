@@ -58,6 +58,20 @@ def test_saving_an_identical_document_keeps_the_version_and_a_change_adds_one(se
         assert latest_version(session, "workflow", "greeting").id == second.id
 
 
+def test_every_version_stays_readable_newest_first(session_factory):
+    save(session_factory, workflow(GREET), author="ada")
+    save(session_factory, {**workflow(GREET), "name": "Second"}, author="bo")
+    save(session_factory, {**workflow(GREET), "name": "Third"}, author="ada")
+
+    with session_factory() as session:
+        versions = store.definition_versions(session, "workflow", "greeting")
+        assert [(v.version, v.author) for v in versions] == [(3, "ada"), (2, "bo"), (1, "ada")]
+        assert store.definition_version(session, "workflow", "greeting", 2).document["name"] == "Second"
+        assert store.definition_version(session, "workflow", "greeting", 9) is None
+        assert store.definition_versions(session, "workflow", "nope") == []
+        assert store.definition_version(session, "skill", "greeting", 1) is None
+
+
 def test_a_save_that_loses_a_race_is_a_version_conflict(session_factory, monkeypatch):
     first, _ = save(session_factory, workflow(GREET))
     stale = first  # both editors loaded version 1; the other one saves version 2 first

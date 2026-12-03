@@ -1,23 +1,25 @@
 """HTTP routes for workflow and skill definitions and for runs. Validation, storage and execution belong to
 workflow_engine."""
 
+import sys
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from workflow_engine import (
-    Invalid, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill, validate_workflow,
+    Caps, Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill,
+    validate_workflow,
 )
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
-    FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, latest_skill, latest_version, queue_rerun,
-    queue_run, request_cancel, save_skill, save_workflow, step_results,
+    FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
+    latest_skill, latest_version, queue_rerun, queue_run, request_cancel, save_skill, save_workflow, step_results,
 )
 
 router = APIRouter(tags=["workflows"])
@@ -25,11 +27,33 @@ SessionDep = Annotated[Session, Depends(get_session)]
 Document = Annotated[dict[str, Any], Body()]
 
 
+class WorkflowInputOut(BaseModel):
+    name: str
+    type: str
+
+
 class DefinitionSummary(BaseModel):
+    """One library entry, from its latest version."""
+
     slug: str
     name: str
+    description: str
     latest_version: int
     updated_at: datetime
+    author: str  # who saved the latest version
+    # workflows
+    inputs: list[WorkflowInputOut] | None = None
+    steps: int | None = None  # top-level steps
+    loops: int | None = None  # for_each steps among them
+    # skills
+    model_tier: str | None = None
+    used_by: list[str] | None = None  # workflows whose latest version calls this skill
+
+
+class VersionSummary(BaseModel):
+    version: int
+    author: str
+    created_at: datetime
 
 
 class DefinitionVersionOut(BaseModel):
@@ -43,6 +67,7 @@ class DefinitionVersionOut(BaseModel):
 
 class RunCreate(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
+    version: int | None = Field(default=None, ge=1)  # an earlier version of the workflow; the latest when left out
 
 
 class StepOut(BaseModel):
@@ -123,18 +148,75 @@ def _run_out(session: Session, run: Run) -> WorkflowRunOut:
     )
 
 
-def _summaries(session: Session, kind: str) -> list[DefinitionSummary]:
+def _latest_versions(session: Session, kind: str) -> list[tuple[str, DefinitionVersion]]:
     latest = (
         select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
         .group_by(DefinitionVersion.definition_id).subquery()
     )
-    rows = session.execute(
-        select(Definition.slug, Definition.name, DefinitionVersion.version, DefinitionVersion.created_at)
+    return [tuple(row) for row in session.execute(
+        select(Definition.slug, DefinitionVersion)
         .join(latest, latest.c.definition_id == Definition.id)
         .join(DefinitionVersion, (DefinitionVersion.definition_id == Definition.id) & (DefinitionVersion.version == latest.c.version))
         .where(Definition.kind == kind).order_by(Definition.slug)
-    ).all()
-    return [DefinitionSummary(slug=slug, name=name, latest_version=version, updated_at=at) for slug, name, version, at in rows]
+    ).all()]
+
+
+def _parsed[T: BaseModel](model: type[T], version: DefinitionVersion) -> T | None:
+    """A stored document as its model, or None if it no longer validates (the format moved on since it was saved):
+    the list still shows it, without the details, rather than failing for every definition."""
+    try:
+        return model.model_validate(version.document)
+    except ValidationError:
+        return None
+
+
+def _summary(slug: str, version: DefinitionVersion, **extra: Any) -> DefinitionSummary:
+    document = version.document
+    return DefinitionSummary(slug=slug, name=document.get("name", slug), description=document.get("description", ""),
+                             latest_version=version.version, updated_at=version.created_at, author=version.author,
+                             **extra)
+
+
+def _workflow_summaries(session: Session) -> list[DefinitionSummary]:
+    summaries = []
+    for slug, version in _latest_versions(session, "workflow"):
+        workflow = _parsed(WorkflowDefinition, version)
+        summaries.append(_summary(slug, version) if workflow is None else _summary(
+            slug, version, inputs=[WorkflowInputOut(name=i.name, type=i.type) for i in workflow.inputs],
+            steps=len(workflow.steps), loops=sum(step.type == "for_each" for step in workflow.steps)))
+    return summaries
+
+
+def _skill_summaries(session: Session) -> list[DefinitionSummary]:
+    users: dict[str, list[str]] = {}
+    for slug, version in _latest_versions(session, "workflow"):
+        workflow = _parsed(WorkflowDefinition, version)
+        for skill in workflow.skills() if workflow else ():
+            users.setdefault(skill, []).append(slug)
+    summaries = []
+    for slug, version in _latest_versions(session, "skill"):
+        skill = _parsed(SkillDefinition, version)
+        summaries.append(_summary(slug, version, model_tier=skill.model_tier if skill else None,
+                                  used_by=users.get(slug, [])))
+    return summaries
+
+
+def _versions(session: Session, kind: str, slug: str) -> list[VersionSummary]:
+    versions = definition_versions(session, kind, slug)
+    if not versions:
+        raise _not_found(f"{kind.title()} '{slug}'")
+    return [VersionSummary(version=v.version, author=v.author, created_at=v.created_at) for v in versions]
+
+
+def _version(session: Session, kind: str, slug: str, number: int) -> DefinitionVersionOut:
+    version = definition_version(session, kind, slug, number)
+    if version is None:
+        latest = latest_version(session, kind, slug)
+        if latest is None:
+            raise _not_found(f"{kind.title()} '{slug}'")
+        raise HTTPException(status_code=404, detail={"errors": [
+            f"{kind.title()} '{slug}' has no version {number}; the latest is version {latest.version}."]})
+    return _version_out(session, version)
 
 
 def _latest(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
@@ -177,12 +259,23 @@ def skill_schema() -> Response:
 
 @router.get("/api/workflows")
 def list_workflows(session: SessionDep) -> list[DefinitionSummary]:
-    return _summaries(session, "workflow")
+    return _workflow_summaries(session)
 
 
 @router.get("/api/workflows/{slug}")
 def get_workflow(slug: str, session: SessionDep) -> DefinitionVersionOut:
     return _latest(session, "workflow", slug)
+
+
+@router.get("/api/workflows/{slug}/versions")
+def list_workflow_versions(slug: str, session: SessionDep) -> list[VersionSummary]:
+    """Every saved version, newest first. Versions never change; each stays viewable and runnable."""
+    return _versions(session, "workflow", slug)
+
+
+@router.get("/api/workflows/{slug}/versions/{version}")
+def get_workflow_version(slug: str, version: int, session: SessionDep) -> DefinitionVersionOut:
+    return _version(session, "workflow", slug, version)
 
 
 @router.put("/api/workflows/{slug}", status_code=201, responses=SAVE_RESPONSES)
@@ -197,12 +290,23 @@ def save_workflow_version(slug: str, document: Document, request: Request, respo
 
 @router.get("/api/skills")
 def list_skills(session: SessionDep) -> list[DefinitionSummary]:
-    return _summaries(session, "skill")
+    return _skill_summaries(session)
 
 
 @router.get("/api/skills/{slug}")
 def get_skill(slug: str, session: SessionDep) -> DefinitionVersionOut:
     return _latest(session, "skill", slug)
+
+
+@router.get("/api/skills/{slug}/versions")
+def list_skill_versions(slug: str, session: SessionDep) -> list[VersionSummary]:
+    """Every saved version, newest first."""
+    return _versions(session, "skill", slug)
+
+
+@router.get("/api/skills/{slug}/versions/{version}")
+def get_skill_version(slug: str, version: int, session: SessionDep) -> DefinitionVersionOut:
+    return _version(session, "skill", slug, version)
 
 
 @router.put("/api/skills/{slug}", status_code=201, responses=SAVE_RESPONSES)
@@ -213,18 +317,38 @@ def save_skill_version(slug: str, document: Document, request: Request, response
     return _save(slug, document, response, session, lambda doc: validate_skill(doc, caps(request.app.state.settings)))
 
 
-@router.post("/api/workflows/{slug}/runs", status_code=202)
+# Checked when a version is queued: platform limits were checked when it was saved, and its budget is clamped below.
+_NO_LIMITS = Caps(max_token_budget=sys.maxsize, max_steps=sys.maxsize, max_items=sys.maxsize)
+
+
+@router.post("/api/workflows/{slug}/runs", status_code=202,
+             responses={409: {"description": "The version no longer fits the current skills or tools."}})
 def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate | None = None) -> WorkflowRunOut:
-    """Queue a run of the latest version, pinned to the latest version of each skill it uses. A worker executes it;
-    poll GET /api/workflow-runs/{id}."""
-    version = latest_version(session, "workflow", slug)
-    if version is None:
-        raise _not_found(f"Workflow '{slug}'")
+    """Queue a run of the latest version (or of `version`), pinned to the latest version of each skill it uses. The
+    version is checked against those skills and the registered tools first: one that no longer fits (a skill gained a
+    required input, a tool was removed) is refused with the reasons, rather than failing part way. A worker executes
+    the run; poll GET /api/workflow-runs/{id}."""
+    body = body or RunCreate()
+    if body.version is None:
+        version = latest_version(session, "workflow", slug)
+        if version is None:
+            raise _not_found(f"Workflow '{slug}'")
+    else:
+        version = definition_version(session, "workflow", slug, body.version)
+        if version is None:
+            _version(session, "workflow", slug, body.version)  # raises the 404 that says what exists
     definition = WorkflowDefinition.model_validate(version.document)
     try:
-        run_input = validate_run_input(definition, (body or RunCreate()).input)
+        run_input = validate_run_input(definition, body.input)
     except Invalid as invalid:
         raise _invalid(invalid.errors) from None
+    try:
+        validate_workflow(version.document, request.app.state.workflow_registry, _NO_LIMITS,
+                          skills=lambda skill: latest_skill(session, skill))
+    except Invalid as invalid:
+        raise HTTPException(status_code=409, detail={"errors": [
+            f"Version {version.version} of '{slug}' no longer fits the current skills or tools; save a corrected "
+            "version to run it.", *invalid.errors]}) from None
     # The platform maximum may have been lowered since this version was saved.
     budget = min(definition.limits.token_budget, request.app.state.settings.workflow_max_token_budget)
     try:

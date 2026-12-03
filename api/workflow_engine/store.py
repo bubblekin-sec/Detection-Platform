@@ -172,6 +172,23 @@ def latest_version(session: Session, kind: str, slug: str) -> DefinitionVersion 
     ).first()
 
 
+def definition_versions(session: Session, kind: str, slug: str) -> list[DefinitionVersion]:
+    """Every saved version of a definition, newest first; empty for an unknown slug."""
+    return list(session.scalars(
+        select(DefinitionVersion).join(Definition, Definition.id == DefinitionVersion.definition_id)
+        .where(Definition.kind == kind, Definition.slug == slug)
+        .order_by(DefinitionVersion.version.desc())
+    ))
+
+
+def definition_version(session: Session, kind: str, slug: str, version: int) -> DefinitionVersion | None:
+    """One saved version of a definition. Versions never change, so it is the document as it was saved."""
+    return session.scalars(
+        select(DefinitionVersion).join(Definition, Definition.id == DefinitionVersion.definition_id)
+        .where(Definition.kind == kind, Definition.slug == slug, DefinitionVersion.version == version)
+    ).first()
+
+
 def latest_skill(session: Session, slug: str) -> SkillDefinition | None:
     """The latest saved version of a skill (the lookup `validate_workflow` needs)."""
     version = latest_version(session, "skill", slug)
