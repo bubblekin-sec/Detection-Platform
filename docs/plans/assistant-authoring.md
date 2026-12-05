@@ -1,9 +1,10 @@
 # Plan: Developing skills and tools through the library assistant
 
 Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
-2026-12-04; see their notes. Increment 4 is optional and not built. Increments 5 (the `article_stats` tool and the
-daily report workflow) and 6 (data query tools the assistant can draft) were agreed on 2026-12-05 and are next, in that
-order; 5 is ready to build, 6 needs a planning pass first.
+2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
+daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
+and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) is next and
+needs a planning pass first.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -206,3 +207,30 @@ Definitions for the report, agreed with decision 10:
   this is the first thing to revisit: the smallest step is listing a run's requests on its run page.
 - **Existing databases** need the new skill document `PUT` to `/api/skills/assistant`.
 - **Not yet shown:** `request_tool` with a real model, and the page in a browser.
+
+## Increment 5 notes
+
+- **Trial before the tool** (2026-12-05, `claude-opus-5-5`, run 15, 40,897 tokens, 35 s). Sent the report request
+  with the agreed definitions. It filed one tool request (#5, `article_intake_stats`), saved no draft and asked
+  nothing. It ruled out `get_article` and `coverage_report` for sound reasons, said "high priority" excludes unscored
+  articles, and said it would draft a daily workflow once the tool existed. The spec was sound: input `window_hours`,
+  output the window, profile version and threshold, totals and `by_source`, and a share it left out when there were no
+  high-priority articles.
+- **The tool** is `article_stats` in `api/app/workflows/tools.py`, named as in this plan rather than as filed, so the
+  request page does not report request #5 as registered. Taken from the request: the window bounds, the version and
+  threshold, the by-source breakdown and a null ratio when there are no high-priority articles. Added from the plan:
+  the `profile` input, `scored`, `unscored`, `high_priority_not_run` (no run of the profile that ended after at
+  least one stage: none, only queued or running ones, or one cancelled before a worker took it), and `extracted_percent` (one decimal) in place of a 0-to-1 share. `hours` runs from 1 to 720, and the window ends at the database's clock, which stamps `fetched_at`. Runs
+  and "a stage passed" come from `app/dashboard/metrics.py` (`profile_runs`, `passed_stage`), which the funnel's
+  relevance count now uses too; a pass in any run of any version of the profile counts. An unknown profile, or one
+  with no priority threshold, is a `ToolError`. Tests: `api/tests/test_article_stats.py`.
+- **Asked again** (run 16, 88,949 tokens, 30 s), with the first exchange as conversation and "every day at
+  07:00 UTC". It drafted `daily-article-stats` (draft #6): a `schedule` trigger at 07:00 passing `hours: 24` and
+  `profile: detection`, both required inputs, and one `article_stats` step with no write-up skill. It pointed out the
+  tool's differences from its request (a percentage, extra counts). It kept a `token_budget` of 100,000 that a run
+  with no model step never uses.
+- **Hand count.** On the live database, a separate SQL query over the last 24 hours and the tool called in the API
+  container agreed: 150 fetched, 150 scored, 10 high priority, 9 extracted, 0 with no finished run (90.0%).
+- **Not done yet:** saving draft #6 in the editor (a person's step: opening it there should show the "switches it on"
+  warning, and since 07:00 has passed it runs on the worker's next pass), then reading its first run and comparing
+  it with the hand count for the same window. The request page and the warning have not been checked in a browser.

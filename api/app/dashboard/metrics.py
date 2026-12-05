@@ -12,7 +12,8 @@ from app.pipeline.priority import band as band_of
 from app.pipeline.status import latest_run
 
 
-def _profile_runs(version: ProfileVersion):
+def profile_runs(version: ProfileVersion):
+    """Every pipeline run of the version's profile, whatever its version (id, article_id, status)."""
     return (
         select(PipelineRun.id, PipelineRun.article_id, PipelineRun.status)
         .join(ProfileVersion, ProfileVersion.id == PipelineRun.profile_version_id)
@@ -21,10 +22,20 @@ def _profile_runs(version: ProfileVersion):
     )
 
 
+def passed_stage(runs, stage: str):
+    """Article ids with at least one of `runs` whose `stage` result is passed: the one definition of "reached past"."""
+    return (
+        select(runs.c.article_id)
+        .join(StageResult, StageResult.run_id == runs.c.id)
+        .where(StageResult.stage == stage, StageResult.status == "passed")
+        .distinct()
+    )
+
+
 def funnel(session: Session, version: ProfileVersion) -> dict:
     """Articles that reached each stage (an article counts once, whatever number of runs it had)."""
     threshold = (version.definition.get("priority") or {}).get("threshold")
-    runs = _profile_runs(version)
+    runs = profile_runs(version)
     fetched = session.scalar(select(func.count()).select_from(Article))
     above = 0
     if threshold is not None:
@@ -34,11 +45,7 @@ def funnel(session: Session, version: ProfileVersion) -> dict:
             )
         )
     run = session.scalar(select(func.count(distinct(runs.c.article_id))))
-    relevant = session.scalar(
-        select(func.count(distinct(runs.c.article_id)))
-        .join(StageResult, StageResult.run_id == runs.c.id)
-        .where(StageResult.stage == "relevance", StageResult.status == "passed")
-    )
+    relevant = session.scalar(select(func.count()).select_from(passed_stage(runs, "relevance").subquery()))
     with_rules = session.scalar(
         select(func.count(distinct(DetectionRule.article_id))).join(runs, runs.c.id == DetectionRule.run_id)
     )
