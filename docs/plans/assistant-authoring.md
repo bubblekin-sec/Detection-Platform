@@ -1,7 +1,9 @@
 # Plan: Developing skills and tools through the library assistant
 
 Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
-2026-12-04; see their notes. Increment 4 is optional and not built.
+2026-12-04; see their notes. Increment 4 is optional and not built. Increments 5 (the `article_stats` tool and the
+daily report workflow) and 6 (data query tools the assistant can draft) were agreed on 2026-12-05 and are next, in that
+order; 5 is ready to build, 6 needs a planning pass first.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -21,6 +23,22 @@ Made by the project owner on 2026-12-04.
 | 5 | The assistant may draft workflows with a `new_article` or `schedule` trigger. The editor warns that such a draft runs by itself once saved. | Refusing them in `save_draft` would change the engine tool for every host. |
 | 6 | A new skill and the workflow that uses it stay two exchanges. | A workflow draft validates against saved skills only. Increment 4 removes this if it grates. |
 | 7 | A paid trial of about five messages follows increment 1 (done; see its notes). | Tests with a scripted model prove the plumbing, not that a real model asks sensibly, and a turn's cost has never been measured. |
+
+Made by the project owner on 2026-12-05.
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 8 | Model-written code still never runs. Decision 1 stands for anything that needs Python. | Unchanged: article text can steer the model, and the worker holds the database credentials and the model key. |
+| 9 | The assistant may draft a declarative tool built from developer-made building blocks, which a person reviews and saves like a skill draft. The first building block is a read-only data query (increment 6). This narrows decision 1's objection to declarative tools: the interpreter lives in this app, not in the portable engine, and a data query adds no outbound route. | Waiting on a developer for every report-style question is too slow for trying things out. A tool request stays the fallback for whatever a building block cannot express. |
+| 10 | The first use to prove end to end is a daily report: statistics on the articles sourced in the last 24 hours and the share of high-priority ones that were extracted. A developer builds its tool (increment 5) before any building block exists. | It is the request that first hit the tool gap (2026-12-05), and it exercises the tool request, the schedule trigger and the save warning together. |
+| 11 | A second paid trial is approved: about three assistant messages (roughly 100,000 tokens) and one run of the report. | `request_tool` has never been tried with a real model. |
+
+Definitions for the report, agreed with decision 10:
+
+- **High priority:** the article's stored score under the latest version of the `detection` profile is at or above
+  that version's `priority.threshold`.
+- **Extracted:** the article has a pipeline run whose `extraction` stage result is `passed`.
+- **Window and breakdown:** articles fetched in the last 24 hours, counted in total and by source.
 
 ## Increments
 
@@ -43,6 +61,54 @@ Made by the project owner on 2026-12-04.
      The UI code that assumes two draft kinds (`draftHref`, the editor's draft loading) must branch.
 4. **Optional: a skill and its workflow in one exchange.** `validate_definition` and `save_draft` accept skill draft
    ids to validate a workflow against; the transcript says to save the skill first.
+5. **The `article_stats` tool and the daily report workflow.** Ready to build. Order matters, because the first step
+   is the only chance to see a real tool request before the tool exists.
+   1. *Trial, before writing the tool.* With the current build and a worker running, send the assistant the report
+      request (decision 10, with the definitions above). Expected: a `tool_request` for a tool like `article_stats`,
+      no workflow draft, and at most one round of questions. Record what it filed, the tokens and the time in the
+      notes. If it drafts a workflow or files nothing, fix the prompt before going on.
+   2. *Build the tool* as the developer, using the filed request as the spec where it is sound. It goes in
+      `api/app/workflows/tools.py` beside `get_article`: read-only, no model call, no outbound request.
+      - Input: `hours` (default 24, bounded) and `profile` (default `detection`). The window ends when the step runs.
+      - Output: the window's start and end, the profile version and threshold used, and counts in total and by
+        source: fetched, scored, high priority, high priority and extracted, high priority with no finished run yet.
+        The tool works out the percentage itself (null when there are no high-priority articles), so no model does
+        arithmetic.
+      - An article with no score under the latest profile version is counted as unscored, not as low priority.
+      - Follow `app/dashboard/metrics.py` for how runs and stage results are counted, and share a query with it
+        rather than writing a second definition of "passed".
+      - Tests through the tool registry against the test database: an empty window, a mixed window, an unknown
+        profile (a `ToolError`).
+   3. *Ask again.* Expected: a workflow draft with a `schedule` trigger and an `article_stats` step, optionally
+      followed by a skill step that writes the numbers up. Opening the draft shows the "switches it on" warning from
+      increment 2. Save it, let the worker fire it, and read the run page.
+   - Done when the saved workflow has one succeeded run whose numbers match a hand count of the same window.
+   - The request page for the filed request should now say a tool of that name is registered (if the names match).
+   - Docs in the same commit: the tool in `CLAUDE.md`, and the trial in this file's notes. No engine change, so
+     `PORTING.md` is untouched.
+6. **Data query tools the assistant can draft.** Agreed in outline (decision 9); the design is not settled, so start
+   with `plan-change`. What is fixed:
+   - A person saves a data query tool in the editor before any workflow can use it, as with a skill draft, and the
+     review shows what it reads.
+   - It only reads this platform's own data, through a read-only database role, with a row cap and a timeout.
+   - It reads an allowlist of datasets a developer defines (articles, scores, runs, rules). Article text is not in
+     any dataset, and titles and other fetched strings are untrusted wherever they are shown to a model.
+   - The interpreter and the datasets live in `app/workflows/`. The engine stays portable.
+   - The assistant must be able to tell "a data query can answer this" from "this needs a tool request".
+
+   For the planning pass to settle:
+   - Whether a query is structured (dataset, filters, grouping, aggregates, compiled with SQLAlchemy) or SQL text.
+     Structured is recommended: it validates like a schema, runs on PostgreSQL and SQL Server unchanged, and leaves
+     no SQL for a model to write.
+   - Where a saved data query tool is stored and how it becomes a registered tool: a new definition kind is a change
+     to the definition format and the `wf_` tables, which means `PORTING.md` and the handoff doc in the same commit;
+     a host-side table is not.
+   - Versioning, and whether a run pins the query version as it pins skill versions.
+   - What "What saving approves" shows for a data query draft.
+   - Whether increment 5's `article_stats` is then rewritten as a data query or kept as code.
+7. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
+   with secrets named by a developer. It would cover the VirusTotal case from increment 1's trial, and it gives the
+   worker an outbound route, so it needs its own decision and `check-portability`.
 
 ## Risks to keep in view
 
