@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
+  checkWorkflow,
   describeError,
   getDefinition,
   getDraft,
@@ -12,8 +13,9 @@ import {
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
 import { GraphBoundary } from './GraphBoundary'
-import { describePath, splitError, stepOfPath, type Notice, type WorkflowDoc } from './definitions'
+import { canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
 import { lineColumn, lineSpan, locate, scanJson } from './jsonLocate'
+import { WorkflowCanvas, type CanvasProblem } from './WorkflowCanvas'
 
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
 
@@ -42,6 +44,42 @@ interface Problem {
   path: string | null
   message: string
   offset?: number // a syntax error's position, which has no path
+  // A workflow's problems are also keyed to their step, so they stay on it when the canvas moves steps (`step` null:
+  // the workflow's own fields). The index path is re-derived from the step when the problem is located.
+  step?: string | null
+  rest?: string
+}
+
+export type EditorView = 'canvas' | 'json'
+
+/** The current error path of a problem: a step's problems follow the step to wherever it is now. */
+function currentPath(document: WorkflowDoc, problem: Problem): string | null {
+  if (!problem.step || problem.rest === undefined) return problem.path
+  const at = stepPath(document, problem.step)
+  return at === null ? null : [at, problem.rest].filter(Boolean).join('.') // a removed step's problems point nowhere
+}
+
+/** The editor's own URL with another view: `draft` and `from` stay, so a new tab opens the same edit's base. */
+function viewHref(view: EditorView): string {
+  const query = new URLSearchParams(window.location.search)
+  if (view === 'canvas') query.delete('view')
+  else query.set('view', view)
+  const search = query.toString()
+  return `${window.location.pathname}${search ? `?${search}` : ''}`
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+}
+
+/** Selects the line holding `offset` in a text area and scrolls it into view. */
+function selectLine(element: HTMLTextAreaElement, offset: number) {
+  const { start, end } = lineSpan(element.value, offset)
+  element.focus()
+  element.setSelectionRange(start, end)
+  // Bring the line into view: browsers scroll to the caret only on some selection changes.
+  const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 18
+  element.scrollTop = Math.max(0, (lineColumn(element.value, offset).line - 3) * lineHeight)
 }
 
 /** A skill's instructions are edited in their own box, not in the JSON: problems with them point there. */
@@ -97,6 +135,8 @@ export function DefinitionEditor({
   slug,
   from,
   draft = null,
+  view = 'canvas',
+  onViewChange = () => {},
   onSaved,
   onCancel,
   onRedirect = onCancel,
@@ -105,6 +145,8 @@ export function DefinitionEditor({
   slug: string | null // null: a new definition, named by the slug in its document
   from: number | null
   draft?: number | null
+  view?: EditorView // workflows: the canvas or the JSON text, one document either way
+  onViewChange?: (view: EditorView) => void
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
   onRedirect?: (href: string) => void // replaces this page in the history (a draft that belongs in another editor)
@@ -117,6 +159,15 @@ export function DefinitionEditor({
   const [failure, setFailure] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [preview, setPreview] = useState<WorkflowDoc | null>(null)
+  // Canvas edits, undoable: the text before each one, and the ones undone. Typing in the JSON clears both.
+  const [past, setPast] = useState<string[]>([])
+  const [future, setFuture] = useState<string[]>([])
+  const [canvasNotice, setCanvasNotice] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [focusInspector, setFocusInspector] = useState(0)
+  const pendingLine = useRef<number | null>(null) // a line to select once the JSON view is showing
+  const [checking, setChecking] = useState(false)
+  const inspectorHeading = useRef<HTMLHeadingElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const prose = useRef<HTMLTextAreaElement>(null)
   const problemsHeading = useRef<HTMLHeadingElement>(null)
@@ -166,9 +217,17 @@ export function DefinitionEditor({
     }
   }, [dirty, name, draft])
 
-  // The graph preview follows the last text that parsed.
+  // The graph preview follows the last text that parsed. Typing here ends the canvas's undo history: undoing a canvas
+  // edit would otherwise drop what was typed after it.
   function edit(next: string) {
     setText(next)
+    setPast([])
+    setFuture([])
+    setCanvasNotice(null)
+    show(next)
+  }
+
+  function show(next: string) {
     if (kind !== 'workflow') return
     try {
       const parsed = asPreview(next)
@@ -178,19 +237,97 @@ export function DefinitionEditor({
     }
   }
 
+  /** A canvas edit: the new document becomes the text (formatted), undoably; `select` changes the selected step. */
+  function applyCanvas(next: WorkflowDoc, message: string, select?: string | null, renamed?: { from: string; to: string }) {
+    const nextText = JSON.stringify(next, null, 2)
+    if (nextText !== text) {
+      setPast((earlier) => [...earlier.slice(-99), text])
+      setFuture([])
+      setText(nextText)
+      show(nextText)
+    }
+    setCanvasNotice(message)
+    if (renamed) setProblems((shown) => shown && shown.map((problem) => (problem.step === renamed.from ? { ...problem, step: renamed.to } : problem)))
+    if (select !== undefined) {
+      // Focus goes to what replaces the control just used: the new step's inspector, or the settings after a delete.
+      setSelected(select)
+      setFocusInspector((n) => n + 1)
+    }
+  }
+
+  /** Switch view. The canvas mounts afresh each time, so a pending focus request is dropped when it is left. */
+  function switchView(next: EditorView) {
+    if (next === 'json') setFocusInspector(0)
+    onViewChange(next)
+  }
+
+  function undo() {
+    const previous = past.at(-1)
+    if (previous === undefined) return
+    setPast(past.slice(0, -1))
+    setFuture([text, ...future])
+    setText(previous)
+    show(previous)
+    setCanvasNotice('Undone.')
+  }
+
+  function redo() {
+    const next = future[0]
+    if (next === undefined) return
+    setFuture(future.slice(1))
+    setPast([...past, text])
+    setText(next)
+    show(next)
+    setCanvasNotice('Redone.')
+  }
+
+  // Ctrl+Z and Ctrl+Shift+Z anywhere on the page while the canvas shows (outside text fields, which undo their own
+  // typing): pressing Undo until it is disabled leaves focus on the page, and Redo must still work from there.
+  const history = useRef({ undo, redo })
+  useEffect(() => {
+    history.current = { undo, redo }
+  })
+  const canvasShown = kind === 'workflow' && view === 'canvas'
+  useEffect(() => {
+    if (!canvasShown) return
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z' || isTyping(event.target)) return
+      event.preventDefault()
+      if (event.shiftKey) history.current.redo()
+      else history.current.undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [canvasShown])
+
+  function selectStep(id: string | null) {
+    setSelected(id)
+    if (id !== null) setFocusInspector((n) => n + 1)
+  }
+
+  // A line link from the canvas opens the JSON view first; the line is selected once the text area is there.
+  useEffect(() => {
+    if (view === 'json' && pendingLine.current !== null && textarea.current) {
+      selectLine(textarea.current, pendingLine.current)
+      pendingLine.current = null
+    }
+  }, [view])
+
+  function showLine(offset: number) {
+    if (kind === 'workflow' && view !== 'json') {
+      pendingLine.current = offset
+      switchView('json')
+    } else {
+      goToLine(offset)
+    }
+  }
+
   useEffect(() => {
     if (problems && problems.length > 0) problemsHeading.current?.focus()
   }, [problems])
 
   function goToLine(offset: number) {
-    const element = textarea.current
-    if (!element) return
-    const { start, end } = lineSpan(text, offset)
-    element.focus()
-    element.setSelectionRange(start, end)
-    // Bring the line into view: browsers scroll to the caret only on some selection changes.
-    const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 18
-    element.scrollTop = Math.max(0, (lineColumn(text, offset).line - 3) * lineHeight)
+    if (textarea.current) selectLine(textarea.current, offset)
   }
 
   function format() {
@@ -201,36 +338,49 @@ export function DefinitionEditor({
     }
   }
 
-  async function save() {
-    setFailure(null)
+  /**
+   * What Save and Check send: the document and the slug it goes to, or null with the problems shown (text that isn't
+   * a JSON object, no slug, or a new definition whose slug is taken).
+   */
+  async function prepare(): Promise<{ document: Record<string, unknown>; target: string } | null> {
     const scan = scanJson(text)
     if (scan.error) {
       setProblems([{ path: null, message: `Not valid JSON: ${scan.error.message}.`, offset: scan.error.offset }])
-      return
+      return null
     }
     const parsed: unknown = JSON.parse(text)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       setProblems([{ path: null, message: 'The document must be a JSON object ({ … }).' }])
-      return
+      return null
     }
     const document: Record<string, unknown> = { ...(parsed as Record<string, unknown>), ...(kind === 'skill' ? { instructions } : {}) }
     const target = slug ?? (typeof document.slug === 'string' ? document.slug : '')
     if (!target) {
-      setProblems([{ path: 'slug', message: 'Give the new definition a slug.' }])
-      return
+      setProblems([{ path: 'slug', message: 'Give the new definition a slug.', ...(kind === 'workflow' ? { step: null, rest: 'slug' } : {}) }])
+      return null
     }
-    setSaving(true)
-    try {
-      if (!slug) {
-        const taken = await getDefinition(kind, target).then(
-          () => true,
-          (error) => (error instanceof ApiError && error.status === 404 ? false : Promise.reject(error)),
-        )
-        if (taken) {
-          setProblems([{ path: 'slug', message: `'${target}' already exists: open it to edit it, or choose another slug.` }])
-          return
-        }
+    if (!slug) {
+      const taken = await getDefinition(kind, target).then(
+        () => true,
+        (error) => (error instanceof ApiError && error.status === 404 ? false : Promise.reject(error)),
+      )
+      if (taken) {
+        setProblems([{ path: 'slug', message: `'${target}' already exists: open it to edit it, or choose another slug.`, ...(kind === 'workflow' ? { step: null, rest: 'slug' } : {}) }])
+        return null
       }
+    }
+    return { document, target }
+  }
+
+  async function save() {
+    setFailure(null)
+    setSaving(true)
+    let sent: Record<string, unknown> | null = null
+    try {
+      const prepared = await prepare()
+      if (!prepared) return
+      const { document, target } = prepared
+      sent = document
       const { saved, created } = await saveDefinition(kind, target, document)
       const intervening =
         created && loaded?.latest != null && saved.version > loaded.latest + 1
@@ -244,13 +394,40 @@ export function DefinitionEditor({
           : { tone: 'info', text: `No changes: identical to version ${saved.version}, so nothing was saved.` },
       )
     } catch (error) {
-      if (error instanceof ApiError && error.status === 422) {
-        setProblems(error.errors.map(splitError))
+      if (error instanceof ApiError && error.status === 422 && sent) {
+        setProblems(keyed(sent, error.errors))
       } else {
         setFailure(`Could not save: ${describeError(error)} Your edit is still here.`)
       }
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** The API's "path: message" errors, each workflow problem keyed to its step in the document that was sent. */
+  function keyed(sent: Record<string, unknown>, errors: string[]): Problem[] {
+    return errors.map(splitError).map((problem) =>
+      kind === 'workflow' && problem.path !== null ? { ...problem, ...splitStepPath(sent as WorkflowDoc, problem.path) } : problem,
+    )
+  }
+
+  /** Workflows: what saving would say, without saving. */
+  async function check() {
+    setFailure(null)
+    setChecking(true)
+    let sent: Record<string, unknown> | null = null
+    try {
+      const prepared = await prepare()
+      if (!prepared) return
+      sent = prepared.document
+      await checkWorkflow(prepared.target, prepared.document)
+      setProblems([])
+      setCanvasNotice('Checked: no problems. Nothing was saved.')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422 && sent) setProblems(keyed(sent, error.errors))
+      else setFailure(`Could not check: ${describeError(error)}`)
+    } finally {
+      setChecking(false)
     }
   }
 
@@ -288,15 +465,29 @@ export function DefinitionEditor({
   const scan = scanJson(text)
   const located = (problems ?? []).map((problem) => {
     if (problem.offset !== undefined) return { problem, line: lineColumn(text, problem.offset).line, offset: problem.offset, exact: true }
-    if (!problem.path || isInstructions(kind, problem.path)) return { problem, line: null }
-    const found = locate(scan, problem.path)
+    const path = currentPath(current as WorkflowDoc, problem)
+    if (!path || isInstructions(kind, path)) return { problem, line: null }
+    const found = locate(scan, path)
     return { problem, line: found ? lineColumn(text, found.span.start).line : null, offset: found?.span.start, exact: found?.exact }
   })
   const stepProblems: Record<string, number> = {}
   for (const problem of problems ?? []) {
-    const step = problem.path && stepOfPath(current as WorkflowDoc, problem.path)
-    if (step) stepProblems[step] = (stepProblems[step] ?? 0) + 1
+    if (problem.step) stepProblems[problem.step] = (stepProblems[problem.step] ?? 0) + 1
   }
+  const canvasProblems: CanvasProblem[] = (problems ?? [])
+    .filter((problem) => problem.step !== undefined)
+    .map((problem) => ({ step: problem.step ?? null, rest: problem.rest ?? '', message: problem.message }))
+  // Described where the step is now: "assess › judge › input.candidates".
+  const where = (problem: Problem) => {
+    const path = currentPath(current as WorkflowDoc, problem)
+    if (path) return describePath(current as WorkflowDoc, path)
+    if (problem.step) return [`${problem.step} (removed)`, problem.rest].filter(Boolean).join(' › ')
+    return 'Document'
+  }
+  const parsedWorkflow = kind === 'workflow' && scan.error === null && canvasCanEdit(current)
+  const syntaxLine = scan.error ? lineColumn(text, scan.error.offset).line : null
+  const isWorkflow = kind === 'workflow'
+  const shownView: EditorView = isWorkflow ? view : 'json'
   const fromOlder = loaded.from !== null && loaded.latest !== null && loaded.from !== loaded.latest
 
   return (
@@ -314,6 +505,11 @@ export function DefinitionEditor({
           <button type="button" onClick={() => void save()} disabled={saving || (slug !== null && !dirty && !fromOlder)}>
             {saving ? 'Saving…' : 'Save'}
           </button>
+          {isWorkflow && (
+            <button type="button" className="secondary" onClick={() => void check()} disabled={checking || saving}>
+              {checking ? 'Checking…' : 'Check'}
+            </button>
+          )}
           <button type="button" className="secondary" onClick={() => onCancel(backHref)}>
             Cancel
           </button>
@@ -340,18 +536,32 @@ export function DefinitionEditor({
             {located.map(({ problem, line, offset, exact }, index) => (
               <li key={index}>
                 <span className="problem-where">
-                  {problem.path ? describePath(current as WorkflowDoc, problem.path) : 'Document'}
-                  {problem.path && problem.path !== describePath(current as WorkflowDoc, problem.path) && (
-                    <code className="muted"> {problem.path}</code>
+                  {where(problem)}
+                  {currentPath(current as WorkflowDoc, problem) !== where(problem) && (
+                    <code className="muted"> {currentPath(current as WorkflowDoc, problem)}</code>
                   )}
                   {exact === false && <span className="muted"> (missing)</span>}
                 </span>
                 <span className="problem-message">{problem.message}</span>
-                {line !== null && offset !== undefined && (
-                  <button type="button" className="link-button" onClick={() => goToLine(offset)}>
-                    Line {line}
-                  </button>
-                )}
+                <span className="problem-links">
+                  {isWorkflow && problem.step && stepPath(current as WorkflowDoc, problem.step) !== null && (
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => {
+                        switchView('canvas')
+                        selectStep(problem.step!)
+                      }}
+                    >
+                      Show {problem.step}
+                    </button>
+                  )}
+                  {line !== null && offset !== undefined && (
+                    <button type="button" className="link-button" onClick={() => showLine(offset)}>
+                      Line {line}
+                    </button>
+                  )}
+                </span>
                 {isInstructions(kind, problem.path) && (
                   <button type="button" className="link-button" onClick={() => prose.current?.focus()}>
                     Go to instructions
@@ -362,6 +572,67 @@ export function DefinitionEditor({
           </ul>
         </section>
       )}
+      {isWorkflow && (
+        <nav className="tabs" aria-label="Editor views">
+          {(['canvas', 'json'] as const).map((candidate) => (
+            <a
+              key={candidate}
+              href={viewHref(candidate)}
+              className={candidate === shownView ? 'tab is-selected' : 'tab'}
+              aria-current={candidate === shownView ? 'page' : undefined}
+              onClick={(event) => {
+                event.preventDefault()
+                switchView(candidate)
+              }}
+            >
+              {candidate === 'canvas' ? 'Canvas' : 'JSON'}
+            </a>
+          ))}
+        </nav>
+      )}
+      {shownView === 'canvas' && (
+        <div className="canvas-editor">
+          <div className="canvas-toolbar">
+            <button type="button" className="secondary" onClick={undo} disabled={past.length === 0}>
+              Undo
+            </button>
+            <button type="button" className="secondary" onClick={redo} disabled={future.length === 0}>
+              Redo
+            </button>
+            <p className="muted small canvas-notice" role="status">
+              {canvasNotice}
+            </p>
+          </div>
+          {parsedWorkflow ? (
+            // A last line of defence: whatever the canvas can't handle stays inside it, never unmounting the edit.
+            <GraphBoundary resetKey={text} fallback="The canvas can't edit this document. Edit it in the JSON view; Save lists what to fix.">
+            <WorkflowCanvas
+              document={current as WorkflowDoc}
+              isNew={slug === null}
+              problems={canvasProblems}
+              selected={selected}
+              onSelect={selectStep}
+              onChange={applyCanvas}
+              onNotice={setCanvasNotice}
+              onEditJson={() => switchView('json')}
+              headingRef={inspectorHeading}
+              focusRequest={focusInspector}
+            />
+            </GraphBoundary>
+          ) : (
+            <p className="banner banner-error">
+              {scan.error
+                ? `The JSON doesn't parse (line ${syntaxLine}): ${scan.error.message}. `
+                : 'The canvas needs a JSON object whose steps, inputs and sub-steps are lists of objects. '}
+              Fix it in the JSON view to use the canvas.{' '}
+              <button type="button" className="link-button" onClick={() => (scan.error ? showLine(scan.error.offset) : switchView('json'))}>
+                {scan.error ? `Go to line ${syntaxLine}` : 'Open the JSON view'}
+              </button>
+            </p>
+          )}
+        </div>
+      )}
+      {shownView === 'json' && (
       <div className="editor-layout">
         <div className="editor-fields">
           {kind === 'skill' && (
@@ -380,6 +651,7 @@ export function DefinitionEditor({
           <div className="field">
             <div className="editor-label-row">
               <label htmlFor="definition-json">{kind === 'skill' ? 'Everything else (JSON)' : 'Definition (JSON)'}</label>
+              {isWorkflow && <span className="muted small">Canvas edits reformat this text.</span>}
               <button type="button" className="link-button" onClick={format}>
                 Format JSON
               </button>
@@ -411,6 +683,7 @@ export function DefinitionEditor({
           </aside>
         )}
       </div>
+      )}
     </article>
   )
 }

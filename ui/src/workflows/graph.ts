@@ -5,6 +5,7 @@
  * longer ones loop round in lanes to the right. Pure: WorkflowGraph.tsx draws it with @xyflow/react.
  */
 
+import { places, type Place } from './canvasEdit'
 import { allSteps, conditionText, KIND_TEXT, skillOf, stepReferences, type StepDoc, type WorkflowDoc } from './definitions'
 
 export const NODE_WIDTH = 240
@@ -15,6 +16,7 @@ const STEP_HEIGHT = 70
 const WHEN_HEIGHT = 20
 const INPUT_ROW = 20
 const LANE = 12
+const SLOT_GAP = 44 // the canvas: room between steps for an insertion slot at least 40 px high
 
 export const INPUT_NODE = '$input'
 
@@ -42,9 +44,21 @@ export interface GraphEdge {
   lane: number // for the others, which lane to the right
 }
 
+/** An insertion slot (the canvas only), in absolute coordinates: where a step can be added or dropped. */
+export interface GraphSlot {
+  id: string // "slot:<parent or ''>:<index>"
+  place: Place
+  label: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface Graph {
   nodes: GraphNode[]
   edges: GraphEdge[]
+  slots: GraphSlot[]
   width: number
   height: number
 }
@@ -73,9 +87,17 @@ function subtitle(step: StepDoc, skillLabel: (slug: string) => string): string {
  */
 export function graphOf(
   document: WorkflowDoc,
-  options: { problems?: Record<string, number>; skillLabel?: (slug: string) => string } = {},
+  options: { problems?: Record<string, number>; skillLabel?: (slug: string) => string; slots?: boolean } = {},
 ): Graph {
   const problems = options.problems ?? {}
+  const withSlots = options.slots ?? false
+  const gap = withSlots ? SLOT_GAP : GAP
+  const labels = new Map(places(document).map((slot) => [`${slot.place.parent ?? ''}:${slot.place.index}`, slot.label]))
+  const slots: GraphSlot[] = []
+  const slot = (parent: string | null, index: number, x: number, y: number, width: number) => {
+    const key = `${parent ?? ''}:${index}`
+    if (withSlots) slots.push({ id: `slot:${key}`, place: { parent, index }, label: labels.get(key) ?? '', x, y, width, height: SLOT_GAP })
+  }
   const skillLabel = options.skillLabel ?? ((slug: string) => slug)
   const steps = (document.steps ?? []).filter((step) => step && typeof step.id === 'string')
   const nodes: GraphNode[] = []
@@ -94,8 +116,11 @@ export function graphOf(
       ariaLabel: `Run input: ${inputs.map((input) => `${input.name}, ${input.type}`).join('; ')}`,
     })
     order.get('')!.push(INPUT_NODE)
-    y += height + GAP
+    y += height + gap
+  } else if (withSlots) {
+    y += gap
   }
+  slot(null, 0, 0, y - gap, NODE_WIDTH + 2 * LOOP_PAD)
 
   steps.forEach((step, position) => {
     const number = `Step ${position + 1} of ${total}`
@@ -104,7 +129,11 @@ export function graphOf(
     if (step.type === 'for_each') {
       const children = (step.steps ?? []).filter((sub) => sub && typeof sub.id === 'string')
       let inner = LOOP_HEADER
-      const childNodes = children.map((sub) => {
+      if (withSlots) {
+        slot(step.id, 0, LOOP_PAD, y + inner, NODE_WIDTH)
+        inner += gap
+      }
+      const childNodes = children.map((sub, position) => {
         parentOf.set(sub.id, step.id)
         const node: GraphNode = {
           id: sub.id, kind: nodeKind(sub), title: sub.id, subtitle: subtitle(sub, skillLabel),
@@ -112,10 +141,11 @@ export function graphOf(
           height: stepHeight(sub), problems: problems[sub.id] ?? 0,
           ariaLabel: `${KIND_TEXT[sub.type] ?? sub.type} step ${sub.id} in ${step.id}${sub.when ? `, ${conditionText(sub.when).toLowerCase()}` : ''}`,
         }
-        inner += node.height + GAP
+        inner += node.height + gap
+        slot(step.id, position + 1, LOOP_PAD, y + inner - gap, NODE_WIDTH)
         return node
       })
-      const height = inner - GAP + LOOP_PAD + (children.length === 0 ? GAP : 0)
+      const height = withSlots ? inner + LOOP_PAD / 2 : inner - GAP + LOOP_PAD + (children.length === 0 ? GAP : 0)
       nodes.push({
         id: step.id, kind: 'for_each', title: step.id, subtitle: subtitle(step, skillLabel), when: null, parent: null,
         x: 0, y, width: NODE_WIDTH + 2 * LOOP_PAD, height, problems: problems[step.id] ?? 0,
@@ -123,7 +153,7 @@ export function graphOf(
       })
       nodes.push(...childNodes)
       order.set(step.id, children.map((sub) => sub.id))
-      y += height + GAP
+      y += height + gap
     } else {
       const height = stepHeight(step)
       nodes.push({
@@ -132,8 +162,9 @@ export function graphOf(
         height, problems: problems[step.id] ?? 0,
         ariaLabel: `${number}, ${KIND_TEXT[step.type] ?? step.type} step ${step.id}${step.when ? `, ${conditionText(step.when).toLowerCase()}` : ''}`,
       })
-      y += height + GAP
+      y += height + gap
     }
+    slot(null, position + 1, 0, y - gap, NODE_WIDTH + 2 * LOOP_PAD)
   })
 
   // One edge per source and target; dashed only when every reference behind it is a `when`.
@@ -159,7 +190,24 @@ export function graphOf(
   return {
     nodes,
     edges,
+    slots,
     width: NODE_WIDTH + 2 * LOOP_PAD + 24 + LANE * Math.min(lanes, 6),
-    height: Math.max(y - GAP, 0),
+    height: Math.max(withSlots ? y : y - GAP, 0),
   }
+}
+
+/**
+ * The slot a dragged step lands in: the nearest one to the point it was dropped at (absolute coordinates) that it
+ * may move to, or null when the drop is far from every slot.
+ */
+export function nearestSlot(graph: Graph, allowed: Place[], x: number, y: number): GraphSlot | null {
+  const ok = new Set(allowed.map((place) => `${place.parent ?? ''}:${place.index}`))
+  let best: { slot: GraphSlot; distance: number } | null = null
+  for (const candidate of graph.slots) {
+    if (!ok.has(`${candidate.place.parent ?? ''}:${candidate.place.index}`)) continue
+    const dx = x < candidate.x ? candidate.x - x : x > candidate.x + candidate.width ? x - candidate.x - candidate.width : 0
+    const distance = Math.hypot(dx, y - (candidate.y + candidate.height / 2))
+    if (!best || distance < best.distance) best = { slot: candidate, distance }
+  }
+  return best && best.distance <= 120 ? best.slot : null
 }

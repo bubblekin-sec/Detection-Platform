@@ -141,6 +141,11 @@ fails if any other import appears, including one from the host application.
      `partially_succeeded` and has not been re-run already. See "Run and step statuses".
    - `GET /api/workflow-runs?workflow=<slug>`: the newest runs of one workflow, for a run list. The source repository
      also filters on one run input field (`article_id`) in Python, because JSON columns are never queried by path.
+   - `POST /api/workflows/{slug}/validate`: the same `validate_workflow` call as saving, without saving (200 with no
+     errors, or the 422 saving would give). The editor's Check uses it.
+   - `GET /api/tools`: every registered tool (iterate the `ToolRegistry`) with `name`, `description`, `for_agents`,
+     `input_schema()` and `output_schema()`, in the shape of `assistant_tools.ToolInfo`. The canvas builds its palette
+     and its source picker from it.
    - `GET /api/workflow-schema`: serve `generate.json_schema()`. (Not under `/api/workflows/`, where it would hide
      a workflow whose slug is `schema`.)
 8. **Supply identity.** `save_workflow`/`save_skill(author=...)` and `queue_run(started_by=...)` take plain strings.

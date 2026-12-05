@@ -440,6 +440,16 @@ export interface DefinitionVersion {
 const definitionsPath = (kind: DefinitionKind) => (kind === 'workflow' ? '/api/workflows' : '/api/skills')
 
 export const listDefinitions = (kind: DefinitionKind) => request<DefinitionSummary[]>('GET', definitionsPath(kind))
+
+/** A tool a workflow step can name (Python code in the repository), with its JSON Schemas. */
+export interface ToolInfo {
+  name: string
+  description: string
+  for_agents: boolean // an agent skill may list it in allowed_tools
+  input_schema: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] }
+  output_schema: Record<string, unknown>
+}
+export const listTools = () => request<ToolInfo[]>('GET', '/api/tools')
 export const listDefinitionVersions = (kind: DefinitionKind, slug: string) =>
   request<VersionSummary[]>('GET', `${definitionsPath(kind)}/${encodeURIComponent(slug)}/versions`)
 /** The latest version, or `version`. */
@@ -454,6 +464,9 @@ export async function saveDefinition(kind: DefinitionKind, slug: string, documen
   const { status, payload } = await send<DefinitionVersion>('PUT', `${definitionsPath(kind)}/${encodeURIComponent(slug)}`, document)
   return { saved: payload, created: status === 201 }
 }
+/** Validate a workflow exactly as saving it would, without saving: resolves when valid, 422 with the problems otherwise. */
+export const checkWorkflow = (slug: string, document: Record<string, unknown>) =>
+  request<{ errors: string[] }>('POST', `/api/workflows/${encodeURIComponent(slug)}/validate`, document)
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)
 

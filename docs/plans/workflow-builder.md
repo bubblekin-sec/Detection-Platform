@@ -1,8 +1,8 @@
 # Plan: Workflow builder
 
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
-5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03 and 7 (assistant tool set) on 2026-12-04; see
-their notes. Slice 8 is next.
+5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set) and 8 (canvas) on
+2026-12-04; see their notes. Slice 9 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -214,7 +214,7 @@ Each slice ends in something that runs. Every slice also meets the checks under 
 7. **Assistant tool set.** The functions in `assistant_tools` and a minimal chat panel that uses them.
    - Asked for a workflow, the assistant returns a definition that validates and opens in the editor as a draft.
    - It can only save drafts; it cannot run workflows.
-8. **Canvas.** Drag-and-drop editing over the same document. Consult `ui-designer` first.
+8. **Canvas.** Drag-and-drop editing over the same document. Consult `ui-designer` first. See "Slice 8 notes".
 9. **Triggers and export.** New-article trigger (reusing the priority gate and a daily cap), schedules, and a
    deterministic export of definitions to files, modelled on `sync-rules`.
 
@@ -499,6 +499,57 @@ The original goal (coverage from an article, with suggested rules) is complete a
   There is no diff against the base version yet; the banner links to it.
 - **Measured:** `list_tools` returns about 3,700 characters with this repository's tools (20,700 with every schema),
   two named tools about 2,700, the workflow schema 6,200. Not yet tried with a real model.
+
+## Slice 8 notes
+
+- **Design** (from `ui-designer`): the canvas is the workflow editor's default view, `?view=canvas|json` on the same
+  routes; the skill editor is unchanged. Both views edit one value, the editor's JSON text: every canvas action parses
+  it, changes the document (`canvasEdit.ts`, pure, each edit returns a new document) and writes it back formatted, so
+  dirty tracking, the leave guard, Save, drafts and `?from=` work as before, and the views can't drift. The cost is
+  that a canvas edit reformats hand-written JSON (said beside the text box). The canvas works only on text that
+  parses; otherwise it says which line and links to it. Switching view keeps the editor mounted (`App.tsx` keys it on
+  the query without `view`, and `navigate(..., { stays: true })` skips the leave guard). No layout positions are
+  stored: order is execution order and scope, and positions would be noise in every version, the slice 9 export and
+  what the assistant writes.
+- **Drag and drop means order.** The column (`graph.ts` with `slots`) has an insertion slot, a real button, before
+  the first step, after each step and inside each `for_each`; a slot opens the Add step chooser (tools, skills, agent
+  skills and, at the top level, for each; a filter) in the inspector's place, and the new step is inserted unwired
+  with an id made from its tool or skill and selected. Dragging a step drops it on the nearest slot it may take
+  (`nearestSlot`; a `for_each` never goes into one, and a loop's last sub-step can't leave it); the layout follows the
+  new order and nodes never keep a free position. Keyboard: Alt+Up and Alt+Down on a focused step, and Move up, Move
+  down and Move to (every slot, by name) in the inspector. `places()` in `canvasEdit.ts` owns the slots for all three.
+- **Wiring is a source picker per input, not edge dragging** (a reference carries a path, and `$input`, `$item` and
+  literals have no node). Inputs come from the tool's or skill's input schema, required first; Source is a run input,
+  the item (inside a loop), an earlier step in scope, a fixed value edited by its type (`$` escaped as `$$`) or the
+  raw value as text; Field lists the source's output fields two levels deep with types, noting a type that differs.
+  Output schemas come from `GET /api/tools` (new: name, description, `for_agents`, both JSON Schemas, from the
+  workflow registry), skill documents, and the fixed `for_each` output shape; `$item` is the `items` schema of the
+  list it runs over. `when` offers the source field's `enum` as checkboxes. Inputs the schema doesn't declare are
+  listed with Remove. Edges stay a read-out.
+- **References** follow a rename (step ids: `$steps.<id>.output[...]` in inputs, `when` and `items`; run inputs:
+  `$input.<name>`), only as whole values, as the engine reads them. A delete leaves references alone and says which
+  steps still read the step; a move is never blocked. Local checks in the browser (`wiringNotes`: not wired but
+  required, a source that doesn't run before the step, `$item` outside a loop, an unknown run input) show as
+  "Check:" under the field, never block Save, and the API stays the authority.
+- **Problems** from a 422 are keyed to the step id in the document that was sent (`splitStepPath`), so after later
+  moves they stay on their step: on its node, under the field in the inspector, and in the problems panel with Show
+  step (and a line link, re-derived from where the step is now). **Check** (`POST /api/workflows/{slug}/validate`,
+  new) returns what saving would, without saving. Undo and Redo (buttons, Ctrl+Z, Ctrl+Shift+Z outside text fields)
+  are a stack of texts, one per canvas edit; typing in the JSON view clears it.
+- **After review:** a parsed document the canvas can't walk (`"steps": {}`, say) is sent to the JSON view
+  (`canvasCanEdit`), with a boundary round the canvas as well, so the edit is never lost. A drop on a step's own slots,
+  or a click that moves a few pixels (`nodeDragThreshold` 5), moves nothing. A loop's only sub-step is offered no
+  place outside it. A problem on a removed step says "(removed)" and has no line link; a rename carries its problems
+  to the new id. Renaming a sub-step warns about steps that read the loop's output, whose items name outputs by
+  sub-step id (`coverage_report` reads `candidates` and `judge` that way unless its `candidates_step`/`judge_step`
+  say otherwise); no reference can be rewritten for that. Ctrl+Z and Ctrl+Shift+Z listen on the page while the canvas
+  shows. The catalog (tools, skills) is fetched again each time the canvas view opens.
+- **Tests** select nodes by keyboard: a pointer press on a draggable node starts d3-drag, which jsdom's events can't
+  drive. Pointer dragging is therefore checked only through `nearestSlot` and by hand. Slots set `pointer-events:
+  all` themselves, as React Flow turns them off on nodes that are neither selectable nor draggable.
+- **Deferred:** "pick mode" (clicking a node to fill a source picker), dragging from a palette, connecting by
+  dragging edges, pan and zoom, multi-select and copy, a diff against the base version, editing skills from the
+  canvas, and auto-wiring.
 
 ## Keeping the handoff current
 

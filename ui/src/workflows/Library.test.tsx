@@ -302,7 +302,7 @@ describe('Definition editor', () => {
           : { status: 201, body: version(5) },
     })
     const user = userEvent.setup()
-    open('/library/workflows/article-coverage/edit')
+    open('/library/workflows/article-coverage/edit?view=json')
 
     const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -327,7 +327,7 @@ describe('Definition editor', () => {
   it('reports a syntax error without asking the API, and an unchanged save', async () => {
     const api = routes({ 'PUT /api/workflows/article-coverage': () => ({ status: 200, body: version(4) }) })
     const user = userEvent.setup()
-    open('/library/workflows/article-coverage/edit')
+    open('/library/workflows/article-coverage/edit?view=json')
 
     const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
     const original = text.value
@@ -349,7 +349,7 @@ describe('Definition editor', () => {
 
   it('keeps an unsaved edit when the graph preview cannot draw it', async () => {
     routes()
-    open('/library/workflows/article-coverage/edit')
+    open('/library/workflows/article-coverage/edit?view=json')
 
     const text = (await screen.findByLabelText('Definition (JSON)')) as HTMLTextAreaElement
     expect(await screen.findByLabelText(/Graph of Article coverage/)).toBeInTheDocument()
@@ -367,7 +367,7 @@ describe('Definition editor', () => {
   it('saves an earlier version unchanged as the newest', async () => {
     const api = routes({ 'PUT /api/workflows/article-coverage': () => ({ status: 201, body: version(5) }) })
     const user = userEvent.setup()
-    open('/library/workflows/article-coverage/edit?from=1')
+    open('/library/workflows/article-coverage/edit?from=1&view=json')
 
     expect(await screen.findByText(/You're editing version 1; the latest is version 4/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -380,7 +380,7 @@ describe('Definition editor', () => {
     routes()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const user = userEvent.setup()
-    open('/library/workflows/article-coverage/edit')
+    open('/library/workflows/article-coverage/edit?view=json')
 
     await user.type(await screen.findByLabelText('Definition (JSON)'), ' ')
     act(() => {
@@ -397,7 +397,7 @@ describe('Definition editor', () => {
     routes()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const user = userEvent.setup()
-    open('/library/workflows/article-coverage/edit')
+    open('/library/workflows/article-coverage/edit?view=json')
 
     await user.type(await screen.findByLabelText('Definition (JSON)'), ' ')
     await user.click(screen.getByRole('link', { name: 'Library' }))

@@ -79,6 +79,19 @@ def test_an_invalid_document_is_rejected_per_field_and_nothing_is_saved(db_clien
     assert db_client.get("/api/workflows").json() == []
 
 
+def test_a_document_is_checked_exactly_as_saving_would_and_nothing_is_saved(db_client, db_session):
+    document = {**TWO_STEPS, "steps": [{"id": "first", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.nope"}}]}
+
+    bad = db_client.post("/api/workflows/article-twice/validate", json=document)
+    good = db_client.post("/api/workflows/article-twice/validate", json=TWO_STEPS)
+    other = db_client.post("/api/workflows/article-twice/validate", json={**TWO_STEPS, "slug": "elsewhere"})
+
+    assert (bad.status_code, bad.json()) == (422, {"detail": {"errors": ["steps.0.input.article_id: no workflow input 'nope'"]}})
+    assert (good.status_code, good.json()) == (200, {"errors": []})
+    assert other.json() == {"detail": {"errors": ["slug: must be 'article-twice', as in the URL"]}}
+    assert db_client.get("/api/workflows").json() == []
+
+
 def test_saving_again_versions_only_real_changes(db_client, db_session):
     assert db_client.put("/api/workflows/article-twice", json=TWO_STEPS).status_code == 201
     assert db_client.put("/api/workflows/article-twice", json=TWO_STEPS).status_code == 200
@@ -193,6 +206,19 @@ def test_the_published_schema_is_served(client):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/schema+json"
     assert response.json()["title"] == "WorkflowDefinition"
+
+
+def test_the_tools_a_workflow_can_use_are_listed_with_their_schemas(client):
+    response = client.get("/api/tools")
+
+    assert response.status_code == 200
+    tools = {tool["name"]: tool for tool in response.json()}
+    article = tools["get_article"]
+    assert article["description"]
+    assert "article_id" in article["input_schema"]["properties"]
+    assert article["output_schema"]["type"] == "object"
+    assert tools["catalog_candidates"]["for_agents"] is True
+    assert list(tools) == sorted(tools)
 
 
 def test_a_failed_run_is_run_again_from_its_failed_step_and_a_succeeded_one_is_not(db_client, db_session, article,

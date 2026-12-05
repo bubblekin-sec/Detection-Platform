@@ -25,7 +25,8 @@ function current(): Location {
 }
 
 /** Minimal history-based routing (path + query string); swap for a router library if routes nest. */
-type Navigate = (href: string, options?: { keepScroll?: boolean; replace?: boolean }) => void
+// `stays`: the page stays mounted (the editor switching between its views), so an unsaved edit isn't left.
+type Navigate = (href: string, options?: { keepScroll?: boolean; replace?: boolean; stays?: boolean }) => void
 
 function shownHref(): string {
   return window.location.pathname + window.location.search
@@ -47,8 +48,8 @@ function useLocation(): [Location, Navigate] {
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
-  function navigate(href: string, options: { keepScroll?: boolean; replace?: boolean } = {}) {
-    if (!mayLeave()) return // e.g. an unsaved edit the user chose to keep
+  function navigate(href: string, options: { keepScroll?: boolean; replace?: boolean; stays?: boolean } = {}) {
+    if (!options.stays && !mayLeave()) return // e.g. an unsaved edit the user chose to keep
     if (options.replace) window.history.replaceState(null, '', href)
     else window.history.pushState(null, '', href)
     shown.current = shownHref()
@@ -65,6 +66,13 @@ const NAV = [
   { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
+
+/** The query without `?view=`: switching the editor's view keeps the editor (and its unsaved edit) mounted. */
+function withoutView(search: string): string {
+  const query = new URLSearchParams(search)
+  query.delete('view')
+  return query.toString()
+}
 
 export function App() {
   const [location, navigate] = useLocation()
@@ -204,11 +212,19 @@ export function App() {
         )}
         {(page.page === 'definition-edit' || page.page === 'definition-new') && (
           <DefinitionEditor
-            key={location.path + location.search}
+            key={location.path + withoutView(location.search)}
             kind={page.kind}
             slug={page.page === 'definition-edit' ? page.slug : null}
             from={Number(new URLSearchParams(location.search).get('from')) || null}
             draft={Number(new URLSearchParams(location.search).get('draft')) || null}
+            view={new URLSearchParams(location.search).get('view') === 'json' ? 'json' : 'canvas'}
+            onViewChange={(view) => {
+              const query = new URLSearchParams(location.search)
+              if (view === 'canvas') query.delete('view')
+              else query.set('view', view)
+              const search = query.toString()
+              navigate(`${location.path}${search ? `?${search}` : ''}`, { replace: true, keepScroll: true, stays: true })
+            }}
             onSaved={(href, saved) => {
               setNotice({ path: href, notice: saved })
               navigate(href)

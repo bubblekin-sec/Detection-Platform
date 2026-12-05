@@ -21,3 +21,11 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   groups. Rows keep source order inside a group; Details opens the evidence.
 - **Coverage line** (`ui/src/workflows/CoverageLine.tsx`, `.coverage-line`): one quiet row on the article page with
   the latest check's counts or progress, Open, and Check again. Check again is hidden while a check runs.
+- **Execution spine with insertion slots** (`ui/src/workflows/WorkflowGraph.tsx` `editing`, `graph.ts` slots,
+  `canvasEdit.ts` `places`): when order is execution, the column is the only layout; slots (real buttons, quiet until
+  the column is hovered or focused) are the only place to add or drop, and every slot is also reachable by name from
+  a Move to select and by Alt+Up and Alt+Down.
+- **Source picker** (`ui/src/workflows/StepInspector.tsx` `SourcePicker`): one fieldset per input, named by the
+  input, with its requirement and type; Source (grouped: run input, this item, earlier steps, a fixed value, as
+  text), Field with each output field's type, the resulting value shown as code, and messages under it as
+  "Problem:" (the API) or "Check:" (the browser's own wiring checks).

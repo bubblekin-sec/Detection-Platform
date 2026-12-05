@@ -81,7 +81,7 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-04): slice 7 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
+**Status (2026-12-04): slice 8 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
 steps, with `when` conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their
 failed steps through the API. The same workflows run on Anthropic or an OpenAI-compatible endpoint such as Azure AI
 Foundry (`LLM_PROVIDER`); the OpenAI-compatible path is tested against hand-written responses in the API's shape,
@@ -91,7 +91,9 @@ coverage by behaviour and by technique, and drafts a Sigma rule (with its Defend
 Review. The UI has a coverage run page (`ui/src/workflows/`), started from the article page, showing each gap's
 draft and, for an agent judge, its tool calls; and a library (`/library`) that lists workflows and skills, draws a
 workflow as a read-only graph, keeps every version viewable and runnable, and edits definitions as JSON with problems
-placed on their lines. A library assistant (`/library/assistant`) drafts workflows and skills on request with the
+placed on their lines. A workflow is also edited on a canvas over the same document: steps added at insertion slots,
+moved by dragging or from the keyboard, and wired with a per-input source picker read from the tools' and skills'
+schemas (`GET /api/tools`), with a Check that validates without saving (`POST /api/workflows/{slug}/validate`). A library assistant (`/library/assistant`) drafts workflows and skills on request with the
 engine's assistant tool set; a draft is never runnable and becomes a version only when a person saves it in the
 editor. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
@@ -103,7 +105,7 @@ tables below that don't exist yet belong to later slices; the status line of the
 | --- | --- |
 | `api/workflow_engine/` | Copy unchanged. It imports nothing from `api/app/`. If a change seems necessary, the need belongs in an adapter. |
 | `api/app/workflows/` | Read as worked examples, then write the enterprise equivalents. These are this repository's adapters, tools and routes. `drafts.py` (gap drafting) also uses `api/app/detection/` (`rules.py`, `sigma.py`, `kql.py`, `kql_schema.py`, `lint.py`), `app/rules/duplicates.py`, `app/pipeline/rule_generation.py` (`converted_query`, `rule_level`, `sigma_digest`) and `app/models.py` (`Article`, `DetectionRule`): the enterprise's own rule validation, conversion and storage replace them. |
-| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run and definition calls and types, `ApiError.byField`, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`, `definitionHref`, and the leave guard `setLeaveGuard`/`mayLeave` that `App.tsx` checks before navigating), `ui/src/format.ts` (`formatDate`, `formatNumber`, `plural`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`, `NoWorker`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*`, `.run-step*`, `.library-*`, `.step-*`, `.editor-*`, `.problems*`, `.assistant-*` and `.draft-row` styles and `--partial` tokens in `ui/src/index.css`. The graph uses `@xyflow/react` (MIT), imported only by `WorkflowGraph.tsx` and loaded lazily; the canvas (slice 8) builds on it. `fixtures/` is a copy of a seeded workflow for the UI tests. |
+| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run and definition calls and types, `ApiError.byField`, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`, `definitionHref`, and the leave guard `setLeaveGuard`/`mayLeave` that `App.tsx` checks before navigating), `ui/src/format.ts` (`formatDate`, `formatNumber`, `plural`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`, `NoWorker`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*`, `.run-step*`, `.library-*`, `.step-*`, `.editor-*`, `.problems*`, `.problem-links`, `.assistant-*`, `.draft-row`, `.canvas-*`, `.source-*`, `.inspector-*` and `.add-step-*` styles and `--partial` tokens in `ui/src/index.css`. The graph uses `@xyflow/react` (MIT), imported only by `WorkflowGraph.tsx` and loaded lazily; the canvas is that file's `editing` mode, and `WorkflowCanvas.tsx`, `StepInspector.tsx`, `canvasEdit.ts` and `schemaFields.ts` don't import it. The canvas also needs `App.tsx`'s `stays` navigation option (a view switch that keeps the editor and its unsaved edit). `fixtures/` is a copy of a seeded workflow for the UI tests. |
 | Everything else | Not part of this feature. |
 
 ### Adapters to write

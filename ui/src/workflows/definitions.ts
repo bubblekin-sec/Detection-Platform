@@ -166,18 +166,55 @@ export function describePath(document: WorkflowDoc | SkillDoc, path: string): st
   return [...names, rest].filter(Boolean).join(' › ')
 }
 
+/**
+ * Whether the canvas can work on a parsed document: arrays where the format has arrays, objects in them. Anything else
+ * (a half-edited `"steps": {}`) is edited in the JSON view, which says so; the canvas would otherwise fail outright.
+ */
+export function canvasCanEdit(document: unknown): document is WorkflowDoc {
+  const isObject = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value)
+  const listOfObjects = (value: unknown) => value === undefined || (Array.isArray(value) && value.every(isObject))
+  if (!isObject(document)) return false
+  const { steps, inputs } = document as { steps?: unknown; inputs?: unknown }
+  return (
+    listOfObjects(inputs) &&
+    listOfObjects(steps) &&
+    ((steps as StepDoc[] | undefined) ?? []).every((step) => step.type !== 'for_each' || listOfObjects(step.steps))
+  )
+}
+
 /** The innermost step an error path is about ("steps.4.steps.1.input.x" -> "judge"), for marking it in the graph. */
 export function stepOfPath(document: WorkflowDoc, path: string): string | null {
+  return splitStepPath(document, path).step
+}
+
+/**
+ * An error path split into the step it is about and the rest ("steps.4.steps.1.input.x" -> judge, "input.x"), so a
+ * problem stays on its step when the canvas later moves steps around; `step` is null for the workflow's own fields.
+ */
+export function splitStepPath(document: WorkflowDoc, path: string): { step: string | null; rest: string } {
   const segments = path.split('.')
   let steps = document.steps
-  let found: string | null = null
-  for (let index = 0; segments[index] === 'steps' && Array.isArray(steps); index += 2) {
-    const step = steps[Number(segments[index + 1])]
-    if (!step || typeof step.id !== 'string') break
-    found = step.id
-    steps = step.steps
+  let step: string | null = null
+  let used = 0
+  for (let index = 0; segments[index] === 'steps' && /^\d+$/.test(segments[index + 1] ?? '') && Array.isArray(steps); index += 2) {
+    const found = steps[Number(segments[index + 1])]
+    if (!found || typeof found.id !== 'string') break
+    step = found.id
+    steps = found.steps
+    used = index + 2
   }
-  return found
+  return { step, rest: segments.slice(used).join('.') }
+}
+
+/** The error path of a step where it is now ("judge" -> "steps.4.steps.1"), or null when it is gone. */
+export function stepPath(document: WorkflowDoc, id: string): string | null {
+  const top = Array.isArray(document.steps) ? document.steps : []
+  for (const [index, step] of top.entries()) {
+    if (step?.id === id) return `steps.${index}`
+    const inner = step?.type === 'for_each' && Array.isArray(step.steps) ? step.steps.findIndex((sub) => sub?.id === id) : -1
+    if (inner >= 0) return `steps.${index}.steps.${inner}`
+  }
+  return null
 }
 
 /** A note the library shows once after a save ("Saved as version 5."). */

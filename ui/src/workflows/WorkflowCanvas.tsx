@@ -1,0 +1,556 @@
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+
+import { describeError, getDefinition, listDefinitions, listTools, type DefinitionSummary, type ToolInfo } from '../api'
+import {
+  insertStep,
+  loopReaders,
+  movesFor,
+  ownSlots,
+  moveToSlot,
+  nudge,
+  places,
+  removeStep,
+  renameInput,
+  renameStep,
+  STEP_ID,
+  uniqueId,
+  wiringNotes,
+  type Place,
+} from './canvasEdit'
+import { agentLimitsText, allSteps, parseReference, type SkillDoc, type StepDoc, type WorkflowDoc, type WorkflowInputDoc } from './definitions'
+import { GraphBoundary } from './GraphBoundary'
+import { forEachOutput, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
+import { StepInspector, type StepProblem } from './StepInspector'
+import { useDraft } from './useDraft'
+
+const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
+
+/** A problem from the API, keyed to a step id (null: the workflow's own fields) rather than an index path. */
+export interface CanvasProblem {
+  step: string | null
+  rest: string
+  message: string
+}
+
+const INPUT_TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object']
+
+/** The palette and the schemas the source picker reads. Loaded once; skill documents as the workflow uses them. */
+function useCatalog(document: WorkflowDoc) {
+  const [tools, setTools] = useState<Map<string, ToolInfo> | null>(null)
+  const [skills, setSkills] = useState<DefinitionSummary[] | null>(null)
+  const [skillDocs, setSkillDocs] = useState<Map<string, SkillDoc>>(new Map())
+  const [error, setError] = useState<string | null>(null)
+  const asked = useRef(new Set<string>())
+
+  useEffect(() => {
+    let current = true
+    Promise.all([listTools(), listDefinitions('skill')])
+      .then(([toolList, skillList]) => {
+        if (!current) return
+        setTools(new Map(toolList.map((tool) => [tool.name, tool])))
+        setSkills(skillList)
+      })
+      .catch((failure) => {
+        if (!current) return
+        setTools(new Map())
+        setSkills([])
+        setError(describeError(failure))
+      })
+    return () => {
+      current = false
+    }
+  }, [])
+
+  const wanted = [...new Set(allSteps(document).map((step) => step.skill))]
+    .filter((slug): slug is string => typeof slug === 'string' && slug !== '')
+    .sort()
+    .join(' ')
+  useEffect(() => {
+    for (const slug of wanted.split(' ').filter((candidate) => candidate && !asked.current.has(candidate))) {
+      asked.current.add(slug)
+      getDefinition('skill', slug)
+        .then((found) => setSkillDocs((docs) => new Map(docs).set(slug, found.document as SkillDoc)))
+        .catch(() => {}) // an unknown skill: its inputs are shown as written, and Save says what is wrong
+    }
+  }, [wanted])
+
+  return { tools, skills, skillDocs, error }
+}
+
+/** What each step outputs and what each loop's item is, as far as the tool and skill schemas say. */
+function schemaReader(document: WorkflowDoc, tools: Map<string, ToolInfo>, skillDocs: Map<string, SkillDoc>) {
+  const steps = new Map(allSteps(document).map((step) => [step.id, step]))
+  const outputOf = (id: string, depth = 0): JsonSchema | null => {
+    const step = steps.get(id)
+    if (!step || depth > 4) return null
+    if (step.type === 'tool') return (step.tool && (tools.get(step.tool)?.output_schema as JsonSchema)) || null
+    if (step.type === 'skill' || step.type === 'agent') return (step.skill && (skillDocs.get(step.skill)?.output_schema as JsonSchema)) || null
+    if (step.type === 'for_each') {
+      const item = itemOf(id, depth + 1) ?? {}
+      return { ...forEachOutput(item), $defs: item.$defs }
+    }
+    return null
+  }
+  const itemOf = (id: string, depth = 0): JsonSchema | null => {
+    const loop = steps.get(id)
+    const reference = loop?.type === 'for_each' ? parseReference(loop.items) : null
+    if (!reference || reference.root !== 'steps' || !reference.stepId) return null
+    const root = outputOf(reference.stepId, depth + 1)
+    const list = root ? schemaAt(root, reference.path) : null
+    if (!root || !list?.items) return null
+    return { ...resolve(list.items, root), $defs: root.$defs }
+  }
+  return { outputOf: (id: string) => outputOf(id), itemOf: (id: string) => itemOf(id) }
+}
+
+export function WorkflowCanvas({
+  document,
+  isNew,
+  problems,
+  selected,
+  onSelect,
+  onChange,
+  onNotice,
+  onEditJson,
+  headingRef,
+  focusRequest,
+}: {
+  document: WorkflowDoc
+  isNew: boolean
+  problems: CanvasProblem[]
+  selected: string | null
+  onSelect: (id: string | null) => void
+  // `renamed`: a step's id changed, so whatever is keyed to the old id (its problems) follows it.
+  onChange: (next: WorkflowDoc, message: string, select?: string | null, renamed?: { from: string; to: string }) => void
+  onNotice: (message: string) => void // something refused: says why and changes nothing
+  onEditJson: () => void
+  headingRef: RefObject<HTMLHeadingElement | null>
+  focusRequest: number // raised when a step is chosen: the inspector heading takes focus, once it is there
+}) {
+  const { tools, skills, skillDocs, error } = useCatalog(document)
+  const [adding, setAdding] = useState<Place | null>(null)
+  const filterRef = useRef<HTMLInputElement>(null)
+  const returnTo = useRef<string | null>(null) // the slot whose chooser was cancelled: focus goes back to it
+  const catalog: Catalog | null = useMemo(
+    () =>
+      tools && skills
+        ? { tools, skills, skillDoc: (slug: string) => skillDocs.get(slug), ...schemaReader(document, tools, skillDocs) }
+        : null,
+    [document, tools, skills, skillDocs],
+  )
+  const exists = selected !== null && allSteps(document).some((step) => step.id === selected)
+
+  // Focus follows the work: the chooser's filter when a slot opens it, the inspector heading when a step is chosen.
+  useEffect(() => {
+    if (adding) filterRef.current?.focus()
+    else if (returnTo.current) {
+      globalThis.document.querySelector<HTMLElement>(`[data-slot="${CSS.escape(returnTo.current)}"]`)?.focus()
+      returnTo.current = null
+    }
+  }, [adding])
+  const cancelAdding = () => {
+    if (adding) returnTo.current = `${adding.parent ?? ''}:${adding.index}`
+    setAdding(null)
+  }
+  const ready = catalog !== null
+  useEffect(() => {
+    if (focusRequest > 0 && ready) headingRef.current?.focus()
+  }, [focusRequest, ready, headingRef])
+
+  const stepProblems: Record<string, number> = {}
+  for (const problem of problems) if (problem.step) stepProblems[problem.step] = (stepProblems[problem.step] ?? 0) + 1
+
+  function attempt(make: () => WorkflowDoc, message: string, select?: string | null) {
+    let next: WorkflowDoc
+    try {
+      next = make()
+    } catch (refused) {
+      onNotice(refused instanceof Error ? `Not moved: ${refused.message}` : 'Not moved.')
+      return
+    }
+    onChange(next, message, select)
+  }
+  const moveTo = (id: string, slot: Place) => {
+    const label = places(document).find((candidate) => candidate.place.parent === slot.parent && candidate.place.index === slot.index)?.label
+    attempt(() => moveToSlot(document, id, slot), `Moved ${id} ${label ?? ''}.`.replace(' .', '.'))
+  }
+
+  const notesFor = (id: string) => {
+    const step = allSteps(document).find((candidate) => candidate.id === id)
+    const schema = step && catalog ? inputSchemaOf(step, catalog) : null
+    return wiringNotes(document, id, schema ? (resolve(schema, schema).required ?? []) : [])
+  }
+
+  function add(step: StepDoc) {
+    if (!adding) return
+    const place = adding
+    setAdding(null)
+    attempt(() => insertStep(document, step, place), `Added ${step.id}.`, step.id)
+  }
+
+  return (
+    <div className="canvas-layout">
+      <div className="canvas-column">
+        {error && (
+          <p className="banner banner-error" role="alert">
+            Could not load the tools and skills: {error} The canvas still edits; inputs are shown as written.
+          </p>
+        )}
+        <GraphBoundary resetKey={document} fallback="The canvas can't draw this document. Edit it in the JSON view; Save lists what to fix.">
+          <Suspense fallback={<p className="muted">Loading canvas…</p>}>
+            <WorkflowGraph
+              document={document}
+              selected={exists ? selected : null}
+              onSelect={(id) => {
+                setAdding(null)
+                onSelect(id)
+              }}
+              problems={stepProblems}
+              skillLabel={(slug) => slug}
+              editing={{
+                adding,
+                onAdd: (place) => {
+                  onSelect(null)
+                  setAdding(place)
+                },
+                onMove: moveTo,
+                onNudge: (id, direction) => {
+                  const slot = nudge(document, id, direction)
+                  if (slot) moveTo(id, slot)
+                },
+                movesFor: (id) => movesFor(document, id).map((slot) => slot.place),
+                ownSlots: (id) => ownSlots(document, id),
+              }}
+            />
+          </Suspense>
+        </GraphBoundary>
+      </div>
+      <div className="canvas-side">
+        {!catalog ? (
+          <p className="muted">Loading tools and skills…</p>
+        ) : adding ? (
+          <AddStep
+            document={document}
+            place={adding}
+            catalog={catalog}
+            filterRef={filterRef}
+            onChoose={add}
+            onCancel={cancelAdding}
+          />
+        ) : exists ? (
+          <GraphBoundary resetKey={document} fallback="This step can't be shown here. Edit it in the JSON view.">
+            <StepInspector
+              key={selected}
+              document={document}
+              id={selected}
+              catalog={catalog}
+              problems={problems.filter((problem) => problem.step === selected).map(({ rest, message }): StepProblem => ({ rest, message }))}
+              notes={notesFor(selected)}
+              headingRef={headingRef}
+              onChangeStep={(step, message) => {
+                const next = structuredClone(document)
+                const found = allSteps(next).find((candidate) => candidate.id === selected)!
+                for (const field of Object.keys(found) as (keyof StepDoc)[]) delete found[field]
+                Object.assign(found, step)
+                onChange(next, message)
+              }}
+              onRename={(to) => {
+                const count = allSteps(document).reduce(
+                  (total, step) =>
+                    total +
+                    [...Object.values(step.input ?? {}), step.when?.value, step.type === 'for_each' ? step.items : undefined].filter(
+                      (value) => parseReference(value)?.stepId === selected,
+                    ).length,
+                  0,
+                )
+                const loop = loopReaders(document, selected)
+                const byName = loop?.readers.length
+                  ? ` ${loop.readers.join(', ')} read${loop.readers.length === 1 ? 's' : ''} ${loop.loop}'s output, where each item's outputs are named by step id: check ${loop.readers.length === 1 ? 'it doesn\'t' : 'they don\'t'} expect ${selected}.`
+                  : ''
+                onChange(
+                  renameStep(document, selected, to),
+                  `Renamed ${selected} to ${to}; ${count} reference${count === 1 ? '' : 's'} updated.${byName}`,
+                  to,
+                  { from: selected, to },
+                )
+              }}
+              onMove={(slot) => moveTo(selected, slot)}
+              onDelete={() => {
+                const { document: next, dangling } = removeStep(document, selected)
+                onChange(next, `Deleted ${selected}.${dangling.length ? ` ${dangling.join(', ')} still read${dangling.length === 1 ? 's' : ''} it.` : ''}`, null)
+              }}
+              onSelect={onSelect}
+              onEditJson={onEditJson}
+            />
+          </GraphBoundary>
+        ) : (
+          <WorkflowSettings
+            document={document}
+            isNew={isNew}
+            problems={problems.filter((problem) => problem.step === null)}
+            headingRef={headingRef}
+            onChange={onChange}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The steps that can go in a slot, by kind, with a filter. Choosing one adds it there, unwired, and selects it. */
+function AddStep({
+  document,
+  place,
+  catalog,
+  filterRef,
+  onChoose,
+  onCancel,
+}: {
+  document: WorkflowDoc
+  place: Place
+  catalog: Catalog
+  filterRef: RefObject<HTMLInputElement | null>
+  onChoose: (step: StepDoc) => void
+  onCancel: () => void
+}) {
+  const [filter, setFilter] = useState('')
+  const filterId = useId()
+  const label = places(document).find((slot) => slot.place.parent === place.parent && slot.place.index === place.index)?.label ?? ''
+  const matches = (...texts: (string | undefined)[]) => texts.some((text) => text?.toLowerCase().includes(filter.trim().toLowerCase()))
+  const required = (schema: JsonSchema | undefined) => (schema ? (resolve(schema, schema).required ?? []) : [])
+  const tools = [...catalog.tools.values()].filter((tool) => matches(tool.name, tool.description))
+  const plain = catalog.skills.filter((skill) => !skill.allowed_tools?.length && matches(skill.slug, skill.description))
+  const agents = catalog.skills.filter((skill) => skill.allowed_tools?.length && matches(skill.slug, skill.description))
+  const groups: { title: string; entries: { key: string; name: string; text: string; step: () => StepDoc }[] }[] = [
+    {
+      title: 'Tools',
+      entries: tools.map((tool) => ({
+        key: `tool:${tool.name}`,
+        name: tool.name,
+        text: `${tool.description}${required(tool.input_schema as JsonSchema).length ? ` Takes ${required(tool.input_schema as JsonSchema).join(', ')}.` : ''}`,
+        step: () => ({ id: uniqueId(document, tool.name), type: 'tool', tool: tool.name, input: {} }),
+      })),
+    },
+    {
+      title: 'Skills',
+      entries: plain.map((skill) => ({
+        key: `skill:${skill.slug}`,
+        name: skill.slug,
+        text: skill.description,
+        step: () => ({ id: uniqueId(document, skill.slug), type: 'skill', skill: skill.slug, input: {} }),
+      })),
+    },
+    {
+      title: 'Agent skills',
+      entries: agents.map((skill) => ({
+        key: `agent:${skill.slug}`,
+        name: skill.slug,
+        text: `${skill.description} ${agentLimitsText(skill)}.`,
+        step: () => ({ id: uniqueId(document, skill.slug), type: 'agent', skill: skill.slug, input: {} }),
+      })),
+    },
+  ]
+  if (place.parent === null && matches('for each', 'loop')) {
+    groups.push({
+      title: 'For each',
+      entries: [{
+        key: 'for_each',
+        name: 'for_each',
+        text: 'Runs sub-steps once per item of a list, one item at a time.',
+        step: () => ({ id: uniqueId(document, 'each'), type: 'for_each', items: '', max_items: 50, steps: [] }),
+      }],
+    })
+  }
+  return (
+    <section
+      className="panel canvas-inspector"
+      aria-labelledby="add-step-heading"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onCancel()
+      }}
+    >
+      <h2 id="add-step-heading">Add a step {label}</h2>
+      <div className="field">
+        <label htmlFor={filterId}>Filter</label>
+        <input id={filterId} ref={filterRef} value={filter} onChange={(event) => setFilter(event.target.value)} />
+      </div>
+      {groups.map((group) =>
+        group.entries.length === 0 ? null : (
+          <div key={group.title} role="group" aria-label={group.title}>
+            <h3>{group.title}</h3>
+            <ul className="add-step-list">
+              {group.entries.map((entry) => (
+                <li key={entry.key}>
+                  <button type="button" className="add-step-entry" onClick={() => onChoose(entry.step())}>
+                    <code>{entry.name}</code>
+                    <span className="muted small">{entry.text}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ),
+      )}
+      {groups.every((group) => group.entries.length === 0) && <p className="muted">Nothing matches “{filter}”.</p>}
+      <button type="button" className="secondary" onClick={onCancel}>
+        Cancel
+      </button>
+    </section>
+  )
+}
+
+/** With no step selected: the workflow's name, description, budget and run inputs. */
+function WorkflowSettings({
+  document,
+  isNew,
+  problems,
+  headingRef,
+  onChange,
+}: {
+  document: WorkflowDoc
+  isNew: boolean
+  problems: CanvasProblem[]
+  headingRef: RefObject<HTMLHeadingElement | null>
+  onChange: (next: WorkflowDoc, message: string) => void
+}) {
+  const inputs: WorkflowInputDoc[] = Array.isArray(document.inputs) ? document.inputs : []
+  const about = (prefix: string) => problems.filter((problem) => problem.rest === prefix || problem.rest.startsWith(`${prefix}.`))
+  const set = (patch: Partial<WorkflowDoc>, message: string) => onChange({ ...document, ...patch }, message)
+  const setInputs = (next: WorkflowInputDoc[], message: string) => set({ inputs: next }, message)
+  return (
+    <section className="panel canvas-inspector" aria-labelledby="inspector-heading">
+      <h2 id="inspector-heading" tabIndex={-1} ref={headingRef}>
+        Workflow settings
+      </h2>
+      <p className="muted small">Select a step to edit it, or a + to add one.</p>
+      {isNew && (
+        <TextField label="Slug" value={document.slug ?? ''} hint="a-z, 0-9 and -; it names the workflow for good." problems={about('slug')}
+          onChange={(slug) => set({ slug }, `Slug set to ${slug}.`)} />
+      )}
+      <TextField label="Name" value={document.name ?? ''} problems={about('name')} onChange={(name) => set({ name }, 'Renamed the workflow.')} />
+      <TextField label="Description" value={document.description ?? ''} multiline problems={about('description')}
+        onChange={(description) => set({ description }, 'Changed the description.')} />
+      <TextField
+        label="Token budget"
+        value={String(document.limits?.token_budget ?? '')}
+        type="number"
+        hint="The most tokens one run may spend; the platform caps it."
+        validate={(text) => (/^[1-9][0-9]*$/.test(text.trim()) ? null : 'A whole number of tokens, at least 1.')}
+        problems={about('limits')}
+        onChange={(text) => set({ limits: { ...(document.limits ?? {}), token_budget: Number(text.trim()) } }, `Token budget set to ${text.trim()}.`)}
+      />
+      <h3>Run inputs</h3>
+      {about('inputs').length > 0 && <ProblemList problems={about('inputs')} />}
+      {inputs.map((input, index) => (
+        <fieldset key={index} className="source-row">
+          <legend>
+            <code>{input.name}</code>
+          </legend>
+          <div className="source-controls">
+            <TextField
+              label="Name"
+              value={input.name}
+              validate={(name) =>
+                !STEP_ID.test(name)
+                  ? 'Use a-z, 0-9 and _, starting with a letter.'
+                  : inputs.some((other, at) => at !== index && other.name === name)
+                    ? `'${name}' is already an input.`
+                    : null
+              }
+              onChange={(name) => onChange(renameInput(document, input.name, name), `Renamed the input ${input.name} to ${name}; references updated.`)}
+            />
+            <label>
+              Type{' '}
+              <select
+                value={input.type}
+                onChange={(event) => setInputs(inputs.map((other, at) => (at === index ? { ...other, type: event.target.value } : other)), `${input.name} is now ${event.target.value}.`)}
+              >
+                {INPUT_TYPES.map((type) => (
+                  <option key={type}>{type}</option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-label">
+              <input
+                type="checkbox"
+                checked={input.required !== false}
+                onChange={(event) =>
+                  setInputs(inputs.map((other, at) => (at === index ? { ...other, required: event.target.checked } : other)), `${input.name} is ${event.target.checked ? 'required' : 'optional'}.`)
+                }
+              />{' '}
+              Required
+            </label>
+            <button type="button" className="link-button" onClick={() => setInputs(inputs.filter((_, at) => at !== index), `Removed the input ${input.name}.`)}>
+              Remove {input.name}
+            </button>
+          </div>
+          <TextField
+            label="Description"
+            value={input.description ?? ''}
+            onChange={(description) => setInputs(inputs.map((other, at) => (at === index ? { ...other, description } : other)), `Described ${input.name}.`)}
+          />
+        </fieldset>
+      ))}
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => {
+          const taken = new Set(inputs.map((input) => input.name))
+          let name = 'input'
+          for (let n = 2; taken.has(name); n++) name = `input_${n}`
+          setInputs([...inputs, { name, type: 'string', description: '' }], `Added the input ${name}.`)
+        }}
+      >
+        Add an input
+      </button>
+    </section>
+  )
+}
+
+function ProblemList({ problems }: { problems: CanvasProblem[] }) {
+  return (
+    <ul className="inspector-messages">
+      {problems.map((problem, index) => (
+        <li key={index} className="field-error">
+          <strong>Problem:</strong> {problem.rest ? <code>{problem.rest}</code> : null} {problem.message}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** A text field that applies on blur or Enter, so typing doesn't make an undo step per key. */
+function TextField({ label, value, hint, type = 'text', multiline = false, problems = [], validate, onChange }: {
+  label: string
+  value: string
+  hint?: string
+  type?: string
+  multiline?: boolean
+  problems?: CanvasProblem[]
+  validate?: (value: string) => string | null // a reason not to apply it, shown under the field
+  onChange: (value: string) => void
+}) {
+  const inputId = useId()
+  const [draft, setDraft] = useDraft(value)
+  const [error, setError] = useState<string | null>(null)
+  const apply = () => {
+    if (draft === value) return setError(null)
+    const reason = validate?.(draft) ?? null
+    setError(reason)
+    if (!reason) onChange(draft)
+  }
+  return (
+    <div className="field">
+      <label htmlFor={inputId}>{label}</label>
+      {multiline ? (
+        <textarea id={inputId} rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={apply} />
+      ) : (
+        <input id={inputId} type={type} value={draft} aria-invalid={error ? true : undefined} onChange={(event) => setDraft(event.target.value)}
+          onBlur={apply} onKeyDown={(event) => event.key === 'Enter' && apply()} />
+      )}
+      {hint && <p className="muted small">{hint}</p>}
+      {error && <p className="field-error">{error}</p>}
+      {problems.length > 0 && <ProblemList problems={problems} />}
+    </div>
+  )
+}

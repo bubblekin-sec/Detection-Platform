@@ -168,7 +168,7 @@ describe('Editing an assistant draft', () => {
       'PUT /api/workflows/title-list': () => ({ status: 201, body: { ...latest, version: 5 } }),
     })
     const user = userEvent.setup()
-    window.history.pushState(null, '', '/library/workflows/title-list/edit?draft=12')
+    window.history.pushState(null, '', '/library/workflows/title-list/edit?draft=12&view=json')
     render(<App />)
 
     expect(await screen.findByText(/Draft #12 from the library assistant, made from version 3/)).toHaveTextContent(

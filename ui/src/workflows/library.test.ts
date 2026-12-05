@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 // A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
 import seed from './fixtures/article-coverage.workflow.json?raw'
 import { conditionText, describePath, parseReference, splitError, type WorkflowDoc } from './definitions'
-import { graphOf, INPUT_NODE } from './graph'
+import { graphOf, INPUT_NODE, nearestSlot } from './graph'
 import { lineColumn, locate, scanJson } from './jsonLocate'
 
 const coverage = JSON.parse(seed) as WorkflowDoc
@@ -96,5 +96,38 @@ describe('the workflow graph', () => {
     expect(graphOf(coverage, { problems: { judge: 2 } }).nodes.find((n) => n.id === 'judge')!.problems).toBe(2)
     expect(graphOf({ steps: [{ id: 'a', type: 'tool', input: { x: '$steps.missing.output' } }] }).edges).toEqual([])
     expect(graphOf({}).nodes).toEqual([])
+  })
+
+  it('leaves a slot between steps on the canvas, none overlapping a step, and finds the slot a drop lands in', () => {
+    const editing = graphOf(coverage, { slots: true })
+    expect(graph.slots).toEqual([])
+    const top = editing.nodes.filter((n) => n.parent === null)
+    expect(editing.slots.filter((s) => s.place.parent === null)).toHaveLength(8) // before the first, after each of 7
+    expect(editing.slots.filter((s) => s.place.parent === 'assess').map((s) => s.label)).toEqual([
+      'inside assess, first', 'inside assess, after candidates', 'inside assess, after judge',
+    ])
+    const absolute = (n: (typeof editing.nodes)[number]) => {
+      const parent = n.parent ? editing.nodes.find((p) => p.id === n.parent)! : null
+      return { top: n.y + (parent?.y ?? 0), bottom: n.y + n.height + (parent?.y ?? 0), loop: n.kind === 'for_each' }
+    }
+    for (const slot of editing.slots) {
+      for (const n of editing.nodes.filter((candidate) => candidate.kind !== 'for_each' || slot.place.parent !== candidate.id)) {
+        const box = absolute(n)
+        expect(slot.y + slot.height <= box.top || slot.y >= box.bottom, `${slot.label} overlaps ${n.id}`).toBe(true)
+      }
+    }
+    expect(editing.height).toBeGreaterThanOrEqual(top.at(-1)!.y + top.at(-1)!.height + 40)
+
+    const afterJudge = editing.slots.find((s) => s.label === 'inside assess, after judge')!
+    const all = editing.slots.map((s) => s.place)
+    expect(nearestSlot(editing, all, afterJudge.x + 20, afterJudge.y + 5)?.label).toBe('inside assess, after judge')
+    expect(nearestSlot(editing, all.filter((p) => p.parent === null), afterJudge.x + 20, afterJudge.y + 5)?.place.parent).toBeNull()
+    expect(nearestSlot(editing, all, 5000, 5000)).toBeNull()
+
+    // Dropped where it started (or clicked with a pixel of movement), a step's own slots win over the loop's last one.
+    const report = editing.nodes.find((n) => n.id === 'report')!
+    const own = [{ parent: null, index: 5 }, { parent: null, index: 6 }]
+    expect(own).toContainEqual(nearestSlot(editing, all, report.x + report.width / 2, report.y + report.height / 2 + 2)?.place)
+    expect(own).toContainEqual(nearestSlot(editing, all, report.x + report.width / 2, report.y + report.height / 2 - 2)?.place)
   })
 })

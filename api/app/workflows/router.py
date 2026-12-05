@@ -17,6 +17,7 @@ from workflow_engine import (
     Caps, Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill,
     validate_workflow,
 )
+from workflow_engine.assistant_tools import ToolInfo
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
     FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
@@ -234,11 +235,19 @@ def _latest(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
     return _version_out(session, version)
 
 
-def _save(slug: str, document: dict[str, Any], response: Response, session: SessionDep, validate) -> DefinitionVersionOut:
+def _validated(slug: str, document: dict[str, Any], validate):
+    """The validated definition, or the 422 saving gives."""
     if document.get("slug", slug) != slug:
         raise _invalid([f"slug: must be '{slug}', as in the URL"])
     try:
-        definition = validate({**document, "slug": slug})
+        return validate({**document, "slug": slug})
+    except Invalid as invalid:
+        raise _invalid(invalid.errors) from None
+
+
+def _save(slug: str, document: dict[str, Any], response: Response, session: SessionDep, validate) -> DefinitionVersionOut:
+    definition = _validated(slug, document, validate)
+    try:
         version, created = (save_skill if definition.kind == "skill" else save_workflow)(
             session, definition, LOCAL_IDENTITY, datetime.now(UTC))
     except Invalid as invalid:
@@ -263,6 +272,14 @@ def definition_schema() -> Response:
 def skill_schema() -> Response:
     """The JSON Schema of a skill document (format version 1), as published in workflow_engine/schema/."""
     return Response(content=json_schema("skill"), media_type="application/schema+json")
+
+
+@router.get("/api/tools")
+def list_tools(request: Request) -> list[ToolInfo]:
+    """Every tool a workflow step can name, by name, with its input and output JSON Schemas (the editor's palette)."""
+    return [ToolInfo(name=tool.name, description=tool.description, for_agents=tool.for_agents,
+                     input_schema=tool.input_schema(), output_schema=tool.output_schema())
+            for tool in request.app.state.workflow_registry]
 
 
 @router.get("/api/workflows")
@@ -291,9 +308,24 @@ def save_workflow_version(slug: str, document: Document, request: Request, respo
                           session: SessionDep) -> DefinitionVersionOut:
     """Validate and save the document as the workflow's next version. Skill steps are checked against each skill's
     latest version. Earlier versions are never changed."""
-    return _save(slug, document, response, session, lambda doc: validate_workflow(
+    return _save(slug, document, response, session, _workflow_validator(request, session))
+
+
+class CheckOut(BaseModel):
+    errors: list[str]  # always empty: a document with problems gets the 422 saving would give
+
+
+@router.post("/api/workflows/{slug}/validate", responses={422: {"description": "The problems saving would report."}})
+def check_workflow(slug: str, document: Document, request: Request, session: SessionDep) -> CheckOut:
+    """Validate the document exactly as saving it as the workflow's next version would, without saving anything."""
+    _validated(slug, document, _workflow_validator(request, session))
+    return CheckOut(errors=[])
+
+
+def _workflow_validator(request: Request, session: Session):
+    return lambda doc: validate_workflow(
         doc, request.app.state.workflow_registry, caps(request.app.state.settings),
-        skills=lambda skill: latest_skill(session, skill)))
+        skills=lambda skill: latest_skill(session, skill))
 
 
 @router.get("/api/skills")
