@@ -500,8 +500,10 @@ The original goal (coverage from an article, with suggested rules) is complete a
   There is no diff against the base version yet; the banner links to it.
 - **Measured:** `list_tools` returns about 3,700 characters with this repository's tools (20,700 with every schema),
   two named tools about 2,700, the workflow schema 6,200. Not yet tried with a real model.
-- **Since then:** the assistant asks when a request is unclear instead of drafting on an assumption, and its output
-  carries `needs_answer`; see [assistant-authoring.md](assistant-authoring.md).
+- **Since then:** the assistant asks when a request is unclear instead of drafting on an assumption, its output
+  carries `needs_answer`, and a seventh tool, `request_tool`, files the specification of a missing tool as a
+  `tool_request` row in `wf_drafts` (decision 4 holds: no code is supplied by a definition or a request); see
+  [assistant-authoring.md](assistant-authoring.md).
 
 ## Slice 8 notes
 

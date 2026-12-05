@@ -54,8 +54,9 @@ function loadEntries(): Entry[] {
   }
 }
 
-/** Where a draft opens: the editor of the saved definition it changes, or a new one. */
+/** Where a draft opens: a tool request's own page, the editor of the saved definition it changes, or a new one. */
 function draftHref(draft: Draft): string {
+  if (draft.kind === 'tool_request') return `/library/tool-requests/${draft.id}`
   return draft.latest_version === null
     ? `/library/new/${draft.kind}?draft=${draft.id}`
     : `/library/${draft.kind}s/${draft.slug}/edit?draft=${draft.id}`
@@ -253,7 +254,8 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
         <div className="assistant-empty muted">
           <p>
             It can list the tools and saved definitions, start from an existing one, check a document as saving would,
-            and save drafts. A workflow can only use saved skills, so a new skill is drafted and saved first.
+            and save drafts. A workflow can only use saved skills, so a new skill is drafted and saved first. When a
+            workflow needs a tool nobody has built, it files a request for a developer instead.
           </p>
           <p>
             For example: “{EXAMPLE}”{' '}
@@ -389,13 +391,16 @@ function ReplyBody({
   const runHref = `/workflow-runs/${entry.runId}`
   const calls = entry.trace?.calls ?? []
   const problems = calls.filter((call) => call.status !== 'ok').length
+  // A tool request is stored beside the drafts but is not one: nothing to save, a developer builds it.
+  const requests = entry.drafts.filter((draft) => draft.kind === 'tool_request').length
+  const definitions = entry.drafts.length - requests
   return (
     <>
       {awaiting && (
         <p id="assistant-awaiting" className="assistant-awaiting small">
           <strong>Needs your answer</strong>{' '}
           <span className="muted">
-            {entry.drafts.length === 0 && 'No draft yet. '}Answer in the message box; your answer is sent with this
+            {definitions === 0 && 'No draft yet. '}Answer in the message box; your answer is sent with this
             question.
           </span>
         </p>
@@ -407,11 +412,15 @@ function ReplyBody({
         </p>
       )}
       {entry.drafts.length > 0 && (
-        <section className="assistant-drafts" aria-label="Drafts">
+        <section className="assistant-drafts" aria-label={definitions === 0 ? 'Tool requests' : 'Drafts'}>
           <h3 className="small">
             {entry.reply
-              ? `Drafts saved (${entry.drafts.length})`
-              : `It saved ${plural(entry.drafts.length, 'draft')} before it stopped`}
+              ? [definitions > 0 && `Drafts saved (${definitions})`, requests > 0 && `Tool requests filed (${requests})`]
+                  .filter(Boolean)
+                  .join(' · ')
+              : `It ${[definitions > 0 && `saved ${plural(definitions, 'draft')}`, requests > 0 && `filed ${plural(requests, 'tool request')}`]
+                  .filter(Boolean)
+                  .join(' and ')} before it stopped`}
           </h3>
           <ul className="plain-list">
             {entry.drafts.map((draft) => (
@@ -450,6 +459,21 @@ function ReplyBody({
 
 function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnchorElement>, href: string) => void }) {
   const href = draftHref(draft)
+  if (draft.kind === 'tool_request') {
+    return (
+      <li className="draft-row">
+        <div>
+          <p>
+            <span className="muted">Tool request</span> <code>{draft.slug}</code> · <span>For a developer to build; nothing can use it yet</span>
+          </p>
+          {draft.note && <p className="muted small">{draft.note}</p>}
+        </div>
+        <a className="button" href={href} onClick={(event) => go(event, href)}>
+          Open request
+        </a>
+      </li>
+    )
+  }
   const base = draft.base_version
   const latest = draft.latest_version
   let status

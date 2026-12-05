@@ -196,6 +196,110 @@ describe('Library assistant', () => {
   })
 })
 
+describe('A tool request', () => {
+  const request: Draft = {
+    id: 13, kind: 'tool_request', slug: 'domain_reputation', name: 'domain_reputation', note: 'For a domain-check workflow.',
+    author: 'local', run_id: 42, created_at: '2026-12-04T10:00:00Z', base_version: null, latest_version: null,
+    document: {
+      kind: 'tool_request', name: 'domain_reputation', purpose: 'Looks one domain up in the reputation service.',
+      input_schema: { type: 'object', required: ['domain'], properties: { domain: { type: 'string', maxLength: 253 } } },
+      output_schema: { type: 'object', required: ['verdict'], properties: { verdict: { type: 'string' } } },
+      example: { input: { domain: 'example.test' }, output: { verdict: 'clean' } },
+      considered: [{ tool: 'get_article', why_not: 'Reads an article; looks nothing up.' }],
+      reaches: "The reputation service's API, with a key.", writes: false,
+    },
+  }
+  const counts = { 'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }) }
+
+  it('is listed under the reply that filed it and opens on its own page, not in the editor', async () => {
+    fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: ALIVE }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: 'Filed a request.', needs_answer: false }) }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [request] }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={() => {}} pollMs={5} />)
+
+    await user.type(screen.getByLabelText('Message'), 'Check the domains in an article')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    const drafts = await screen.findByRole('region', { name: 'Tool requests' })
+    expect(within(drafts).getByText('Tool requests filed (1)')).toBeInTheDocument()
+    expect(within(drafts).getByText('Tool request')).toBeInTheDocument()
+    expect(within(drafts).getByText(/For a developer to build; nothing can use it yet/)).toBeInTheDocument()
+    expect(within(drafts).getByRole('link', { name: 'Open request' })).toHaveAttribute('href', '/library/tool-requests/13')
+    expect(within(drafts).queryByRole('link', { name: 'Open in editor' })).not.toBeInTheDocument()
+  })
+
+  it('shows the whole specification and says the tool does not exist until one of that name is registered', async () => {
+    let tools: { name: string }[] = [{ name: 'get_article' }]
+    fakeApi({
+      ...counts,
+      'GET /api/drafts/13': () => ({ status: 200, body: request }),
+      'GET /api/tools': () => ({ status: 200, body: tools }),
+    })
+    window.history.pushState(null, '', '/library/tool-requests/13')
+    const { unmount } = render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'Tool request: domain_reputation' })).toBeInTheDocument()
+    expect(screen.getByText('This tool does not exist yet.')).toBeInTheDocument()
+    expect(screen.getByText('Looks one domain up in the reputation service.')).toBeInTheDocument()
+    expect(screen.getByText("The reputation service's API, with a key.")).toBeInTheDocument()
+    expect(screen.getByText('No: it only reads.')).toBeInTheDocument()
+    expect(screen.getByText('domain')).toBeInTheDocument()
+    expect(screen.getByLabelText('Example output')).toHaveTextContent('"verdict": "clean"')
+    expect(screen.getByText('Reads an article; looks nothing up.')).toBeInTheDocument()
+    expect(screen.getByText('For a domain-check workflow.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'run #42' })).toHaveAttribute('href', '/workflow-runs/42')
+    // The copy travels without this page, so it carries where the request came from and that a model wrote it.
+    const user = userEvent.setup()
+    const written = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+    expect(JSON.parse(written.mock.calls[0][0])).toMatchObject({
+      written_by: 'library assistant (model-written: review before building)', request_id: 13, requested_by: 'local',
+      run_id: 42, note: 'For a domain-check workflow.', name: 'domain_reputation', writes: false,
+    })
+
+    unmount()
+    tools = [{ name: 'domain_reputation' }]
+    render(<App />)
+    expect(await screen.findByText(/is registered now/)).toBeInTheDocument()
+    expect(screen.queryByText('This tool does not exist yet.')).not.toBeInTheDocument()
+  })
+
+  it('says when it could not check for the tool, and reads a request that is not shaped as expected', async () => {
+    fakeApi({
+      ...counts,
+      'GET /api/drafts/13': () => ({ status: 200, body: { ...request, note: '', document: { kind: 'tool_request', considered: 'none', example: 'x' } } }),
+      'GET /api/tools': () => ({ status: 500, body: { detail: 'down' } }),
+    })
+    window.history.pushState(null, '', '/library/tool-requests/13')
+    render(<App />)
+
+    expect(await screen.findByText(/Could not check whether a tool of this name is registered/)).toBeInTheDocument()
+    expect(screen.queryByText(/does not exist yet/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('Not stated')).toHaveLength(3) // purpose, reach, and whether it writes: never assumed
+    expect(screen.getByText('None listed.')).toBeInTheDocument()
+  })
+
+  it('is never opened as a definition, and a definition draft is never shown as a request', async () => {
+    fakeApi({
+      ...counts,
+      'GET /api/drafts/13': () => ({ status: 200, body: request }),
+      'GET /api/drafts/12': () => ({ status: 200, body: draft }),
+    })
+    window.history.pushState(null, '', '/library/new/skill?draft=13')
+    const { unmount } = render(<App />)
+    expect(await screen.findByRole('alert')).toHaveTextContent("draft #13 is the tool_request 'domain_reputation', not this one.")
+
+    unmount()
+    window.history.pushState(null, '', '/library/tool-requests/12')
+    render(<App />)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Draft #12 is the workflow 'title-list', not a tool request.")
+  })
+})
+
 describe('Editing an assistant draft', () => {
   it('opens the draft over the latest version, says what saving does and saves the draft', async () => {
     const latest = { slug: 'title-list', name: 'Title list', version: 4, author: 'local', created_at: '2026-12-04T10:00:00Z',

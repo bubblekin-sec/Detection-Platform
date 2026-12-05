@@ -2443,3 +2443,15 @@ button.add-step-entry:hover {
 .workflow-graph.is-editing .react-flow__node-step {
   cursor: grab;
 }
+
+/* ---------- A tool the assistant asked for (src/workflows/ToolRequestPage) ---------- */
+
+.tool-request h2 {
+  margin: 16px 0 6px;
+  font-size: 1rem;
+}
+
+.tool-request-considered {
+  display: grid;
+  gap: 4px;
+}

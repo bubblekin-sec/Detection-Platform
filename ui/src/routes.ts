@@ -14,6 +14,7 @@ export type Route =
   | { page: 'definition-edit'; kind: DefinitionKind; slug: string } // ?from=<version> or ?draft=<id>
   | { page: 'definition-new'; kind: DefinitionKind } // ?draft=<id>
   | { page: 'assistant' }
+  | { page: 'tool-request'; id: number } // a draft of kind tool_request
   | { page: 'not-found' }
 
 const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }
@@ -40,6 +41,8 @@ export function route(path: string): Route {
   if (run) return { page: 'workflow-run', id: Number(run[1]) }
   if (path === '/library') return { page: 'library' }
   if (path === '/library/assistant') return { page: 'assistant' }
+  const toolRequest = /^\/library\/tool-requests\/(\d+)$/.exec(path)
+  if (toolRequest) return { page: 'tool-request', id: Number(toolRequest[1]) }
   // "new" has its own segment: a definition may be called "new"
   const created = /^\/library\/new\/(workflow|skill)$/.exec(path)
   if (created) return { page: 'definition-new', kind: created[1] as DefinitionKind }

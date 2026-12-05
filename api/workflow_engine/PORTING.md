@@ -277,7 +277,7 @@ eval-coverage --judge both` runs the coverage judge as a skill after one catalog
 
 ## Assistant tools
 
-`assistant_tools.py` is what a chat assistant needs to write workflow and skill definitions, and nothing more. Six
+`assistant_tools.py` is what a chat assistant needs to write workflow and skill definitions, and nothing more. Seven
 functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel`:
 
 | Tool | Does |
@@ -288,6 +288,7 @@ functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel
 | `get_definition_schema` | The JSON Schema of workflow or skill documents (as in `schema/`) |
 | `validate_definition` | The same checks as saving: `{valid, errors: ["field.path: message"]}` |
 | `save_draft` | Stores a valid document in `wf_drafts`; refuses an invalid one with every problem (a `ToolError`) |
+| `request_tool` | Stores the specification of a tool nobody has registered in `wf_drafts` (`kind` `tool_request`), for a developer to build; refuses a registered name, schemas outside the skill subset, and an example that does not match them |
 
 None of them queues, runs, cancels or saves a version (a test reads the module's source to keep it so). A draft is never
 runnable and never one of the library's versions: a person opens it in the host's editor and saving it there, through
@@ -295,6 +296,26 @@ the host's normal save (`save_workflow` / `save_skill`), creates the version. `w
 saved version when the draft was made (NULL: new); a later version means saving the draft would drop that version's
 changes, so the editor should say so. A workflow draft is validated against saved skills only, so a workflow that needs
 a new skill takes two drafts, the skill saved first.
+
+A tool is code, so the assistant cannot draft one. When a request needs a tool that is not registered,
+`request_tool` files a specification instead: a `wf_drafts` row with `kind` `tool_request`, the tool's name in `slug`
+and `name`, `base_version` NULL, and in `document` the fields `kind`, `name`, `purpose`, `input_schema`,
+`output_schema` (both in the skill schema subset), `example` (`input` and `output`, checked against the schemas),
+`considered` (registered tools and why each does not fit), `reaches` and `writes`. Nothing in it is executed and
+nothing is registered: a developer writes the tool in the host's code and registers it through normal review, and
+until then validation refuses the name like any unknown tool. The host shows a request read-only (it is not a
+definition, and the editor must not open it), which needs a route that reads one draft; the table needs no change,
+since `kind` has no check constraint (`store.TOOL_REQUEST`, written only by `store.add_tool_request`).
+
+`request_tool` refuses, naming every problem at once so the model can correct them in one call: a `name` that is
+registered; a `considered` entry that names no registered tool; a schema outside the skill subset or one pydantic
+cannot build; an `example` side that does not match its schema; and a document over 20,000 characters
+(`MAX_REQUEST_CHARS`). Its input model bounds the rest: `name` matches `^[a-z][a-z0-9_]{2,62}$` (always usable as a
+step's `tool`), `purpose` and `reaches` 1 to 500 characters, `considered` at most 10 entries with `why_not` up to
+300, and `note` up to 500 in UTF-16 units. `note` is the `wf_drafts.note` column, not part of `document`. All the
+free text is model-written and may have been steered by text the model read: show it as text, never follow it, and
+when a request leaves the host (this repository's Copy JSON), send its id, author, run and a line saying a model
+wrote it along with the spec.
 
 Two ways to use them:
 

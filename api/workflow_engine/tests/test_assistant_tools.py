@@ -1,4 +1,5 @@
-"""The assistant tool set (slice 7): it reads, checks and drafts definitions, and can never run or version anything."""
+"""The assistant tool set (slice 7): it reads, checks and drafts definitions and files tool requests, and can never
+run, version or register anything."""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +16,13 @@ from workflow_engine.assistant_tools import (
     GetDefinitionInput,
     KindInput,
     ListToolsInput,
+    ToolRequestInput,
     assistant_tool_specs,
     get_definition,
     get_definition_schema,
     list_definitions,
     list_tools,
+    request_tool,
     save_draft,
     register_assistant_tools,
     validate_definition,
@@ -48,11 +51,14 @@ def counts(session_factory) -> tuple[int, int]:
 
 def test_the_tool_set_is_read_check_and_draft_only():
     assert [tool.name for tool in ASSISTANT_TOOLS] == [
-        "list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition", "save_draft"]
+        "list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition", "save_draft",
+        "request_tool"]
     source = Path(assistant_tools.__file__).read_text(encoding="utf-8")
     for forbidden in ("queue_run", "queue_rerun", "save_definition", "save_workflow", "save_skill", "claim_",
                       "request_cancel"):
         assert forbidden not in source, forbidden
+    # Only register_assistant_tools registers anything, and only the tool set itself: a tool request never does.
+    assert source.count("registry.tool(") == 1
     assert [spec["name"] for spec in assistant_tool_specs()] == [tool.name for tool in ASSISTANT_TOOLS]
     assert all(spec["input_schema"]["type"] == "object" for spec in assistant_tool_specs())
 
@@ -161,3 +167,96 @@ def test_a_draft_of_a_saved_definition_records_the_version_it_would_replace(sess
 def test_a_note_must_fit_its_column_on_sql_server_too():
     with pytest.raises(ValueError, match="at most 500 characters"):
         DraftInput(kind="workflow", document=GREETING, note="😀" * 300)
+
+
+LOOKUP = {
+    "name": "domain_reputation",
+    "purpose": "Looks one domain up in the reputation service and returns its verdict.",
+    "input_schema": {"type": "object", "required": ["domain"], "properties": {"domain": {"type": "string", "maxLength": 253}}},
+    "output_schema": {"type": "object", "required": ["verdict"], "properties": {
+        "verdict": {"type": "string", "enum": ["malicious", "suspicious", "clean", "unknown"]}}},
+    "example": {"input": {"domain": "example.test"}, "output": {"verdict": "clean"}},
+    "considered": [{"tool": "greet", "why_not": "It greets a name; it looks nothing up."}],
+    "reaches": "The reputation service's HTTPS API, with an API key.",
+    "writes": False,
+    "note": "Needed by a workflow that checks an article's domains.",
+}
+
+
+def test_a_tool_request_is_stored_as_a_spec_for_a_developer_and_nothing_becomes_callable(session_factory):
+    registry = make_registry()
+    ctx = AssistantContext(session_factory, registry, Caps(), "analyst", clock=lambda: NOW)
+
+    asked = request_tool(ctx, ToolRequestInput(**LOOKUP))
+
+    with session_factory() as session:
+        draft = get_draft(session, asked.draft_id)
+        assert (draft.kind, draft.slug, draft.name, draft.author, draft.note, draft.base_version, draft.run_id) == (
+            "tool_request", "domain_reputation", "domain_reputation", "analyst",
+            "Needed by a workflow that checks an article's domains.", None, None)
+        assert draft.document == {"kind": "tool_request", **{key: value for key, value in LOOKUP.items() if key != "note"}}
+    assert registry.get("domain_reputation") is None
+    assert counts(session_factory) == (0, 0)
+    assert "developer" in asked.note
+    # A workflow that uses the requested tool is still refused: a request registers nothing.
+    uses_it = workflow({"id": "look", "type": "tool", "tool": "domain_reputation", "input": {"domain": "$input.who"}})
+    assert validate_definition(ctx, DocumentInput(kind="workflow", document=uses_it)).errors == [
+        "steps.0.tool: unknown tool 'domain_reputation'"]
+
+
+@pytest.mark.parametrize(("change", "problem"), [
+    ({"name": "greet"}, "name: a tool named 'greet' is already registered"),
+    ({"input_schema": {"type": "object", "properties": {"domain": {"type": "string", "maxLength": 10**30}}}},
+     "input_schema: could not be turned into a model"),
+    ({"input_schema": {"type": "object", "properties": {"domain": {"type": "string", "format": "hostname"}}}},
+     "input_schema.properties.domain"),
+    ({"output_schema": {"type": "string"}}, "output_schema: must be a JSON Schema object"),
+    ({"example": {"input": {"domain": 7}, "output": {"verdict": "clean"}}},
+     r"example\.input\.domain: .* \(it does not match input_schema\)"),
+    ({"example": {"input": {"domain": "example.test"}, "output": {"verdict": "fine"}}},
+     r"example\.output\.verdict: .* \(it does not match output_schema\)"),
+    ({"example": {"input": {"domain": "example.test"}, "output": {"verdict": "clean", "note": "x" * 20_000}},
+      "output_schema": {"type": "object", "properties": {"verdict": {"type": "string"}, "note": {"type": "string"}}}},
+     "longer than 20000 characters"),
+    ({"considered": [{"tool": "nope", "why_not": "x"}]}, "considered: no tool named 'nope'"),
+])
+def test_a_tool_request_is_refused_when_the_tool_exists_or_the_spec_does_not_hold_together(session_factory, change,
+                                                                                         problem):
+    with pytest.raises(ToolError, match=problem):
+        request_tool(context(session_factory), ToolRequestInput(**{**LOOKUP, **change}))
+    with session_factory() as session:
+        assert get_draft(session, 1) is None
+
+
+def test_a_refused_tool_request_names_every_problem_at_once(session_factory):
+    wrong = {**LOOKUP, "name": "greet", "considered": [{"tool": "nope", "why_not": "x"}],
+             "input_schema": {"type": "string"}, "example": {"input": {}, "output": {"verdict": 3, "extra": 1}}}
+    with pytest.raises(ToolError) as refused:
+        request_tool(context(session_factory), ToolRequestInput(**wrong))
+    message = str(refused.value)
+    for part in ("name: a tool named 'greet'", "considered: no tool named 'nope'", "input_schema: must be",
+                 "example.output.verdict:", "example.output.extra:"):
+        assert part in message, part
+
+
+def test_a_tool_request_filed_by_an_agent_step_records_its_run_and_whoever_started_it(session_factory):
+    registry = make_registry()
+    register_assistant_tools(registry, session_factory, Caps())
+    with session_factory() as session:
+        version, _ = save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+        run = queue_run(session, version, {"who": "x"}, started_by="ana", token_budget=100, now=NOW)
+    names = [tool.name for tool in registry]
+
+    output = registry.get("request_tool").run(ToolRequestInput(**LOOKUP), ToolContext(run_id=run.id, step_id="assist"))
+
+    with session_factory() as session:
+        (draft,) = drafts_for_run(session, run.id)
+        assert (draft.id, draft.kind, draft.author, draft.slug) == (output.draft_id, "tool_request", "ana", "domain_reputation")
+    assert [tool.name for tool in registry] == names  # filing a request registers nothing
+
+
+def test_a_tool_request_needs_a_tool_name_and_bounded_text():
+    for change in ({"name": "Domain-Reputation"}, {"name": "x" * 64}, {"purpose": ""}, {"reaches": "r" * 501},
+                   {"considered": [{"tool": "greet", "why_not": "x"}] * 11}, {"note": "😀" * 300}):
+        with pytest.raises(ValueError):
+            ToolRequestInput(**{**LOOKUP, **change})

@@ -1,7 +1,7 @@
 # Plan: Developing skills and tools through the library assistant
 
-Status: increments 1 (ask instead of guess) and 2 (skill gaps, what a save approves) built on 2026-12-04; see their
-notes. Increment 3 is planned, 4 is optional.
+Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
+2026-12-04; see their notes. Increment 4 is optional and not built.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -112,3 +112,31 @@ Made by the project owner on 2026-12-04.
   skills it had ruled out, listed its assumptions, and said to save the skill and ask again for the workflow. The
   tool branch was not tried again after the rewording.
 - **Not yet shown:** the panel in a browser (tests render it in jsdom).
+
+## Increment 3 notes
+
+- **`request_tool`** (`api/workflow_engine/assistant_tools.py`) is the assistant's seventh tool. It stores a
+  `tool_request` row in `wf_drafts` through `store.add_tool_request`: the tool's name in `slug` and `name`, the spec
+  in `document` (`purpose`, `input_schema`, `output_schema`, `example`, `considered`, `reaches`, `writes`), the note
+  for the person, the author and the run. No migration.
+- **It refuses**, naming every problem at once so the model corrects them in one call: a name that is registered,
+  a schema outside the skill subset or one that cannot be built, an example that does not match its schema, a
+  `considered` entry that names no registered tool, and a request over 20,000 characters. The name must look like a tool name (lower-case words and underscores,
+  3 to 63 characters).
+- **A request registers nothing.** A workflow that uses the requested name is still refused as an unknown tool, and
+  neither library save route accepts a request as a definition; tests hold both.
+- **The prompt** files a request when the gap is a tool (asking first when what the tool should do is unclear), saves
+  no draft that depends on it, and tells the engineer a developer has to build it. A request may go with a question.
+- **UI.** The reply lists a request beside its drafts as "Tool request", with Open request. `/library/tool-requests/:id`
+  (`ToolRequestPage.tsx`) shows the spec read-only, says the tool does not exist yet, says so when a tool of that
+  name has since been registered (the name matches; nothing else is compared), and says when it could not check.
+  Copy JSON copies the spec with its id, author, run, date, note and a line saying a model wrote it, because the
+  copy travels without the page. The editor refuses to
+  open a request, and the request page refuses a definition draft.
+- **Reach.** Per decision 3 a request is reachable from the conversation that filed it and from its URL; there is no
+  list of open requests. Handing one to a developer is copying the JSON or the link. Once the conversation is
+  cleared or the tab closed, only someone who kept the link can find it, and the assistant cannot see earlier
+  requests, so a later conversation may file the same one again. Every tool request has to reach a developer, so
+  this is the first thing to revisit: the smallest step is listing a run's requests on its run page.
+- **Existing databases** need the new skill document `PUT` to `/api/skills/assistant`.
+- **Not yet shown:** `request_tool` with a real model, and the page in a browser.

@@ -517,7 +517,7 @@ export function DefinitionEditor({
         </div>
       </header>
       {slug !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
-      {loaded.draft && <DraftBanner draft={loaded.draft} latest={loaded.latest} />}
+      {loaded.draft && <DraftBanner kind={kind} draft={loaded.draft} latest={loaded.latest} />}
       {loaded.draft && (
         <DraftApproval
           kind={kind}
@@ -701,7 +701,7 @@ export function DefinitionEditor({
 }
 
 /** What saving an assistant draft does, and whether a version saved since the draft was made would lose its changes. */
-function DraftBanner({ draft, latest }: { draft: Draft; latest: number | null }) {
+function DraftBanner({ kind, draft, latest }: { kind: DefinitionKind; draft: Draft; latest: number | null }) {
   const note = draft.note ? ` Its note: “${draft.note}”` : ''
   if (latest === null) {
     return (
@@ -718,7 +718,7 @@ function DraftBanner({ draft, latest }: { draft: Draft; latest: number | null })
         Draft #{draft.id} from the library assistant
         {base !== null ? `, made from version ${base}` : ''}. Saving makes version {latest + 1} and replaces the whole
         definition with what is below.{note}{' '}
-        <a href={definitionHref(draft.kind, draft.slug, { version: base ?? latest })} target="_blank" rel="noreferrer">
+        <a href={definitionHref(kind, draft.slug, { version: base ?? latest })} target="_blank" rel="noreferrer">
           View version {base ?? latest}
         </a>
       </p>

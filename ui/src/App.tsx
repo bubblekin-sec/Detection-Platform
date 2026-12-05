@@ -11,6 +11,7 @@ import { SourcesPage } from './SourcesPage'
 import { parseCoverageView } from './workflows/coverage'
 import { CoverageRunPage } from './workflows/CoverageRunPage'
 import { AssistantPage } from './workflows/AssistantPage'
+import { ToolRequestPage } from './workflows/ToolRequestPage'
 import { DefinitionEditor } from './workflows/DefinitionEditor'
 import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
 import { LibraryPage } from './workflows/LibraryPage'
@@ -63,7 +64,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -198,6 +199,7 @@ export function App() {
           <LibraryPage search={location.search} onQueryChange={(search) => navigate(`/library${search}`, { keepScroll: true, replace: true })} onNavigate={navigate} />
         )}
         {page.page === 'assistant' && <AssistantPage onNavigate={navigate} />}
+        {page.page === 'tool-request' && <ToolRequestPage key={page.id} id={page.id} onNavigate={navigate} />}
         {page.page === 'definition' && (
           <DefinitionPage
             key={`${page.kind}/${page.slug}/${page.version}`}

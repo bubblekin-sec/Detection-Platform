@@ -120,9 +120,15 @@ class StepResult(EngineBase):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+TOOL_REQUEST = "tool_request"  # a Draft.kind beside "workflow" and "skill"
+
+
 class Draft(EngineBase):
-    """A definition the assistant proposed (assistant_tools.save_draft). Never runnable and never a version: a person
-    opens it in the editor and saving it there creates the version."""
+    """What the assistant proposed. A workflow or skill definition (assistant_tools.save_draft) is never runnable and
+    never a version: a person opens it in the editor and saving it there creates the version. A tool request
+    (`kind` "tool_request", assistant_tools.request_tool) is the specification of a tool nobody has registered: `slug`
+    and `name` hold the tool's name, `document` the spec, `base_version` is always NULL, and it never becomes anything
+    here; a developer builds the tool in code."""
 
     __tablename__ = "wf_drafts"
 
@@ -397,6 +403,18 @@ def add_draft(
     draft = Draft(kind=definition.kind, slug=definition.slug, name=definition.name, document=definition.document(),
                   note=note, author=author, base_version=base.version if base else None, run_id=run_id,
                   created_at=now)
+    session.add(draft)
+    session.commit()
+    return draft
+
+
+def add_tool_request(
+    session: Session, name: str, document: dict[str, Any], author: str, now: datetime, *, note: str = "",
+    run_id: int | None = None,
+) -> Draft:
+    """Store the specification of a requested tool. It registers nothing."""
+    draft = Draft(kind=TOOL_REQUEST, slug=name, name=name, document=document, note=note, author=author,
+                  base_version=None, run_id=run_id, created_at=now)
     session.add(draft)
     session.commit()
     return draft

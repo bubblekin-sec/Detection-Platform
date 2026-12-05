@@ -86,6 +86,48 @@ def test_a_reply_that_asks_a_question_is_stored_as_one_and_the_answer_is_sent_wi
         "reply": "Drafted enrich-iocs.", "needs_answer": False}
 
 
+def test_a_missing_tool_is_filed_as_a_request_that_registers_nothing(db_client, db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    request = {
+        "name": "domain_reputation", "purpose": "Looks one domain up in the reputation service.",
+        "input_schema": {"type": "object", "required": ["domain"], "properties": {"domain": {"type": "string"}}},
+        "output_schema": {"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string"}}},
+        "example": {"input": {"domain": "example.test"}, "output": {"verdict": "clean"}},
+        "considered": [{"tool": "get_article", "why_not": "Reads an article; looks nothing up."}],
+        "reaches": "The reputation service's API, with a key.", "writes": False, "note": "For a domain-check workflow.",
+    }
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("request_tool", {**request, "name": "get_article"})],  # registered: refused
+        [("request_tool", request)],
+        {"reply": "Filed a request for domain_reputation; a developer has to build it.", "needs_answer": False},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+    tools_before = [tool["name"] for tool in db_client.get("/api/tools").json()]
+    versions = count(db_session, DefinitionVersion)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "Check an article's domains"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    assert [call["status"] for call in step["trace"]["calls"]] == ["error", "ok"]
+    assert "already registered" in step["trace"]["calls"][0]["error"]
+    (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (draft["kind"], draft["slug"], draft["name"], draft["note"], draft["base_version"], draft["latest_version"]) == (
+        "tool_request", "domain_reputation", "domain_reputation", "For a domain-check workflow.", None, None)
+    assert db_client.get(f"/api/drafts/{draft['id']}").json()["document"]["reaches"] == request["reaches"]
+    # Nothing was registered, versioned or made usable: the name is still unknown to a workflow.
+    assert [tool["name"] for tool in db_client.get("/api/tools").json()] == tools_before
+    assert count(db_session, DefinitionVersion) == versions
+    uses_it = {**TITLE_WORKFLOW, "steps": [{"id": "look", "type": "tool", "tool": "domain_reputation", "input": {}}]}
+    refused = db_client.put("/api/workflows/article-title", json=uses_it)
+    assert (refused.status_code, refused.json()["detail"]["errors"]) == (422, ["steps.0.tool: unknown tool 'domain_reputation'"])
+    # A request is not a definition: neither library route saves it, under any slug.
+    for route in ("/api/skills/domain-reputation", "/api/workflows/domain-reputation"):
+        assert db_client.put(route, json={**draft["document"], "slug": "domain-reputation"}).status_code == 422
+    assert count(db_session, DefinitionVersion) == versions
+
+
 def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session, monkeypatch, test_settings):
     seed(db_session, test_settings)
     llm = ScriptedLLM()
@@ -97,7 +139,7 @@ def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session
     (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
     assert step["trace"]["calls"][0]["status"] == "refused"
     assert set(llm.calls[0]["tools"]) == {"list_tools", "list_definitions", "get_definition", "get_definition_schema",
-                                          "validate_definition", "save_draft"}
+                                          "validate_definition", "save_draft", "request_tool"}
     assert count(db_session, Run) == 1
 
 
@@ -124,7 +166,7 @@ def test_a_message_is_bounded_and_needs_the_seeded_workflow(db_client, db_sessio
     assert db_client.get("/api/drafts/999").status_code == 404
     names = [spec["name"] for spec in db_client.get("/api/assistant/tools").json()]
     assert names == ["list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition",
-                     "save_draft"]
+                     "save_draft", "request_tool"]
 
 
 def test_a_message_is_refused_when_the_assistant_skill_no_longer_fits(db_client, db_session, test_settings):

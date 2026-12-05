@@ -4,6 +4,10 @@ Every function here reads, or checks, or saves a draft. None queues, runs, cance
 (`wf_drafts`) is never runnable and never listed with the library's versions, and only a person saving it in the
 editor turns it into a version. `tests/test_assistant_tools.py` holds this to the source as well as the behaviour.
 
+A tool is code, so the assistant cannot draft one. `request_tool` stores a specification of a missing tool (a
+`tool_request` draft) for a developer to implement and register through the host's normal code review; nothing in a
+request is ever executed, and it registers nothing.
+
 Two ways in, the same functions behind both:
 
 - A host's own chatbot calls the functions directly with an `AssistantContext` (session factory, tool registry, caps
@@ -20,15 +24,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from workflow_engine.definitions import fits_nvarchar
 from workflow_engine.generate import json_schema
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
-from workflow_engine.store import Definition, add_draft, definition_version, latest_skill, latest_version
-from workflow_engine.validation import Caps, Invalid, validate_skill, validate_workflow
+from workflow_engine.schemas import check_schema, model_from_schema
+from workflow_engine.store import (
+    TOOL_REQUEST, Definition, add_draft, add_tool_request, definition_version, latest_skill, latest_version,
+)
+from workflow_engine.validation import Caps, Invalid, pydantic_errors, validate_skill, validate_workflow
 
 Kind = Literal["workflow", "skill"]
 
@@ -115,6 +122,39 @@ class DraftOutput(BaseModel):
     note: str = Field(description="What happens next: nothing runs until a person saves the draft in the editor.")
 
 
+class Considered(BaseModel):
+    tool: str = Field(max_length=63, description="A registered tool you looked at.")
+    why_not: Annotated[str, fits_nvarchar(300)] = Field(min_length=1, max_length=300, description="Why it cannot do this job.")
+
+
+class ToolExample(BaseModel):
+    input: dict[str, Any] = Field(description="One realistic input, matching input_schema.")
+    output: dict[str, Any] = Field(description="What the tool should return for it, matching output_schema.")
+
+
+class ToolRequestInput(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{2,62}$", description="The tool's name, like the registered ones: "
+                      "lower-case words joined by underscores.")
+    purpose: str = Field(min_length=1, max_length=500, description="What the tool does, in one or two sentences, as its "
+                         "description would read in list_tools.")
+    input_schema: dict[str, Any] = Field(description="JSON Schema of the input, in the subset skills use.")
+    output_schema: dict[str, Any] = Field(description="JSON Schema of the output, in the same subset.")
+    example: ToolExample
+    considered: list[Considered] = Field(max_length=10, description="The registered tools you looked at and why each "
+                                         "does not fit; empty when none comes close.")
+    reaches: str = Field(min_length=1, max_length=500, description="What the tool must reach to do this: which system, "
+                         "API or data, and whether it needs a credential.")
+    writes: bool = Field(description="True when the tool changes anything outside the run (creates, updates, sends).")
+    note: Annotated[str, fits_nvarchar(500)] = Field(default="", max_length=500, description="One or two sentences for "
+                      "the person who opens the request: what asked for it.")
+
+
+class ToolRequestOutput(BaseModel):
+    draft_id: int
+    name: str
+    note: str = Field(description="What happens next: a developer has to build and register the tool.")
+
+
 def list_tools(context: AssistantContext, given: ListToolsInput) -> ListToolsOutput:
     """Every tool by name and description, or the named ones with their schemas: all the schemas at once are large,
     and an agent pays for a tool result again on every later turn."""
@@ -185,6 +225,50 @@ def save_draft(context: AssistantContext, given: DraftInput) -> DraftOutput:
                                 "editor and saves it.")
 
 
+MAX_REQUEST_CHARS = 20_000  # a specification, not a document store
+
+
+def request_tool(context: AssistantContext, given: ToolRequestInput) -> ToolRequestOutput:
+    """Store the specification of a tool that is not registered, for a developer to build. Refuses a name that is
+    registered and a spec that does not hold together (schemas outside the subset, an example that does not match
+    them), so the model corrects it and calls again. It registers nothing: the tool stays unknown to every workflow."""
+    import json
+
+    problems = []
+    if context.registry.get(given.name) is not None:
+        problems.append(f"name: a tool named '{given.name}' is already registered; use it, or choose another name if "
+                        "this one does a different job")
+    unknown = [entry.tool for entry in given.considered if context.registry.get(entry.tool) is None]
+    if unknown:
+        problems.append(f"considered: no tool named {', '.join(map(repr, unknown))}; name only tools list_tools shows")
+    for side, schema in (("input", given.input_schema), ("output", given.output_schema)):
+        wrong = check_schema(schema, f"{side}_schema")
+        if wrong:
+            problems.extend(wrong)
+            continue
+        try:
+            model = model_from_schema(schema, f"Requested{side.title()}")
+        except Exception as error:  # a schema the checks pass but pydantic cannot build, as validate_skill guards
+            problems.append(f"{side}_schema: could not be turned into a model ({type(error).__name__})")
+            continue
+        try:
+            model.model_validate(getattr(given.example, side))
+        except ValidationError as error:
+            problems.extend(f"{problem} (it does not match {side}_schema)"
+                            for problem in pydantic_errors(error, prefix=("example", side)))
+    document = {"kind": TOOL_REQUEST, **given.model_dump(mode="json", exclude={"note"})}
+    if not problems and len(json.dumps(document, ensure_ascii=False)) > MAX_REQUEST_CHARS:
+        problems.append(f"the request is longer than {MAX_REQUEST_CHARS} characters; shorten the schemas or the example")
+    if problems:
+        raise ToolError("Not filed; fix these and call request_tool again: " + "; ".join(problems))
+    with context.session_factory() as session:
+        draft = add_tool_request(session, given.name, document, context.author, context.clock(), note=given.note.strip(),
+                                 run_id=context.run_id)
+        return ToolRequestOutput(draft_id=draft.id, name=given.name,
+                                 note="Filed as a tool request. No tool exists yet: a developer has to build and "
+                                      "register it, and until then no workflow or skill can use this name.")
+
+
 def _validated(session: Session, context: AssistantContext, given: DocumentInput):
     if given.kind == "skill":
         return validate_skill(given.document, context.caps, context.registry)
@@ -216,6 +300,10 @@ ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
     AssistantTool("save_draft", "Save a valid workflow or skill document as a draft for a person to review and save "
                   "in the editor. It does not create a version or run anything; an invalid document is refused with "
                   "its problems.", DraftInput, DraftOutput, save_draft),
+    AssistantTool("request_tool", "File a request for a tool that is not registered: its name, purpose, input and "
+                  "output JSON Schemas, one example and what it must reach. A developer builds it later; nothing is "
+                  "registered now and no workflow can use the name until then. A registered name or a spec that does "
+                  "not hold together is refused with its problems.", ToolRequestInput, ToolRequestOutput, request_tool),
 )
 
 
