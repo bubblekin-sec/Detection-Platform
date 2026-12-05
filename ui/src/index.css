@@ -2168,6 +2168,54 @@ table.wiring td {
   margin: 0;
 }
 
+.draft-approval {
+  margin-bottom: 16px;
+}
+
+.draft-approval h2 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.draft-approval-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 12px 0;
+}
+
+.draft-approval-facts dt {
+  font-weight: 600;
+}
+
+.draft-approval-facts dd {
+  margin: 0;
+}
+
+.draft-approval-tools {
+  display: grid;
+  gap: 4px;
+}
+
+.draft-approval-facts .warning {
+  font-size: inherit;
+}
+
+.draft-approval-unchecked {
+  margin: 0 0 4px;
+}
+
+@media (max-width: 640px) {
+  .draft-approval-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .draft-approval-facts dd {
+    margin-bottom: 8px;
+  }
+}
+
 .assistant-empty {
   max-width: 80ch;
   margin-bottom: 16px;

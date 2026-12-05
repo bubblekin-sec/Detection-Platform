@@ -12,6 +12,7 @@ import {
   type Draft,
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
+import { DraftApproval } from './DraftApproval'
 import { GraphBoundary } from './GraphBoundary'
 import { canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
 import { lineColumn, lineSpan, locate, scanJson } from './jsonLocate'
@@ -517,6 +518,17 @@ export function DefinitionEditor({
       </header>
       {slug !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
       {loaded.draft && <DraftBanner draft={loaded.draft} latest={loaded.latest} />}
+      {loaded.draft && (
+        <DraftApproval
+          kind={kind}
+          text={text}
+          document={current}
+          instructions={instructions}
+          parses={scan.error === null}
+          base={loaded.latest !== null ? (JSON.parse(loaded.text) as unknown) : null}
+          latest={loaded.latest}
+        />
+      )}
       {fromOlder && !loaded.draft && (
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.

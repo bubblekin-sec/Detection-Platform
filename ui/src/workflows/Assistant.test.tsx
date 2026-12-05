@@ -214,6 +214,7 @@ describe('Editing an assistant draft', () => {
     expect(await screen.findByText(/Draft #12 from the library assistant, made from version 3/)).toHaveTextContent(
       'Saving makes version 5')
     expect(screen.getByText('Version 4 was saved after this draft was made')).toBeInTheDocument()
+    expect(screen.queryByText(/switches it on/)).not.toBeInTheDocument() // run by hand: saving starts nothing
     expect(screen.getByLabelText('Definition (JSON)')).toHaveValue(JSON.stringify(DOCUMENT, null, 2))
     // The draft is an unsaved edit: leaving asks first.
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
@@ -241,6 +242,136 @@ describe('Editing an assistant draft', () => {
     expect(await screen.findByText(/was new when the draft was made/)).toBeInTheDocument()
     expect(window.location.pathname + window.location.search).toBe('/library/skills/new-skill/edit?draft=12')
     expect(screen.getByLabelText('Instructions')).toHaveValue('Do it.')
+  })
+
+  it('shows what saving a skill draft approves: its model, its limits and each tool it may call', async () => {
+    const skill = {
+      slug: 'triage', name: 'Triage', description: 'Finds rules.', model_tier: 'strong', instructions: 'Find the rules.',
+      allowed_tools: ['catalog_candidates', 'save_draft', 'send_email', 'get_article'],
+      limits: { max_output_tokens: 4000, max_turns: 6, max_step_tokens: 120000 },
+      input_schema: { type: 'object', required: ['behaviour'], properties: { behaviour: { type: 'string', maxLength: 500 } } },
+      output_schema: { type: 'object', required: ['rules'], properties: { rules: { type: 'array', items: { type: 'string' } } } },
+    }
+    const tool = (name: string, description: string, for_agents = true) => ({ name, description, for_agents, input_schema: {}, output_schema: {} })
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }),
+      'GET /api/drafts/12': () => ({ status: 200, body: { ...draft, kind: 'skill', slug: 'triage', document: skill, base_version: null, latest_version: null } }),
+      'GET /api/tools': () => ({ status: 200, body: [
+        tool('catalog_candidates', 'Searches the detection catalog.'),
+        tool('save_draft', 'Saves a definition as a draft.'),
+        tool('get_article', 'Reads one article.', false),
+      ] }),
+    })
+    const user = userEvent.setup()
+    window.history.pushState(null, '', '/library/new/skill?draft=12')
+    render(<App />)
+
+    const approves = await screen.findByRole('region', { name: 'What saving approves' })
+    expect(within(approves).getByText(/strong model, up to 4,000 output tokens per turn/)).toBeInTheDocument()
+    expect(within(approves).getByText(/An agent: .* up to 6 turns and 120,000 tokens a step/)).toBeInTheDocument()
+    expect(within(approves).getByText('May call (4)')).toBeInTheDocument()
+    expect(await within(approves).findByText('Searches the detection catalog.')).toBeInTheDocument()
+    expect(within(approves).getByText('Saves a definition as a draft.')).toBeInTheDocument()
+    expect(within(approves).getByText('Not a registered tool: saving will be refused.')).toBeInTheDocument()
+    expect(within(approves).getByText(/Not available to agents/)).toBeInTheDocument()
+    expect(within(approves).getByText('behaviour')).toBeInTheDocument()
+    expect(within(approves).getByText(/15 characters, in the Instructions box/)).toBeInTheDocument()
+
+    // It reads the editor, so removing the tools before saving shows as one model call.
+    const json = screen.getByLabelText('Everything else (JSON)')
+    const { instructions: _instructions, allowed_tools: _tools, ...rest } = skill
+    await user.clear(json)
+    expect(within(approves).getByText(/can't be shown until the JSON is an object that parses/)).toBeInTheDocument()
+    await user.click(json)
+    await user.paste(JSON.stringify(rest))
+    expect(within(approves).getByText('One model call. It calls no tools.')).toBeInTheDocument()
+  })
+
+  it('warns that saving a draft with a schedule or new-article trigger switches it on', async () => {
+    const scheduled = { ...DOCUMENT, trigger: { type: 'schedule', daily_at: '06:00', input: {} } }
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }),
+      'GET /api/drafts/12': () => ({ status: 200, body: { ...draft, document: scheduled, base_version: null, latest_version: null } }),
+    })
+    window.history.pushState(null, '', '/library/new/workflow?draft=12&view=json')
+    render(<App />)
+
+    const warning = await screen.findByText('Saving this draft switches it on.')
+    expect(warning.parentElement).toHaveTextContent(
+      'Runs every day at 06:00 UTC. If that time has already passed today, the first run starts as soon as a worker picks it up.')
+    expect(warning.parentElement).toHaveTextContent('Each has a budget of 1,000 tokens')
+
+    // Text that parses but is no document says nothing about triggers, and the edit is still there to fix.
+    const user = userEvent.setup()
+    const json = screen.getByLabelText('Definition (JSON)')
+    await user.clear(json)
+    await user.type(json, 'null')
+    expect(screen.queryByText(/switches it on/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(JSON.stringify({ ...DOCUMENT, trigger: { type: 'new_article', input: 'article_id' } }))
+    expect(screen.getByText('Saving this draft switches it on.').parentElement).toHaveTextContent(
+      'Runs for each new article that passes the priority gate.')
+  })
+
+  it('says when saving a draft would switch a scheduled workflow off, or keep it as it is', async () => {
+    const trigger = { type: 'schedule', daily_at: '06:00', input: {} }
+    const latest = { slug: 'title-list', name: 'Title list', version: 3, author: 'local', created_at: '2026-12-04T10:00:00Z',
+      document: { ...DOCUMENT, trigger } }
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }),
+      'GET /api/drafts/12': () => ({ status: 200, body: { ...draft, document: { ...DOCUMENT, trigger: { type: 'manual' } } } }),
+      'GET /api/workflows/title-list': () => ({ status: 200, body: latest }),
+      'GET /api/workflows/title-list/versions': () => ({ status: 200, body: [{ version: 3 }] }),
+    })
+    const user = userEvent.setup()
+    window.history.pushState(null, '', '/library/workflows/title-list/edit?draft=12&view=json')
+    render(<App />)
+
+    const warning = await screen.findByText('Saving this draft switches the workflow off.')
+    expect(warning.parentElement).toHaveTextContent('Version 3 starts by itself (Runs every day at 06:00 UTC.)')
+    const json = screen.getByLabelText('Definition (JSON)')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(JSON.stringify({ ...DOCUMENT, trigger }))
+    expect(screen.getByText(/already starts by itself, and saving keeps that/)).toBeInTheDocument()
+    expect(screen.queryByText(/switches/)).not.toBeInTheDocument()
+  })
+
+  it('says when the tools of a skill draft could not be checked, and keeps the panel to drafts', async () => {
+    const skill = { slug: 'triage', name: 'Triage', instructions: 'Find the rules.', allowed_tools: ['catalog_candidates'],
+      limits: { max_turns: 6, max_step_tokens: 120000 } }
+    const saved = { slug: 'triage', name: 'Triage', version: 2, author: 'local', created_at: '2026-12-04T10:00:00Z', document: skill }
+    let fail = true
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }),
+      'GET /api/drafts/12': () => ({ status: 200, body: { ...draft, kind: 'skill', slug: 'triage', document: skill, base_version: 2, latest_version: 2 } }),
+      'GET /api/skills/triage': () => ({ status: 200, body: saved }),
+      'GET /api/skills/triage/versions': () => ({ status: 200, body: [{ version: 2 }] }),
+      'GET /api/tools': () =>
+        fail
+          ? { status: 500, body: { detail: 'down' } }
+          : { status: 200, body: [{ name: 'catalog_candidates', description: 'Searches the detection catalog.', for_agents: true, input_schema: {}, output_schema: {} }] },
+    })
+    const user = userEvent.setup()
+    window.history.pushState(null, '', '/library/skills/triage/edit?draft=12')
+    const { unmount } = render(<App />)
+
+    const approves = await screen.findByRole('region', { name: 'What saving approves' })
+    expect(within(approves).getByText(/Workflows that already use this skill run this version from their next run/)).toBeInTheDocument()
+    expect(await within(approves).findByRole('alert')).toHaveTextContent('these names are unchecked')
+    fail = false
+    await user.click(within(approves).getByRole('button', { name: 'Try again' }))
+    expect(await within(approves).findByText('Searches the detection catalog.')).toBeInTheDocument()
+    expect(within(approves).queryByRole('alert')).not.toBeInTheDocument()
+
+    // A person's own edit of the same skill has no such panel.
+    unmount()
+    window.history.pushState(null, '', '/library/skills/triage/edit')
+    render(<App />)
+    expect(await screen.findByLabelText('Instructions')).toHaveValue('Find the rules.')
+    expect(screen.queryByRole('region', { name: 'What saving approves' })).not.toBeInTheDocument()
   })
 
   it('says when a draft cannot be loaded', async () => {

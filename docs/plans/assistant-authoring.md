@@ -1,7 +1,7 @@
 # Plan: Developing skills and tools through the library assistant
 
-Status: increment 1 (ask instead of guess) built on 2026-12-04; see its notes. Increments 2 and 3 are planned, 4 is
-optional.
+Status: increments 1 (ask instead of guess) and 2 (skill gaps, what a save approves) built on 2026-12-04; see their
+notes. Increment 3 is planned, 4 is optional.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -31,8 +31,7 @@ Made by the project owner on 2026-12-04.
    - Opening a skill draft shows what saving approves: the model tier; one call, or an agent with its turn and token
      limits; each allowed tool with its description from `GET /api/tools`; and the schema fields.
    - A workflow draft whose trigger is not manual carries the warning from decision 5.
-   - UI and prompt only. Reuse `SkillOverview` and `SchemaFields`, which are private to `DefinitionPage.tsx` today
-     and need exporting.
+   - UI and prompt only.
 3. **Tool requests.**
    - A new assistant tool, `request_tool`, saves a `tool_request` draft: name, purpose, input and output schemas in
      the skill schema subset, an example, the tools it considered and why they do not fit, what the tool must reach,
@@ -85,3 +84,31 @@ Made by the project owner on 2026-12-04.
 
   Four messages show the rules can work, not how often they do. The last row is where increment 3's tool request
   belongs: today the assistant can only ask whether someone can register the tool.
+
+## Increment 2 notes
+
+- **The prompt** now splits "nothing fits" in two. A missing piece a model can do from its input (extract, classify,
+  summarise, judge, rewrite) is a skill: the assistant drafts it and says which saved skills it considered. A missing
+  piece that needs data or an action no registered tool provides is a tool: it says what the tool would have to take
+  and return, drafts nothing that depends on it, and asks how to proceed (increment 3 turns that into a tool
+  request). A drafted skill lists tools only when the task cannot be done without them.
+- **"What saving approves"** (`ui/src/workflows/DraftApproval.tsx`) sits under the draft banner when a skill draft is
+  open in the editor: the model tier and output limit; one model call, or an agent with its turn and token limits;
+  each allowed tool with its description from `GET /api/tools`, flagged when it is not registered or not available
+  to agents; where the instructions are; and the input and output fields. It reads the editor's current content, so
+  it follows edits made before saving. It is shown for drafts only, not for a person's own edit.
+- **A workflow draft that changes what starts the workflow** says so, comparing the draft's trigger with the latest
+  saved version's (only the latest version's trigger is live): "switches it on" with when it runs, that a schedule
+  whose time has passed today runs at once, and its token budget; "changes what starts the workflow"; or "switches
+  the workflow off" when a manual draft would replace a scheduled or new-article version. A draft that keeps the
+  trigger gets a plain line, and one that is run by hand before and after gets nothing.
+- **A skill draft over a saved skill** says that workflows already using it run the new version from their next run.
+- `SchemaFields` moved from `DefinitionPage.tsx` to `SchemaList.tsx` so both pages use it.
+- **Existing databases** need the new skill document `PUT` to `/api/skills/assistant` again.
+- **Not shown in the panel:** which tools write. A drafted skill may list `save_draft`, which appears with its
+  description like any other tool; the prompt tells the assistant never to list its own tools.
+- **Tried with a real model** (one message, 45,458 tokens, 24 s): asked for a workflow that sorts an article into
+  malware, vulnerability or other, it drafted a `classify-article-topic` skill with no tools, named the five saved
+  skills it had ruled out, listed its assumptions, and said to save the skill and ask again for the workflow. The
+  tool branch was not tried again after the rewording.
+- **Not yet shown:** the panel in a browser (tests render it in jsdom).
