@@ -14,6 +14,7 @@ from app.pipeline.workers import live_worker
 from app.workflows.drafts import DraftSink, ReviewQueueSink, register_draft_tools
 from app.workflows.tools import register_tools
 from workflow_engine import Caps, RunnerSettings, ToolRegistry, load_json_catalog, register_builtin_tools
+from workflow_engine.assistant_tools import register_assistant_tools
 from workflow_engine.attack import default_catalog
 from workflow_engine.store import RunnerAlive
 
@@ -24,13 +25,14 @@ LOCAL_IDENTITY = "local"
 def build_registry(
     session_factory: sessionmaker[Session], settings: Settings, sink: DraftSink | None = None,
 ) -> ToolRegistry:
-    """This app's tools plus the engine's built-in ones, with the catalog from WORKFLOW_CATALOG_PATH. Drafted rules go
-    to `sink`, by default the review queue."""
+    """This app's tools plus the engine's built-in and assistant ones, with the catalog from WORKFLOW_CATALOG_PATH.
+    Drafted rules go to `sink`, by default the review queue."""
     registry = ToolRegistry()
     register_tools(registry, session_factory)
     attack = default_catalog()
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
+    register_assistant_tools(registry, session_factory, caps(settings))  # read, check and draft definitions; never run
     return registry
 
 

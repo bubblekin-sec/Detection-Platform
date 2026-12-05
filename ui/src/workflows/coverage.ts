@@ -1,3 +1,4 @@
+import { plural } from '../format'
 import type {
   AgentCall,
   AgentCallStatus,
@@ -248,9 +249,6 @@ export function draftFor(run: WorkflowRun, report: CoverageReport, index: number
   return isRunActive(run) ? { kind: 'drafting' } : null
 }
 
-function plural(count: number, word: string, many = `${word}s`): string {
-  return `${count} ${count === 1 ? word : many}`
-}
 
 /** One line on what a step produced, for the run's step list. */
 export function stepSummary(step: WorkflowStep): string | null {

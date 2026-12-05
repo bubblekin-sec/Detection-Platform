@@ -2099,3 +2099,90 @@ table.wiring td {
   gap: 4px;
   overflow-wrap: anywhere;
 }
+
+/* ---------- Library assistant (src/workflows/AssistantPage): labelled turns, each reply one panel ---------- */
+
+.assistant-page {
+  max-width: 72rem;
+}
+
+.assistant-transcript {
+  list-style: none;
+  margin: 0 0 24px;
+  padding: 0;
+  display: grid;
+  gap: 24px;
+  max-width: 80ch;
+}
+
+.assistant-turn {
+  display: grid;
+  gap: 4px;
+}
+
+.assistant-role {
+  margin: 0;
+}
+
+.assistant-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-question {
+  font-weight: 500;
+}
+
+.assistant-reply {
+  display: grid;
+  gap: 12px;
+}
+
+.assistant-reply .banner,
+.assistant-reply .run-queued {
+  margin: 0;
+}
+
+.assistant-drafts h3 {
+  margin: 0 0 6px;
+}
+
+.draft-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.draft-row p {
+  margin: 0;
+}
+
+.assistant-receipt {
+  margin: 0;
+}
+
+.assistant-empty {
+  max-width: 80ch;
+  margin-bottom: 16px;
+}
+
+.assistant-form {
+  display: grid;
+  gap: 8px;
+  max-width: 80ch;
+  justify-items: start;
+}
+
+.assistant-form .field {
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .draft-row {
+    flex-direction: column;
+  }
+}

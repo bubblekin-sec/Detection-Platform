@@ -120,6 +120,27 @@ class StepResult(EngineBase):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class Draft(EngineBase):
+    """A definition the assistant proposed (assistant_tools.save_draft). Never runnable and never a version: a person
+    opens it in the editor and saving it there creates the version."""
+
+    __tablename__ = "wf_drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(Unicode(20))
+    slug: Mapped[str] = mapped_column(Unicode(63))
+    name: Mapped[str] = mapped_column(Unicode(200))
+    document: Mapped[dict[str, Any]] = mapped_column(Json)  # valid when it was saved
+    note: Mapped[str] = mapped_column(Unicode(500), default="")  # what the assistant says it changed, for the editor
+    author: Mapped[str] = mapped_column(Unicode(200))  # whom the assistant worked for
+    # The latest saved version of this kind and slug when the draft was made (None: new to the library). Saving the
+    # draft replaces the whole document, so a later version than this one would lose its changes.
+    base_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The run whose agent step saved it, when it came from one; a host's own chatbot leaves it empty.
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("wf_runs.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class VersionConflict(Exception):
     """Someone else saved the same definition at the same moment. Saving again is safe."""
 
@@ -335,3 +356,26 @@ def close_open_steps(session: Session, now: datetime) -> None:
 
 def step_results(session: Session, run_id: int) -> list[StepResult]:
     return list(session.scalars(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.position, StepResult.id)))
+
+
+def add_draft(
+    session: Session, definition: WorkflowDefinition | SkillDefinition, author: str, now: datetime, *, note: str = "",
+    run_id: int | None = None,
+) -> Draft:
+    """Store a validated definition as a draft, with the latest saved version it would replace. Saving a version is
+    never part of this."""
+    base = latest_version(session, definition.kind, definition.slug)
+    draft = Draft(kind=definition.kind, slug=definition.slug, name=definition.name, document=definition.document(),
+                  note=note, author=author, base_version=base.version if base else None, run_id=run_id,
+                  created_at=now)
+    session.add(draft)
+    session.commit()
+    return draft
+
+
+def get_draft(session: Session, draft_id: int) -> Draft | None:
+    return session.get(Draft, draft_id)
+
+
+def drafts_for_run(session: Session, run_id: int) -> list[Draft]:
+    return list(session.scalars(select(Draft).where(Draft.run_id == run_id).order_by(Draft.id)))

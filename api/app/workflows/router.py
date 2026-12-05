@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
+from app.workflows.assistant_cap import check_assistant_cap
 from workflow_engine import (
     Caps, Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill,
     validate_workflow,
@@ -330,7 +331,8 @@ _NO_LIMITS = Caps(max_token_budget=sys.maxsize, max_steps=sys.maxsize, max_items
 
 
 @router.post("/api/workflows/{slug}/runs", status_code=202,
-             responses={409: {"description": "The version no longer fits the current skills or tools."}})
+             responses={409: {"description": "The version no longer fits the current skills or tools."},
+                        429: {"description": "The assistant's messages for today are used up."}})
 def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate | None = None) -> WorkflowRunOut:
     """Queue a run of the latest version (or of `version`), pinned to the latest version of each skill it uses. The
     version is checked against those skills and the registered tools first: one that no longer fits (a skill gained a
@@ -345,9 +347,19 @@ def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate 
         version = definition_version(session, "workflow", slug, body.version)
         if version is None:
             _version(session, "workflow", slug, body.version)  # raises the 404 that says what exists
+    return queue_version(session, request, slug, version, body.input)
+
+
+def queue_version(session: Session, request: Request, slug: str, version: DefinitionVersion,
+                  given: dict[str, Any]) -> WorkflowRunOut:
+    """Queue a run of `version` with `given` input: the input is validated, the version is checked against the
+    current skills and tools (409 with the reasons when it no longer fits), the budget is clamped to the platform
+    maximum, and the assistant's daily cap applies (429)."""
+    now = datetime.now(UTC)
+    check_assistant_cap(session, request.app.state.settings, slug, now)
     definition = WorkflowDefinition.model_validate(version.document)
     try:
-        run_input = validate_run_input(definition, body.input)
+        run_input = validate_run_input(definition, given)
     except Invalid as invalid:
         raise _invalid(invalid.errors) from None
     try:
@@ -360,7 +372,7 @@ def start_run(slug: str, request: Request, session: SessionDep, body: RunCreate 
     # The platform maximum may have been lowered since this version was saved.
     budget = min(definition.limits.token_budget, request.app.state.settings.workflow_max_token_budget)
     try:
-        run = queue_run(session, version, run_input, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
+        run = queue_run(session, version, run_input, started_by=LOCAL_IDENTITY, token_budget=budget, now=now)
     except SkillMissing as missing:
         raise HTTPException(status_code=409, detail={"errors": [f"Cannot run '{slug}': {missing}."]}) from None
     return _run_out(session, run)
@@ -413,6 +425,8 @@ def rerun(run_id: int, request: Request, session: SessionDep) -> WorkflowRunOut:
     if source is None:
         raise _not_found(f"Workflow run {run_id}")
     version = session.get(DefinitionVersion, source.workflow_version_id)
+    check_assistant_cap(session, request.app.state.settings, session.get(Definition, version.definition_id).slug,
+                        datetime.now(UTC))
     budget = min(WorkflowDefinition.model_validate(version.document).limits.token_budget,
                  request.app.state.settings.workflow_max_token_budget)
     try:

@@ -28,12 +28,12 @@ def test_seeding_adds_the_built_in_skill_and_workflow_once(db_client, db_session
         **db_client.get("/api/skills/extract-behaviours").json()["document"], "instructions": "Edited by an engineer."})
     second = seed(db_session, test_settings)
 
-    seeded = ["skill draft-sigma-rule", "skill extract-behaviours", "skill judge-coverage-agent", "skill judge-coverage",
-              "workflow article-behaviours", "workflow article-coverage"]
+    seeded = ["skill assistant", "skill draft-sigma-rule", "skill extract-behaviours", "skill judge-coverage-agent",
+              "skill judge-coverage", "workflow article-behaviours", "workflow article-coverage", "workflow assistant"]
     assert first == {"added": seeded, "existing": [], "invalid": []}
     assert second == {"added": [], "existing": seeded, "invalid": []}
     assert db_client.get("/api/skills/extract-behaviours").json()["document"]["instructions"] == "Edited by an engineer."
-    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["draft-sigma-rule", "extract-behaviours", "judge-coverage",
+    assert [s["slug"] for s in db_client.get("/api/skills").json()] == ["assistant", "draft-sigma-rule", "extract-behaviours", "judge-coverage",
                                                                          "judge-coverage-agent"]
 
 

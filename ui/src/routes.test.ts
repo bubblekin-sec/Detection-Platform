@@ -16,6 +16,7 @@ describe('route', () => {
     ['/library/skills/judge-coverage/versions/2', { page: 'definition', kind: 'skill', slug: 'judge-coverage', version: 2 }],
     ['/library/workflows/article-coverage/edit', { page: 'definition-edit', kind: 'workflow', slug: 'article-coverage' }],
     ['/library/new/skill', { page: 'definition-new', kind: 'skill' }],
+    ['/library/assistant', { page: 'assistant' }],
     ['/library/workflows/new', { page: 'definition', kind: 'workflow', slug: 'new', version: null }],
     ['/library/workflows/Bad_Slug', { page: 'not-found' }],
     ['/library/things/x', { page: 'not-found' }],

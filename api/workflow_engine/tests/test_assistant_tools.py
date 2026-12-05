@@ -1,0 +1,163 @@
+"""The assistant tool set (slice 7): it reads, checks and drafts definitions, and can never run or version anything."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+
+from workflow_engine import assistant_tools
+from workflow_engine.assistant_tools import (
+    ASSISTANT_TOOLS,
+    AssistantContext,
+    DocumentInput,
+    DraftInput,
+    GetDefinitionInput,
+    KindInput,
+    ListToolsInput,
+    assistant_tool_specs,
+    get_definition,
+    get_definition_schema,
+    list_definitions,
+    list_tools,
+    save_draft,
+    register_assistant_tools,
+    validate_definition,
+)
+from workflow_engine.registry import ToolContext, ToolError
+from workflow_engine.store import (
+    DefinitionVersion, Run, definition_versions, drafts_for_run, get_draft, latest_version, queue_run, save_skill,
+    save_workflow,
+)
+from workflow_engine.tests.tools import BEHAVIOURS_SKILL, make_registry, workflow
+from workflow_engine.validation import Caps, validate_skill, validate_workflow
+
+NOW = datetime(2026, 12, 4, tzinfo=UTC)
+GREETING = workflow({"id": "hello", "type": "tool", "tool": "greet", "input": {"name": "$input.who"}})
+
+
+def context(session_factory, registry=None) -> AssistantContext:
+    return AssistantContext(session_factory, registry or make_registry(), Caps(), "analyst")
+
+
+def counts(session_factory) -> tuple[int, int]:
+    with session_factory() as session:
+        return (session.scalar(select(func.count()).select_from(Run)),
+                session.scalar(select(func.count()).select_from(DefinitionVersion)))
+
+
+def test_the_tool_set_is_read_check_and_draft_only():
+    assert [tool.name for tool in ASSISTANT_TOOLS] == [
+        "list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition", "save_draft"]
+    source = Path(assistant_tools.__file__).read_text(encoding="utf-8")
+    for forbidden in ("queue_run", "queue_rerun", "save_definition", "save_workflow", "save_skill", "claim_",
+                      "request_cancel"):
+        assert forbidden not in source, forbidden
+    assert [spec["name"] for spec in assistant_tool_specs()] == [tool.name for tool in ASSISTANT_TOOLS]
+    assert all(spec["input_schema"]["type"] == "object" for spec in assistant_tool_specs())
+
+
+def test_it_lists_tools_and_saved_definitions_and_reads_any_version(session_factory):
+    registry = make_registry()
+    with session_factory() as session:
+        save_skill(session, validate_skill(BEHAVIOURS_SKILL), "someone", NOW)
+        save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+        save_workflow(session, validate_workflow({**GREETING, "description": "Second."}, registry, Caps()), "someone", NOW)
+    before = counts(session_factory)
+    ctx = context(session_factory, registry)
+
+    tools = {tool.name: tool for tool in list_tools(ctx, ListToolsInput()).tools}
+    assert (tools["greet"].for_agents, tools["spend"].for_agents, tools["greet"].input_schema) == (True, False, None)
+    (greet,) = list_tools(ctx, ListToolsInput(names=["greet", "greet"])).tools
+    assert greet.input_schema["required"] == ["name"]
+    with pytest.raises(ToolError, match="No tool named 'nope'"):
+        list_tools(ctx, ListToolsInput(names=["nope"]))
+    (greeting,) = list_definitions(ctx, KindInput(kind="workflow")).definitions
+    assert (greeting.slug, greeting.latest_version, greeting.description) == ("greeting", 2, "Second.")
+    assert [d.slug for d in list_definitions(ctx, KindInput(kind="skill")).definitions] == [BEHAVIOURS_SKILL["slug"]]
+    first = get_definition(ctx, GetDefinitionInput(kind="workflow", slug="greeting", version=1))
+    assert (first.version, first.document.get("description", "")) == (1, "")
+    assert get_definition(ctx, GetDefinitionInput(kind="workflow", slug="greeting")).version == 2
+    with pytest.raises(ToolError, match="No workflow 'nope'. list_definitions shows what exists."):
+        get_definition(ctx, GetDefinitionInput(kind="workflow", slug="nope"))
+    assert get_definition_schema(ctx, KindInput(kind="skill")).json_schema["properties"]["kind"]["const"] == "skill"
+
+    assert counts(session_factory) == before
+
+
+def test_it_validates_a_document_as_saving_would(session_factory):
+    ctx = context(session_factory)
+    broken = workflow({"id": "hello", "type": "tool", "tool": "greet", "input": {"name": "$steps.later.output.text"}})
+
+    assert validate_definition(ctx, DocumentInput(kind="workflow", document=GREETING)).valid
+    result = validate_definition(ctx, DocumentInput(kind="workflow", document=broken))
+    assert (result.valid, result.errors) == (False, ["steps.0.input.name: 'later' is not an earlier step"])
+    assert validate_definition(ctx, DocumentInput(kind="skill", document={"slug": "x"})).valid is False
+    assert counts(session_factory) == (0, 0)
+
+
+def test_registered_tools_are_agent_tools_that_work_for_whoever_started_the_run(session_factory):
+    registry = make_registry()
+    seen = []
+    register_assistant_tools(registry, session_factory, Caps(), author_of_run=lambda run_id: seen.append(run_id) or "ana")
+
+    tool = registry.get("validate_definition")
+    assert tool.for_agents
+    output = tool.run(DocumentInput(kind="workflow", document=GREETING), ToolContext(run_id=7, step_id="assist"))
+    assert (output.valid, seen) == (True, [7])
+
+
+def test_a_valid_document_becomes_a_draft_never_a_version(session_factory):
+    ctx = AssistantContext(session_factory, make_registry(), Caps(), "analyst", clock=lambda: NOW)
+
+    saved = save_draft(ctx, DraftInput(kind="workflow", document=GREETING, note="  Greets someone.  "))
+
+    with session_factory() as session:
+        draft = get_draft(session, saved.draft_id)
+        assert (draft.kind, draft.slug, draft.name, draft.author, draft.note, draft.run_id) == (
+            "workflow", "greeting", "Greeting", "analyst", "Greets someone.", None)
+        assert draft.document == validate_workflow(GREETING, make_registry(), Caps()).document()
+        assert (latest_version(session, "workflow", "greeting"), definition_versions(session, "workflow", "greeting")) == (
+            None, [])
+    assert counts(session_factory) == (0, 0)
+    assert "cannot run until a person" in saved.note
+
+
+def test_an_invalid_document_is_refused_with_its_problems_and_nothing_is_stored(session_factory):
+    broken = workflow({"id": "hello", "type": "tool", "tool": "nope", "input": {}})
+    with pytest.raises(ToolError, match="Not saved; fix these and call save_draft again: steps.0.tool: unknown tool 'nope'"):
+        save_draft(context(session_factory), DraftInput(kind="workflow", document=broken))
+    with session_factory() as session:
+        assert get_draft(session, 1) is None
+
+
+def test_a_draft_saved_by_an_agent_step_records_its_run_and_whoever_started_it(session_factory):
+    registry = make_registry()
+    register_assistant_tools(registry, session_factory, Caps())
+    with session_factory() as session:
+        version, _ = save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+        run = queue_run(session, version, {"who": "x"}, started_by="ana", token_budget=100, now=NOW)
+
+    output = registry.get("save_draft").run(DraftInput(kind="workflow", document={**GREETING, "slug": "greeting-2"}),
+                                            ToolContext(run_id=run.id, step_id="assist"))
+
+    with session_factory() as session:
+        (draft,) = drafts_for_run(session, run.id)
+        assert (draft.id, draft.author, draft.slug, draft.base_version) == (output.draft_id, "ana", "greeting-2", None)
+
+
+def test_a_draft_of_a_saved_definition_records_the_version_it_would_replace(session_factory):
+    registry = make_registry()
+    with session_factory() as session:
+        save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+    saved = save_draft(context(session_factory, registry),
+                       DraftInput(kind="workflow", document={**GREETING, "description": "Friendlier."}))
+    with session_factory() as session:
+        save_workflow(session, validate_workflow({**GREETING, "description": "Meanwhile."}, registry, Caps()), "b", NOW)
+        draft = get_draft(session, saved.draft_id)
+        assert (draft.base_version, latest_version(session, "workflow", "greeting").version) == (1, 2)
+
+
+def test_a_note_must_fit_its_column_on_sql_server_too():
+    with pytest.raises(ValueError, match="at most 500 characters"):
+        DraftInput(kind="workflow", document=GREETING, note="😀" * 300)

@@ -4,12 +4,13 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 6 of 9.** Workflows of `tool`, `skill`, `agent` and `for_each` steps can be defined, validated,
+Status: **slice 7 of 9.** Workflows of `tool`, `skill`, `agent` and `for_each` steps can be defined, validated,
 versioned, queued, run, cancelled, inspected and re-run from their failed steps. Every saved version stays readable
 and runnable. A tool, skill or agent step can carry a `when` condition. Built-in tools verify quotes, check ATT&CK
 technique ids, search a detection catalog and build a coverage report. An agent step runs a skill that may call tools,
 in a loop the engine owns, with turn and token limits (see "Agent steps"). Drafting rules for coverage gaps is the
-host's (see "Drafting rules"). The assistant tool set is not built yet (see "What is not here yet").
+host's (see "Drafting rules"). An assistant tool set lets a chat assistant read the library, validate documents and
+save drafts that a person turns into versions (see "Assistant tools").
 
 ## What this package is
 
@@ -52,7 +53,8 @@ fails if any other import appears, including one from the host application.
 | `catalog.py` | `CatalogEntry`, `InMemoryCatalog`, `load_json_catalog` (technique and text search) |
 | `attack/` | MITRE ATT&CK Enterprise technique ids (trimmed data file, its notice, and `build.py` to refresh it) |
 | `quotes.py` | `FoldedText`: case-insensitive, whitespace-collapsed quote finding with UTF-16 offsets |
-| `store.py` | The four `wf_` tables (own `EngineBase` metadata) and their statements |
+| `store.py` | The five `wf_` tables (own `EngineBase` metadata) and their statements |
+| `assistant_tools.py` | The assistant tool set: `ASSISTANT_TOOLS`, `AssistantContext`, `assistant_tool_specs`, `register_assistant_tools` |
 | `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
 | `tests/` | The engine's own tests, on PostgreSQL and SQL Server |
@@ -64,8 +66,8 @@ fails if any other import appears, including one from the host application.
 2. **Create the tables.** The engine's tests build their tables from the scripts in `sql/`, so those are exactly what
    was tested.
    - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`,
-     `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py` and `0015_workflow_step_trace.py`
-     (0014 is the host's own), set their `revision` and
+     `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py` and
+     `0016_workflow_drafts.py` (0014 is the host's own), set their `revision` and
      `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
      `target_metadata` in the host's `env.py` (a list is accepted).
    - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
@@ -80,6 +82,8 @@ fails if any other import appears, including one from the host application.
        `ALTER TABLE wf_step_results ADD reused_from INTEGER NULL;` (PostgreSQL also accepts `ADD COLUMN`).
      - Slice 6, SQL Server: `ALTER TABLE wf_step_results ADD trace NVARCHAR(max) NULL;`
      - Slice 6, PostgreSQL: `ALTER TABLE wf_step_results ADD COLUMN trace JSON;`
+     - Slice 7, both: create `wf_drafts` and its index `ix_wf_drafts_run_id`, copying the two statements from
+       `sql/<dialect>.sql` (nothing else changed).
 3. **Register tools.** Build one `ToolRegistry` at start-up.
    - Call `register_builtin_tools(registry, catalog=..., attack=...)` (step 4 for the catalog).
    - Register the host's own tools. A tool is `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise
@@ -216,6 +220,43 @@ is cheaper, reproducible and easier to review. The source repository measures on
 eval-coverage --judge both` runs the coverage judge as a skill after one catalog search, and as an agent
 (`judge-coverage-agent`) that may search again, and compares their agreement with expected verdicts and their tokens.
 
+## Assistant tools
+
+`assistant_tools.py` is what a chat assistant needs to write workflow and skill definitions, and nothing more. Six
+functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel`:
+
+| Tool | Does |
+| --- | --- |
+| `list_tools` | Every registered tool by name and description, and whether an agent skill may list it; with `names`, those tools' input and output JSON Schemas too |
+| `list_definitions` | Saved workflows or skills: slug, name, description, latest version |
+| `get_definition` | One saved document, the latest version or a given one |
+| `get_definition_schema` | The JSON Schema of workflow or skill documents (as in `schema/`) |
+| `validate_definition` | The same checks as saving: `{valid, errors: ["field.path: message"]}` |
+| `save_draft` | Stores a valid document in `wf_drafts`; refuses an invalid one with every problem (a `ToolError`) |
+
+None of them queues, runs, cancels or saves a version (a test reads the module's source to keep it so). A draft is never
+runnable and never one of the library's versions: a person opens it in the host's editor and saving it there, through
+the host's normal save (`save_workflow` / `save_skill`), creates the version. `wf_drafts.base_version` is the latest
+saved version when the draft was made (NULL: new); a later version means saving the draft would drop that version's
+changes, so the editor should say so. A workflow draft is validated against saved skills only, so a workflow that needs
+a new skill takes two drafts, the skill saved first.
+
+Two ways to use them:
+
+- **A host's own chatbot** registers `assistant_tool_specs()` (name, description, input and output JSON Schemas) with
+  its model and calls the functions directly, with an `AssistantContext(session_factory, registry, caps, author)` per
+  request; `author` is the signed-in user, recorded on drafts.
+- **As an agent step.** `register_assistant_tools(registry, session_factory, caps)` registers them `for_agents`, so a
+  workflow with one agent step whose skill lists them is the assistant. The author is the run's `started_by` (pass
+  `author_of_run` to override) and drafts record the run (`drafts_for_run`). The source repository seeds this as the
+  `assistant` skill and workflow and caps messages a day in its own API (`ASSISTANT_MAX_MESSAGES_PER_DAY`).
+
+Definitions the tools return were written by people; inside an agent step they go back to the model escaped in
+`<tool_result>` tags like every tool result. An agent pays for every tool result again on each later turn, which is
+why `list_tools` returns schemas only for the tools asked for by name: all of them at once came to about 20,000
+characters with the source repository's tools, the plain list to about 3,700. `note` is checked in UTF-16 units, as
+SQL Server stores it (`definitions.fits_nvarchar`).
+
 ## Run and step statuses
 
 | Status | Run | Step |
@@ -331,5 +372,4 @@ no system driver.
 
 Planned, in order, with the document format extended rather than changed:
 
-- An assistant tool set: functions with JSON schemas that a chat assistant registers to draft and validate workflows.
 - Triggers other than manual, and export of definitions to files.

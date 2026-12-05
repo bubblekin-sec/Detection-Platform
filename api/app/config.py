@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Matches docker-compose.yml's laptop-only database. Deployed environments must set DATABASE_URL.
@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # The detection catalog the catalog tools search: a JSON list of {id, title, attack: {tactics, techniques},
     # query_language, query, severity}. Defaults to a synthetic one; at enterprise, the organisation's catalog.
     workflow_catalog_path: Path = Path(__file__).parent / "workflows" / "data" / "synthetic-catalog.json"
+    # The library assistant (the seeded `assistant` workflow, run by a worker): at most this many messages a day, each
+    # bounded by that workflow's token budget. 0 turns it off.
+    assistant_max_messages_per_day: int = Field(default=20, ge=0)
 
     # Where `cli sync-rules` writes approved rules: the repo's rules/ when run from api/; at enterprise, a checkout of
     # the rules repo (or a mounted share) in the job that runs the sync. The API and worker never write here.

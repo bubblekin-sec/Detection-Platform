@@ -54,6 +54,25 @@ GO
 CREATE INDEX ix_wf_runs_workflow_version_id ON wf_runs (workflow_version_id)
 GO
 
+CREATE TABLE wf_drafts (
+	id INTEGER NOT NULL IDENTITY, 
+	kind NVARCHAR(20) NOT NULL, 
+	slug NVARCHAR(63) NOT NULL, 
+	name NVARCHAR(200) NOT NULL, 
+	document NVARCHAR(max) NOT NULL, 
+	note NVARCHAR(500) NOT NULL, 
+	author NVARCHAR(200) NOT NULL, 
+	base_version INTEGER NULL, 
+	run_id INTEGER NULL, 
+	created_at DATETIMEOFFSET NOT NULL, 
+	CONSTRAINT pk_wf_drafts PRIMARY KEY (id), 
+	CONSTRAINT fk_wf_drafts_run_id FOREIGN KEY(run_id) REFERENCES wf_runs (id)
+)
+GO
+
+CREATE INDEX ix_wf_drafts_run_id ON wf_drafts (run_id)
+GO
+
 CREATE TABLE wf_step_results (
 	id INTEGER NOT NULL IDENTITY, 
 	run_id INTEGER NOT NULL, 

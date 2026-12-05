@@ -34,15 +34,18 @@ Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]
 
 
-def _fits_nvarchar_200(value: str) -> str:
-    # SQL Server counts NVARCHAR length in UTF-16 units, so one emoji counts twice. Check the stored limit here, or a
-    # name that passes validation would fail on insert.
-    if len(value.encode("utf-16-le")) // 2 > 200:
-        raise ValueError("must be at most 200 characters (characters outside the Basic Multilingual Plane count twice)")
-    return value
+def fits_nvarchar(limit: int):
+    """A validator for text stored in NVARCHAR(limit). SQL Server counts its length in UTF-16 units, so one emoji counts
+    twice: check the stored limit here, or text that passes validation would fail on insert."""
+    def check(value: str) -> str:
+        if len(value.encode("utf-16-le")) // 2 > limit:
+            raise ValueError(f"must be at most {limit} characters (characters outside the Basic Multilingual Plane "
+                             "count twice)")
+        return value
+    return AfterValidator(check)
 
 
-Name = Annotated[str, StringConstraints(min_length=1, max_length=200), AfterValidator(_fits_nvarchar_200)]
+Name = Annotated[str, StringConstraints(min_length=1, max_length=200), fits_nvarchar(200)]
 InputType = Literal["string", "integer", "number", "boolean", "array", "object"]
 
 

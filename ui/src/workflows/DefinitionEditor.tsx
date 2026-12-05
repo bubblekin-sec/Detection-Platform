@@ -4,9 +4,11 @@ import {
   ApiError,
   describeError,
   getDefinition,
+  getDraft,
   listDefinitionVersions,
   saveDefinition,
   type DefinitionKind,
+  type Draft,
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
 import { GraphBoundary } from './GraphBoundary'
@@ -58,6 +60,7 @@ interface Loaded {
   instructions: string // skills only: edited as prose, put back on save
   from: number | null // the version the edit started from
   latest: number | null // the latest version when the editor opened
+  draft: Draft | null // `?draft=`: the assistant's draft is in the text, not yet saved
 }
 
 function split(kind: DefinitionKind, document: Record<string, unknown>): { text: string; instructions: string } {
@@ -72,19 +75,39 @@ function split(kind: DefinitionKind, document: Record<string, unknown>): { text:
  * The definition editor (`/library/{kind}s/:slug/edit[?from=N]`, `/library/new/{kind}`): the JSON in a text area
  * (skill instructions in their own), problems listed above it with the line each one is on. Saving always makes the
  * next version, whichever version the edit started from; an identical document saves nothing.
+ *
+ * `?draft=ID` opens an assistant draft: the latest version (or the template) stays the base and the draft is the
+ * unsaved edit, so Save is the only way it becomes a version and leaving asks first.
  */
+async function loadBase(kind: DefinitionKind, slug: string | null, from: number | null): Promise<Loaded> {
+  if (!slug) return { ...split(kind, TEMPLATES[kind]), from: null, latest: null, draft: null }
+  const [found, versions] = await Promise.all([getDefinition(kind, slug, from ?? undefined), listDefinitionVersions(kind, slug)])
+  return { ...split(kind, found.document), from: found.version, latest: versions[0]?.version ?? found.version, draft: null }
+}
+
+async function loadDraft(kind: DefinitionKind, slug: string | null, id: number): Promise<Loaded> {
+  const draft = await getDraft(id)
+  if (draft.kind !== kind || (slug !== null && draft.slug !== slug)) {
+    throw new Error(`draft #${id} is the ${draft.kind} '${draft.slug}', not this one.`)
+  }
+  return { ...(await loadBase(kind, slug, null)), draft }
+}
 export function DefinitionEditor({
   kind,
   slug,
   from,
+  draft = null,
   onSaved,
   onCancel,
+  onRedirect = onCancel,
 }: {
   kind: DefinitionKind
   slug: string | null // null: a new definition, named by the slug in its document
   from: number | null
+  draft?: number | null
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
+  onRedirect?: (href: string) => void // replaces this page in the history (a draft that belongs in another editor)
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -99,40 +122,49 @@ export function DefinitionEditor({
   const problemsHeading = useRef<HTMLHeadingElement>(null)
   const name = slug ?? `the new ${kind}`
 
+  // The latest callback, without reloading the definition when the parent re-renders.
+  const redirect = useRef(onRedirect)
+  useEffect(() => {
+    redirect.current = onRedirect
+  })
+
   useEffect(() => {
     let current = true
-    const load = slug
-      ? Promise.all([getDefinition(kind, slug, from ?? undefined), listDefinitionVersions(kind, slug)]).then(
-          ([found, versions]) => ({ ...split(kind, found.document), from: found.version, latest: versions[0]?.version ?? found.version }),
-        )
-      : Promise.resolve({ ...split(kind, TEMPLATES[kind]), from: null, latest: null })
+    const load = draft !== null ? loadDraft(kind, slug, draft) : loadBase(kind, slug, from)
     load
       .then((result) => {
         if (!current) return
+        if (result.draft && slug === null && result.draft.latest_version !== null) {
+          // Saved since the assistant drafted it (a new skill saved first, say): edit it over that version instead.
+          redirect.current(`${definitionHref(kind, result.draft.slug)}/edit?draft=${result.draft.id}`)
+          return
+        }
         setLoaded(result)
-        setText(result.text)
-        if (kind === 'workflow') setPreview(asPreview(result.text)) // a saved document always parses
-        setInstructions(result.instructions)
+        const shown = result.draft ? split(kind, result.draft.document) : result
+        setText(shown.text)
+        if (kind === 'workflow') setPreview(asPreview(shown.text)) // a saved document or draft always parses
+        setInstructions(shown.instructions)
       })
-      .catch((error) => current && setLoadError(describeError(error)))
+      .catch((error) => current && setLoadError(error instanceof Error && !(error instanceof ApiError) ? error.message : describeError(error)))
     return () => {
       current = false
     }
-  }, [kind, slug, from])
+  }, [kind, slug, from, draft])
 
   const dirty = loaded !== null && (text !== loaded.text || instructions !== loaded.instructions)
 
   // Ask before leaving an unsaved edit: in-app links through the leave guard, closing the tab through the browser.
   useEffect(() => {
     if (!dirty) return
-    setLeaveGuard(() => window.confirm(`Discard your unsaved edit of ${name}?`))
+    const question = draft !== null ? `Leave without saving draft #${draft}?` : `Discard your unsaved edit of ${name}?`
+    setLeaveGuard(() => window.confirm(question))
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', onUnload)
     return () => {
       setLeaveGuard(null)
       window.removeEventListener('beforeunload', onUnload)
     }
-  }, [dirty, name])
+  }, [dirty, name, draft])
 
   // The graph preview follows the last text that parsed.
   function edit(next: string) {
@@ -222,14 +254,20 @@ export function DefinitionEditor({
     }
   }
 
-  const backHref = slug ? definitionHref(kind, slug, { version: from }) : '/library'
+  const backHref = draft !== null ? '/library/assistant' : slug ? definitionHref(kind, slug, { version: from }) : '/library'
   if (loadError) {
     return (
       <article className="page">
         <h1>Editing {name}</h1>
         <p className="banner banner-error" role="alert">
-          Could not load {name}: {loadError}
+          {draft !== null ? `Draft #${draft} could not be loaded: ` : `Could not load ${name}: `}
+          {loadError}
         </p>
+        {draft !== null && (
+          <button type="button" className="link-button" onClick={() => onCancel(backHref)}>
+            Back to the assistant
+          </button>
+        )}
       </article>
     )
   }
@@ -282,7 +320,8 @@ export function DefinitionEditor({
         </div>
       </header>
       {slug !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
-      {fromOlder && (
+      {loaded.draft && <DraftBanner draft={loaded.draft} latest={loaded.latest} />}
+      {fromOlder && !loaded.draft && (
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>
@@ -373,5 +412,43 @@ export function DefinitionEditor({
         )}
       </div>
     </article>
+  )
+}
+
+/** What saving an assistant draft does, and whether a version saved since the draft was made would lose its changes. */
+function DraftBanner({ draft, latest }: { draft: Draft; latest: number | null }) {
+  const note = draft.note ? ` Its note: “${draft.note}”` : ''
+  if (latest === null) {
+    return (
+      <p className="banner banner-info">
+        Draft #{draft.id} from the library assistant. Not saved yet: nothing runs until you save it as version 1.{note}
+      </p>
+    )
+  }
+  const base = draft.base_version
+  const newer = base !== null && latest > base
+  return (
+    <div className="banner banner-info">
+      <p>
+        Draft #{draft.id} from the library assistant
+        {base !== null ? `, made from version ${base}` : ''}. Saving makes version {latest + 1} and replaces the whole
+        definition with what is below.{note}{' '}
+        <a href={definitionHref(draft.kind, draft.slug, { version: base ?? latest })} target="_blank" rel="noreferrer">
+          View version {base ?? latest}
+        </a>
+      </p>
+      {newer && (
+        <p className="warning">
+          <strong>Version {latest} was saved after this draft was made</strong>; saving drops its changes unless you merge
+          them.
+        </p>
+      )}
+      {base === null && (
+        <p className="warning">
+          <strong>This {draft.kind} was new when the draft was made</strong>; version {latest} was saved since, and
+          saving replaces it.
+        </p>
+      )}
+    </div>
   )
 }

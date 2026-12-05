@@ -81,7 +81,7 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-03): slice 6 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
+**Status (2026-12-04): slice 7 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
 steps, with `when` conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their
 failed steps through the API. The same workflows run on Anthropic or an OpenAI-compatible endpoint such as Azure AI
 Foundry (`LLM_PROVIDER`); the OpenAI-compatible path is tested against hand-written responses in the API's shape,
@@ -91,7 +91,9 @@ coverage by behaviour and by technique, and drafts a Sigma rule (with its Defend
 Review. The UI has a coverage run page (`ui/src/workflows/`), started from the article page, showing each gap's
 draft and, for an agent judge, its tool calls; and a library (`/library`) that lists workflows and skills, draws a
 workflow as a read-only graph, keeps every version viewable and runnable, and edits definitions as JSON with problems
-placed on their lines. The step-by-step instructions are in
+placed on their lines. A library assistant (`/library/assistant`) drafts workflows and skills on request with the
+engine's assistant tool set; a draft is never runnable and becomes a version only when a person saves it in the
+editor. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
 tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
 
@@ -101,7 +103,7 @@ tables below that don't exist yet belong to later slices; the status line of the
 | --- | --- |
 | `api/workflow_engine/` | Copy unchanged. It imports nothing from `api/app/`. If a change seems necessary, the need belongs in an adapter. |
 | `api/app/workflows/` | Read as worked examples, then write the enterprise equivalents. These are this repository's adapters, tools and routes. `drafts.py` (gap drafting) also uses `api/app/detection/` (`rules.py`, `sigma.py`, `kql.py`, `kql_schema.py`, `lint.py`), `app/rules/duplicates.py`, `app/pipeline/rule_generation.py` (`converted_query`, `rule_level`, `sigma_digest`) and `app/models.py` (`Article`, `DetectionRule`): the enterprise's own rule validation, conversion and storage replace them. |
-| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run and definition calls and types, `ApiError.byField`, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`, `definitionHref`, and the leave guard `setLeaveGuard`/`mayLeave` that `App.tsx` checks before navigating), `ui/src/format.ts` (`formatDate`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*`, `.run-step*`, `.library-*`, `.step-*`, `.editor-*` and `.problems*` styles and `--partial` tokens in `ui/src/index.css`. The graph uses `@xyflow/react` (MIT), imported only by `WorkflowGraph.tsx` and loaded lazily; the canvas (slice 8) builds on it. `fixtures/` is a copy of a seeded workflow for the UI tests. |
+| `ui/src/workflows/` | Copy, then adapt API calls, routing and styling to the enterprise frontend. It also uses `ui/src/api.ts` (the workflow-run and definition calls and types, `ApiError.byField`, and `listRules` for each draft's review status), `ui/src/labels.ts` (`RULE_STATUS_LABELS`), `ui/src/routes.ts` (`followLink`, `reveal`, `definitionHref`, and the leave guard `setLeaveGuard`/`mayLeave` that `App.tsx` checks before navigating), `ui/src/format.ts` (`formatDate`, `formatNumber`, `plural`), `ui/src/articleRun.ts` (`useWorkerStatus`), `ui/src/RunSections.tsx` (`WorkerBanners`, `NoWorker`), and the `.verdict-*`, `.coverage-*`, `.behaviour-*`, `.run-step*`, `.library-*`, `.step-*`, `.editor-*`, `.problems*`, `.assistant-*` and `.draft-row` styles and `--partial` tokens in `ui/src/index.css`. The graph uses `@xyflow/react` (MIT), imported only by `WorkflowGraph.tsx` and loaded lazily; the canvas (slice 8) builds on it. `fixtures/` is a copy of a seeded workflow for the UI tests. |
 | Everything else | Not part of this feature. |
 
 ### Adapters to write
@@ -119,14 +121,14 @@ each one also adds it to `PORTING.md`.
 | Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`, `judge-coverage`, `judge-coverage-agent`, `draft-sigma-rule`, `article-coverage`). They need a `get_article` tool, and `article-coverage` the drafting tools below. | built (slices 2 to 4 and 6) |
 | Coverage evaluation | `api/app/workflows/evaluation.py` and `eval/coverage-cases.json`: expected verdicts for the judge on the synthetic catalog. Write cases for the enterprise catalog the same way before trusting the judge there. `--judge both` compares the fixed judge with the agent judge. | built (slices 3 and 6) |
 | `DraftSink` | A host interface, not the engine's (`api/app/workflows/drafts.py`): `submit(draft)` sends a drafted rule, with its run and behaviour, to wherever new rules are reviewed, and `find(key)` returns one sent before. Idempotent on the draft's key; it must never approve or deploy. Here it is the review queue (`ReviewQueueSink`). PORTING.md "Drafting rules" explains the tools around it. | built (slice 4) |
-| Assistant tool set | Register the engine's assistant functions with the existing assistant. | planned (slice 7) |
+| Assistant tool set | Register `assistant_tool_specs()` with the existing assistant and call the functions in `workflow_engine/assistant_tools.py` with an `AssistantContext` per request (the signed-in user as `author`). It can read the library, validate and save drafts (`wf_drafts`), never run or version anything. The enterprise editor then opens a draft and saves it as a version; this repository's `api/app/workflows/assistant.py` (routes) and `assistant_cap.py` (daily cap) and `ui/src/workflows/AssistantPage.tsx` and `DefinitionEditor.tsx` (`?draft=`) are the worked example, where the assistant is itself a workflow run on the worker (`register_assistant_tools`, seeded `assistant` skill and workflow). An edit draft has no diff against its base version yet; the editor links to that version. PORTING.md "Assistant tools". | built (slice 7) |
 
 ### Database
 
-The engine owns four tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
+The engine owns five tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
 runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py`,
-`0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py` and `0015_workflow_step_trace.py`) if the
-enterprise backend uses Alembic, otherwise
+`0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py` and
+`0016_workflow_drafts.py`) if the enterprise backend uses Alembic, otherwise
 `api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 `0014_rule_drafts_from_workflow_runs.py` is this application's, not the engine's: it lets a `detection_rules` row come
 from a workflow run instead of a pipeline run (`workflow_run_id`, `behaviour`, `draft_key`). The enterprise stores
@@ -136,7 +138,8 @@ Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET`, `WORK
 `WORKFLOW_MAX_TURNS` (platform maximums a definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
 for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
-`Caps.max_items`; this repository doesn't change it). Migrations: 0011, 0012, 0013 and 0015.
+`Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 turns the assistant off) caps assistant messages, each a worker run.
+Migrations: 0011, 0012, 0013, 0015 and 0016.
 
 ### Running workflows
 

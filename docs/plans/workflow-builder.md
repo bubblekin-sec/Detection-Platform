@@ -1,7 +1,8 @@
 # Plan: Workflow builder
 
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
-5 (library and graph) done on 2026-12-02, and 6 (agent step) on 2026-12-03; see their notes. Slice 7 is next.
+5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03 and 7 (assistant tool set) on 2026-12-04; see
+their notes. Slice 8 is next.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -78,7 +79,7 @@ the enterprise.
 | `CatalogProvider` | `by_technique(ids)` and `search(text, limit)` returning catalog hits (current ATT&CK ids compared) | Synthetic JSON file | The catalog JSON |
 | `DraftSink` (host-side since slice 4, not an engine port) | Receives a drafted rule with its run and behaviour references | Existing review queue | Wherever the enterprise reviews new rules |
 | `Identity` | Returns the current author or run-starter string | Fixed local value | Signed-in user |
-| Assistant tool set | Functions with JSON schemas: list tools and skills, get schema, validate a definition, save a draft | Minimal chat panel | Registered in the existing assistant |
+| Assistant tool set | Functions with JSON schemas: list tools and skills, get schema, validate a definition, save a draft | An agent step on the worker (seeded `assistant` workflow) behind `/library/assistant` | Registered in the existing assistant |
 
 `DraftSink` was not discussed in the planning session. It follows from decision 6 and the fact that the enterprise has
 its own rule review path. Slice 4 made it a host interface (`app/workflows/drafts.py`) rather than an engine port:
@@ -165,6 +166,7 @@ a separate drafting loop after the report, see "Slice 4 notes"; the seeded defin
 | `wf_definition_versions` | Immutable document, version number, author, created time |
 | `wf_runs` | Pinned workflow version, input, status, started by, claimed by, heartbeat, tokens used, budget, cancel requested, error |
 | `wf_step_results` | Run, step id, item key (for `for_each`), status, output, error, model, tokens, an agent step's trace (turns and tool calls) |
+| `wf_drafts` | A definition the assistant proposed: kind, slug, name, document, note, author, the version it would replace, the run that saved it. Never runnable, never a version |
 
 Run statuses: `queued`, `running`, `succeeded`, `partially_succeeded`, `failed`, `cancelled`. A run pins the versions
 of its workflow and of every skill it uses at queue time.
@@ -467,6 +469,36 @@ The original goal (coverage from an article, with suggested rules) is complete a
 - **UI.** Agent steps are their own node kind in the graph; the step panel says what the skill may call and its
   limits; the skill page and library list mark agent skills. The run page lists an agent judge's tool calls in each
   behaviour's details, with refused and failed calls in words.
+
+## Slice 7 notes
+
+- **The tool set** is `workflow_engine/assistant_tools.py`: `list_tools`, `list_definitions`, `get_definition`,
+  `get_definition_schema`, `validate_definition` and `save_draft`, each a plain function of an `AssistantContext`
+  and a pydantic input, so an enterprise assistant registers `assistant_tool_specs()` and calls them directly. Nothing
+  in it queues, runs, cancels or saves a version; a test reads the module's source to keep it so.
+- **Drafts** are an engine table, `wf_drafts` (migration 0016), not versions: the library, runs and `latest_version`
+  never see them. `save_draft` validates exactly as saving does and refuses an invalid document with every problem, so
+  the model corrects it and calls again. A draft records `base_version`, the latest saved version when it was made:
+  saving a draft replaces the whole document, so the editor warns when a later version would lose its changes. A
+  workflow draft validates against saved skills only, so a workflow that needs a new skill is two exchanges: the skill
+  draft, saved by a person, then the workflow. The seeded instructions say so.
+- **The chat runs on the worker.** A message queues a run of the seeded `assistant` workflow: one agent step running
+  the `assistant` skill (strong tier, the six tools only, 10 turns, 150,000 tokens for the step and the run), so the
+  API still never calls a model; the assistant page lists each reply's tool calls. An agent pays for every tool result
+  again on each later turn, so `list_tools` gives names and descriptions, and schemas only for the tools named. `register_assistant_tools` registers the six `for_agents`; a draft
+  records its run and is authored by the run's `started_by`. The browser keeps the conversation (session storage) and
+  sends the last 10 messages of exchanges that got a reply; `POST /api/assistant/messages` caps them at
+  `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 = off; `app/workflows/assistant_cap.py`), which also applies to runs
+  of `assistant` started from the library and to re-runs. It queues through the same path as the library's Run
+  (`queue_version`), so a message is refused with 409 when the workflow isn't seeded or no longer fits its skill.
+- **UI.** `/library/assistant` (from the library's "Ask the assistant"): labelled turns, one reply at a time, each
+  reply a panel with its drafts ("New" or "Edits vN", or a warning when a later version was saved), a run receipt
+  linking to the run page, and its tool calls folded away. A failed or cancelled reply still lists drafts it saved and
+  offers Send again, which keeps the failed exchange (it is never sent as history). "Open in editor" goes to `/library/new/{kind}?draft=ID` or `/library/{kind}s/:slug/edit?draft=ID`:
+  the latest version stays the base and the draft is the unsaved edit, so Save makes the version and leaving asks.
+  There is no diff against the base version yet; the banner links to it.
+- **Measured:** `list_tools` returns about 3,700 characters with this repository's tools (20,700 with every schema),
+  two named tools about 2,700, the workflow schema 6,200. Not yet tried with a real model.
 
 ## Keeping the handoff current
 

@@ -49,6 +49,23 @@ CREATE INDEX ix_wf_runs_status_id ON wf_runs (status, id);
 
 CREATE INDEX ix_wf_runs_workflow_version_id ON wf_runs (workflow_version_id);
 
+CREATE TABLE wf_drafts (
+	id SERIAL NOT NULL, 
+	kind VARCHAR(20) NOT NULL, 
+	slug VARCHAR(63) NOT NULL, 
+	name VARCHAR(200) NOT NULL, 
+	document JSON NOT NULL, 
+	note VARCHAR(500) NOT NULL, 
+	author VARCHAR(200) NOT NULL, 
+	base_version INTEGER, 
+	run_id INTEGER, 
+	created_at TIMESTAMP WITH TIME ZONE NOT NULL, 
+	CONSTRAINT pk_wf_drafts PRIMARY KEY (id), 
+	CONSTRAINT fk_wf_drafts_run_id FOREIGN KEY(run_id) REFERENCES wf_runs (id)
+);
+
+CREATE INDEX ix_wf_drafts_run_id ON wf_drafts (run_id);
+
 CREATE TABLE wf_step_results (
 	id SERIAL NOT NULL, 
 	run_id INTEGER NOT NULL, 

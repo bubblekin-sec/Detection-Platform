@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import type { Observable, PipelineRun, StageResult, WorkerStatus } from './api'
 import { groupByField, isActive, tokens, type ArticleRun } from './articleRun'
 
@@ -69,20 +71,9 @@ export function WorkerBanners({
   return (
     <div className="run-queued">
       {workerGone ? (
-        <div className="banner banner-info" role="status">
-          <p>
-            <strong>No worker is running</strong>, so this run is waiting. Start one, then it begins on its own:
-          </p>
-          <ul>
-            <li>
-              in <code>api/</code>: <code>uv run python -m app.worker</code> (add <code>--once</code> to stop when the
-              queue is empty)
-            </li>
-            <li>
-              or in the repo root: <code>docker compose --profile worker up -d</code>
-            </li>
-          </ul>
-        </div>
+        <NoWorker>
+          <strong>No worker is running</strong>, so this run is waiting. Start one, then it begins on its own:
+        </NoWorker>
       ) : (
         <p className="muted" role="status">
           {worker?.alive && worker.running > 0
@@ -93,6 +84,24 @@ export function WorkerBanners({
       <button type="button" className="secondary" onClick={onCancel} disabled={cancelling}>
         Cancel run
       </button>
+    </div>
+  )
+}
+
+/** No worker is running: what that means here (`children`), then how to start one. */
+export function NoWorker({ children }: { children: ReactNode }) {
+  return (
+    <div className="banner banner-info" role="status">
+      <p>{children}</p>
+      <ul>
+        <li>
+          in <code>api/</code>: <code>uv run python -m app.worker</code> (add <code>--once</code> to stop when the queue
+          is empty)
+        </li>
+        <li>
+          or in the repo root: <code>docker compose --profile worker up -d</code>
+        </li>
+      </ul>
     </div>
   )
 }

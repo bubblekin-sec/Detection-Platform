@@ -15,3 +15,13 @@ const DATE_TIME = new Intl.DateTimeFormat('en-GB', {
 export function formatDate(value: string): string {
   return `${DATE_TIME.format(new Date(value))} UTC`
 }
+
+/** "23,410": counts and token totals. */
+export function formatNumber(value: number): string {
+  return value.toLocaleString('en-US')
+}
+
+/** "1 turn", "3 turns". */
+export function plural(count: number, word: string, many = `${word}s`): string {
+  return `${count} ${count === 1 ? word : many}`
+}

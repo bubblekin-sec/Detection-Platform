@@ -11,16 +11,16 @@ import {
   type WorkflowRun,
   type WorkflowStep,
 } from '../api'
+import { formatNumber as number, plural } from '../format'
 import { definitionHref, followLink, reveal } from '../routes'
 import { RULE_STATUS_LABELS } from '../labels'
 import { WorkerBanners } from '../RunSections'
+import { AgentCalls } from './AgentCalls'
 import {
   articleId as articleIdOf,
   articleTitle,
-  callText,
   candidatesFor,
   judgeTraceFor,
-  STOP_TEXT,
   corrections,
   draftFor,
   draftingProgress,
@@ -56,14 +56,6 @@ const RELATION: Record<string, string> = {
   parent_technique: 'parent technique',
   sub_technique: 'sub-technique',
   text: 'matched by description',
-}
-
-function plural(count: number, word: string, many = `${word}s`): string {
-  return `${count} ${count === 1 ? word : many}`
-}
-
-function number(value: number): string {
-  return value.toLocaleString('en-US')
 }
 
 /** Opens the article, on its Rules view when given (where drafted rules are reviewed). */
@@ -662,22 +654,7 @@ function JudgeTrace({ trace }: { trace: AgentTrace }) {
   return (
     <>
       <h4>Judge's tool calls ({trace.calls.length})</h4>
-      <p className="muted small">
-        {plural(trace.turns, 'turn')}, {STOP_TEXT[trace.stop]}.
-      </p>
-      {trace.calls.length > 0 && (
-        <ol className="agent-calls small" aria-label="Judge's tool calls">
-          {trace.calls.map((call, position) => {
-            const text = callText(call)
-            return (
-              <li key={position}>
-                <code>{call.tool}</code> <span className="muted">{text.input}</span>{' '}
-                <span>→ {text.result}</span>
-              </li>
-            )
-          })}
-        </ol>
-      )}
+      <AgentCalls trace={trace} label="Judge's tool calls" />
     </>
   )
 }

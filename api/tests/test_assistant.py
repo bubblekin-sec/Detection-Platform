@@ -1,0 +1,126 @@
+"""The library assistant (slice 7): a message is a worker run of the seeded `assistant` workflow, which may read the
+library and save drafts, never run or version anything."""
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from app import worker
+from app.main import create_app
+from tests.fakes import ScriptedLLM
+from tests.test_workflow_skills_api import seed
+from tests.test_workflows_api import run_worker_once
+from workflow_engine.store import DefinitionVersion, Run
+
+TITLE_WORKFLOW = {
+    "slug": "article-title", "name": "Article title", "description": "Reads an article.",
+    "inputs": [{"name": "article_id", "type": "integer"}],
+    "steps": [{"id": "article", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.article_id"}}],
+}
+
+
+def count(session, model) -> int:
+    return session.scalar(select(func.count()).select_from(model))
+
+
+def test_a_message_runs_on_the_worker_and_leaves_a_draft_to_open_in_the_editor(db_client, db_session, monkeypatch,
+                                                                                test_settings):
+    seed(db_session, test_settings)
+    versions = count(db_session, DefinitionVersion)
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("get_definition_schema", {"kind": "workflow"})],
+        [("save_draft", {"kind": "workflow", "document": {**TITLE_WORKFLOW, "steps": []}})],  # invalid: refused
+        [("save_draft", {"kind": "workflow", "document": TITLE_WORKFLOW, "note": "Reads one article."})],
+        {"reply": "Drafted article-title. Open it in the library and save it to use it."},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    sent = db_client.post("/api/assistant/messages", json={
+        "message": "A workflow that reads an article", "conversation": [{"role": "user", "text": "hello"}]})
+    assert sent.status_code == 202
+    run_id = sent.json()["id"]
+    assert (sent.json()["workflow"], sent.json()["status"]) == ("assistant", "queued")
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{run_id}").json()
+    (step,) = run["steps"]
+    assert (run["status"], step["output"]) == ("succeeded", {
+        "reply": "Drafted article-title. Open it in the library and save it to use it."})
+    assert [call["status"] for call in step["trace"]["calls"]] == ["ok", "error", "ok"]
+    assert "Not saved; fix these" in step["trace"]["calls"][1]["error"]
+    (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (draft["slug"], draft["kind"], draft["note"], draft["run_id"], draft["base_version"],
+            draft["latest_version"]) == ("article-title", "workflow", "Reads one article.", run_id, None, None)
+    assert db_client.get(f"/api/drafts/{draft['id']}").json()["document"]["steps"] == TITLE_WORKFLOW["steps"]
+    # A draft is not a version: nothing new in the library, and it saves only through the editor's PUT.
+    assert count(db_session, DefinitionVersion) == versions
+    assert db_client.get("/api/workflows/article-title").status_code == 404
+    assert db_client.put("/api/workflows/article-title", json=draft["document"]).status_code == 201
+    assert "You cannot run workflows" in llm.calls[0]["system"]
+
+
+def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    llm = ScriptedLLM()
+    llm.queue_tool_turns([("draft_sigma_rule", {"behaviour": {}})], {"reply": "I can't do that."})
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+    run_id = db_client.post("/api/assistant/messages", json={"message": "write a rule"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    assert step["trace"]["calls"][0]["status"] == "refused"
+    assert set(llm.calls[0]["tools"]) == {"list_tools", "list_definitions", "get_definition", "get_definition_schema",
+                                          "validate_definition", "save_draft"}
+    assert count(db_session, Run) == 1
+
+
+def test_messages_are_capped_per_day_and_a_cap_of_zero_turns_the_assistant_off(db_session, test_settings):
+    seed(db_session, test_settings)
+    with TestClient(create_app(test_settings.model_copy(update={"assistant_max_messages_per_day": 1}))) as client:
+        assert client.post("/api/assistant/messages", json={"message": "one"}).status_code == 202
+        over = client.post("/api/assistant/messages", json={"message": "two"})
+    assert (over.status_code, over.json()["detail"]["errors"]) == (429, [
+        "The assistant's 1 messages for today are used up; it takes messages again after midnight UTC."])
+    with TestClient(create_app(test_settings.model_copy(update={"assistant_max_messages_per_day": 0}))) as client:
+        off = client.post("/api/assistant/messages", json={"message": "one"})
+    assert (off.status_code, "turned off" in off.json()["detail"]["errors"][0]) == (429, True)
+    assert count(db_session, Run) == 1
+
+
+def test_a_message_is_bounded_and_needs_the_seeded_workflow(db_client, db_session, test_settings):
+    assert db_client.post("/api/assistant/messages", json={"message": "x"}).status_code == 409
+    seed(db_session, test_settings)
+    too_long = db_client.post("/api/assistant/messages", json={"message": "x" * 4001})
+    assert too_long.status_code == 422
+    history = [{"role": "user", "text": "x"}] * 11
+    assert db_client.post("/api/assistant/messages", json={"message": "x", "conversation": history}).status_code == 422
+    assert db_client.get("/api/drafts/999").status_code == 404
+    names = [spec["name"] for spec in db_client.get("/api/assistant/tools").json()]
+    assert names == ["list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition",
+                     "save_draft"]
+
+
+def test_a_message_is_refused_when_the_assistant_skill_no_longer_fits(db_client, db_session, test_settings):
+    seed(db_session, test_settings)
+    skill = db_client.get("/api/skills/assistant").json()["document"]
+    schema = skill["input_schema"]
+    changed = {**skill, "input_schema": {**schema, "required": [*schema["required"], "topic"],
+                                         "properties": {**schema["properties"], "topic": {"type": "string"}}}}
+    assert db_client.put("/api/skills/assistant", json=changed).status_code == 201
+
+    refused = db_client.post("/api/assistant/messages", json={"message": "x"})
+
+    assert refused.status_code == 409
+    assert "no longer fits" in refused.json()["detail"]["errors"][0]
+    assert count(db_session, Run) == 0
+
+
+def test_the_cap_counts_runs_started_from_the_library_and_reruns(db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    settings = test_settings.model_copy(update={"assistant_max_messages_per_day": 1})
+    with TestClient(create_app(settings)) as client:
+        run_id = client.post("/api/workflows/assistant/runs", json={"input": {"message": "x", "conversation": []}}).json()["id"]
+        assert client.post("/api/assistant/messages", json={"message": "two"}).status_code == 429
+        client.post(f"/api/workflow-runs/{run_id}/cancel")
+        assert client.post(f"/api/workflow-runs/{run_id}/rerun").status_code == 429
+    assert count(db_session, Run) == 1

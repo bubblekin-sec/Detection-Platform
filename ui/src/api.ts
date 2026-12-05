@@ -456,3 +456,33 @@ export async function saveDefinition(kind: DefinitionKind, slug: string, documen
 }
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)
+
+// ---------- The library assistant (slice 7): replies are worker runs; drafts are never versions ----------
+
+export interface AssistantTurn {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+/** A definition the assistant saved for a person to review; it becomes a version only when saved in the editor. */
+export interface Draft {
+  id: number
+  kind: DefinitionKind
+  slug: string
+  name: string
+  note: string
+  author: string
+  run_id: number | null
+  created_at: string
+  document: Record<string, unknown>
+  base_version: number | null // the latest saved version when the draft was made; null: new to the library
+  latest_version: number | null // the latest saved version now; newer than base_version: saving drops its changes
+}
+
+export const ASSISTANT_WORKFLOW = 'assistant'
+/** Queue one assistant reply (a worker runs it). 429: today's messages are used up or the assistant is off; 409: the
+ * assistant workflow is not seeded. `conversation`: at most 10 earlier messages, oldest first. */
+export const sendAssistantMessage = (message: string, conversation: AssistantTurn[]) =>
+  request<WorkflowRun>('POST', '/api/assistant/messages', { message, conversation })
+export const listRunDrafts = (runId: number) => request<Draft[]>('GET', `/api/drafts?run_id=${runId}`)
+export const getDraft = (id: number) => request<Draft>('GET', `/api/drafts/${id}`)

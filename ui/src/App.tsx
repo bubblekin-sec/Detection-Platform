@@ -10,6 +10,7 @@ import { followLink, mayLeave, normalize, route } from './routes'
 import { SourcesPage } from './SourcesPage'
 import { parseCoverageView } from './workflows/coverage'
 import { CoverageRunPage } from './workflows/CoverageRunPage'
+import { AssistantPage } from './workflows/AssistantPage'
 import { DefinitionEditor } from './workflows/DefinitionEditor'
 import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
 import { LibraryPage } from './workflows/LibraryPage'
@@ -61,7 +62,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -188,6 +189,7 @@ export function App() {
         {page.page === 'library' && (
           <LibraryPage search={location.search} onQueryChange={(search) => navigate(`/library${search}`, { keepScroll: true, replace: true })} onNavigate={navigate} />
         )}
+        {page.page === 'assistant' && <AssistantPage onNavigate={navigate} />}
         {page.page === 'definition' && (
           <DefinitionPage
             key={`${page.kind}/${page.slug}/${page.version}`}
@@ -206,11 +208,13 @@ export function App() {
             kind={page.kind}
             slug={page.page === 'definition-edit' ? page.slug : null}
             from={Number(new URLSearchParams(location.search).get('from')) || null}
+            draft={Number(new URLSearchParams(location.search).get('draft')) || null}
             onSaved={(href, saved) => {
               setNotice({ path: href, notice: saved })
               navigate(href)
             }}
             onCancel={navigate}
+            onRedirect={(href) => navigate(href, { replace: true })}
           />
         )}
         {page.page === 'not-found' && (

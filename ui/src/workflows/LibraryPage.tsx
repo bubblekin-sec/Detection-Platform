@@ -51,6 +51,9 @@ export function LibraryPage({
           <p className="muted">The team's skills and workflows. Every save is a new version; earlier ones stay viewable and runnable.</p>
         </div>
         <div className="library-actions">
+          <a className="button secondary" href="/library/assistant" onClick={(event) => go(event, '/library/assistant')}>
+            Ask the assistant
+          </a>
           <a className="button secondary" href="/library/new/workflow" onClick={(event) => go(event, '/library/new/workflow')}>
             New workflow
           </a>
