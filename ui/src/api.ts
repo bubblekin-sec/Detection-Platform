@@ -351,6 +351,14 @@ export interface WorkflowRunSummary {
   token_budget: number
   error: string | null
   rerun_of: number | null
+  trigger?: RunTrigger | null // what queued it, when no person did
+}
+
+/** The trigger fire that queued a run: key "article:<id>" or "schedule:<YYYY-MM-DD>". */
+export interface RunTrigger {
+  type: string
+  key: string
+  fired_at: string
 }
 
 export interface WorkflowRun extends WorkflowRunSummary {

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "assistant",
+  "name": "Library assistant",
+  "description": "One assistant reply: the assistant skill as an agent step that may read the library and save drafts, never run or version anything. Started from the library's assistant page.",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "message",
+      "type": "string",
+      "description": "What the engineer asks for now.",
+      "required": true
+    },
+    {
+      "name": "conversation",
+      "type": "array",
+      "description": "Earlier messages ({role, text}), oldest first.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 150000
+  },
+  "steps": [
+    {
+      "id": "reply",
+      "type": "agent",
+      "skill": "assistant",
+      "input": {
+        "message": "$input.message",
+        "conversation": "$input.conversation"
+      }
+    }
+  ]
+}

@@ -25,8 +25,10 @@ import {
   splitError,
   KIND_TEXT,
   parseReference,
+  queuedBy,
   referenceText,
   skillOf,
+  triggerText,
   TIER_TEXT,
   DEFINITION_VIEWS as VIEWS,
   parseDefinitionView,
@@ -311,6 +313,7 @@ function StepPanel({
           <p className="muted">None</p>
         )}
         <p>Token budget: {(document.limits?.token_budget ?? 100000).toLocaleString('en-US')}</p>
+        <p>{triggerText(document.trigger)}</p>
         {skillSlugs.length > 0 && (
           <>
             <h3>Skills</h3>
@@ -462,7 +465,10 @@ function RunsView({ slug, onOpenRun }: { slug: string; onOpenRun: (id: number) =
                 <code>{JSON.stringify(run.input)}</code>
               </td>
               <td>{RUN_STATUS_TEXT[run.status]}</td>
-              <td className="small">{formatDate(run.queued_at)}</td>
+              <td className="small">
+                {formatDate(run.queued_at)}
+                {queuedBy(run.trigger) && <div className="muted">{queuedBy(run.trigger)!.text}</div>}
+              </td>
               <td>{run.tokens_used.toLocaleString('en-US')}</td>
             </tr>
           ))}

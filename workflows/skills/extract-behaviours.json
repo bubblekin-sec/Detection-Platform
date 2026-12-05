@@ -1,0 +1,84 @@
+{
+  "format_version": 1,
+  "kind": "skill",
+  "slug": "extract-behaviours",
+  "name": "Extract detectable behaviours",
+  "description": "Lists the attacker behaviours in a threat intelligence article that telemetry could observe, each with a verbatim quote and ATT&CK Enterprise technique ids. Follow it with verify_quotes and check_techniques.",
+  "instructions": "You are a detection engineer reading a threat intelligence article (title and text in the input). List every distinct attacker behaviour the article describes that endpoint, identity, network or cloud telemetry could observe, so each can be checked against a detection catalog.\n\nA behaviour is something concrete that happened on a system: a process and its command line, a parent-child process relationship, a persistence mechanism, a registry or file change, a credential access method, a lateral movement method, a network connection pattern, a defence evasion action, an exfiltration method.\n\nFor each behaviour:\n- summary: one sentence naming what ran or changed and how, specific enough to write a detection from (for example \"rundll32.exe loads a DLL from C:\\\\Users\\\\Public with an exported Start function\", not \"the actor used a LOLBin\").\n- quote: the shortest contiguous passage of the article, copied character for character, that shows the behaviour. Do not paraphrase, shorten with ellipses, fix typos, or join separate passages. At most 300 characters. If the article shows a command line, quote the command line.\n- techniques: the most specific MITRE ATT&CK Enterprise technique ids that fit (a sub-technique such as T1059.001 when one clearly applies), usually one, at most three. Use only ids you are sure exist.\n- platform: the platform the behaviour happens on.\n\nSplit behaviours when a detection would need to match them separately: two different command lines are two behaviours even if they serve the same goal. Merge repeats of the same behaviour.\n\nLeave out: background and history, victimology, attribution, defensive advice, and indicator lists (hashes, IP addresses, domains) that come without a described behaviour. If the article describes no observable behaviour, return an empty list.",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "title",
+      "text"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "The article's title."
+      },
+      "text": {
+        "type": "string",
+        "description": "The article's text."
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "behaviours"
+    ],
+    "properties": {
+      "behaviours": {
+        "type": "array",
+        "maxItems": 40,
+        "items": {
+          "type": "object",
+          "required": [
+            "summary",
+            "quote",
+            "techniques",
+            "platform"
+          ],
+          "properties": {
+            "summary": {
+              "type": "string",
+              "maxLength": 400,
+              "description": "What ran or changed, and how."
+            },
+            "quote": {
+              "type": "string",
+              "maxLength": 1000,
+              "description": "A verbatim, contiguous passage of the article."
+            },
+            "techniques": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "string",
+                "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$"
+              }
+            },
+            "platform": {
+              "type": "string",
+              "enum": [
+                "windows",
+                "linux",
+                "macos",
+                "identity",
+                "cloud",
+                "network",
+                "saas",
+                "other"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "model_tier": "strong",
+  "allowed_tools": [],
+  "limits": {
+    "max_output_tokens": 12000
+  }
+}

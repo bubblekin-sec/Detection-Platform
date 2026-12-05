@@ -1,0 +1,183 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "article-coverage",
+  "name": "Article coverage",
+  "description": "Extracts an article's detectable behaviours, finds catalog rules for each by technique and by description, judges whether those rules would fire, and reports coverage per behaviour and per technique. Then drafts a Sigma rule for each behaviour the report finds partially or not covered and puts it in Review, pending. A behaviour whose judging or drafting fails is reported, and re-running the run tries it again; a draft whose Sigma is still invalid after one repair is reported and not saved.",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "article_id",
+      "type": "integer",
+      "description": "The article to assess.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 400000
+  },
+  "steps": [
+    {
+      "id": "article",
+      "type": "tool",
+      "tool": "get_article",
+      "input": {
+        "article_id": "$input.article_id"
+      }
+    },
+    {
+      "id": "extract",
+      "type": "skill",
+      "skill": "extract-behaviours",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text"
+      }
+    },
+    {
+      "id": "quotes",
+      "type": "tool",
+      "tool": "verify_quotes",
+      "input": {
+        "text": "$steps.article.output.text",
+        "items": "$steps.extract.output.behaviours"
+      }
+    },
+    {
+      "id": "techniques",
+      "type": "tool",
+      "tool": "check_techniques",
+      "input": {
+        "items": "$steps.quotes.output.verified"
+      }
+    },
+    {
+      "id": "assess",
+      "type": "for_each",
+      "items": "$steps.techniques.output.items",
+      "max_items": 40,
+      "steps": [
+        {
+          "id": "candidates",
+          "type": "tool",
+          "tool": "catalog_candidates",
+          "input": {
+            "techniques": "$item.techniques",
+            "text": "$item.summary",
+            "limit": 8,
+            "technique_limit": 40
+          }
+        },
+        {
+          "id": "judge",
+          "type": "skill",
+          "skill": "judge-coverage",
+          "input": {
+            "behaviour": "$item",
+            "candidates": "$steps.candidates.output.candidates"
+          }
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "type": "tool",
+      "tool": "coverage_report",
+      "input": {
+        "assessment": "$steps.assess.output"
+      }
+    },
+    {
+      "id": "drafts",
+      "type": "for_each",
+      "items": "$steps.report.output.behaviours",
+      "max_items": 40,
+      "steps": [
+        {
+          "id": "existing",
+          "type": "tool",
+          "tool": "find_draft",
+          "input": {
+            "article_id": "$input.article_id",
+            "behaviour": "$item"
+          }
+        },
+        {
+          "id": "write",
+          "type": "skill",
+          "skill": "draft-sigma-rule",
+          "input": {
+            "summary": "$item.summary",
+            "quote": "$item.quote",
+            "techniques": "$item.techniques",
+            "platform": "$item.platform",
+            "verdict": "$item.verdict",
+            "reason": "$item.reason",
+            "covering_rules": "$item.rules"
+          },
+          "when": {
+            "value": "$steps.existing.output.needed",
+            "in": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "check",
+          "type": "tool",
+          "tool": "validate_sigma",
+          "input": {
+            "sigma_yaml": "$steps.write.output.sigma_yaml"
+          },
+          "when": {
+            "value": "$steps.existing.output.needed",
+            "in": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "fix",
+          "type": "skill",
+          "skill": "draft-sigma-rule",
+          "input": {
+            "summary": "$item.summary",
+            "quote": "$item.quote",
+            "techniques": "$item.techniques",
+            "platform": "$item.platform",
+            "verdict": "$item.verdict",
+            "reason": "$item.reason",
+            "covering_rules": "$item.rules",
+            "previous_rule": "$steps.write.output.sigma_yaml",
+            "errors": "$steps.check.output.errors"
+          },
+          "when": {
+            "value": "$steps.check.output.valid",
+            "in": [
+              false
+            ]
+          }
+        },
+        {
+          "id": "save",
+          "type": "tool",
+          "tool": "draft_sigma_rule",
+          "input": {
+            "article_id": "$input.article_id",
+            "behaviour": "$item",
+            "draft": "$steps.write.output",
+            "repaired": "$steps.fix.output"
+          },
+          "when": {
+            "value": "$steps.existing.output.needed",
+            "in": [
+              true
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

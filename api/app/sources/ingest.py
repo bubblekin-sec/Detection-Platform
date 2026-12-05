@@ -28,6 +28,8 @@ from app.pipeline.scoring import score_articles
 from app.profiles.seed import scoring_versions
 from app.sources.fetch import FetchError, Fetcher
 from app.sources.rss import FeedEntry, FeedParseError, canonical_url, html_to_text, parse_feed
+from app.workflows.triggers import fire_new_article_triggers
+from workflow_engine import ToolRegistry
 
 log = logging.getLogger(__name__)
 MAX_URL_LENGTH = 2048
@@ -49,6 +51,7 @@ class IngestResult:
     scored: int = 0  # new articles given a priority score (summed over profiles that define scoring)
     auto_queued: int = 0  # runs queued by the priority gate (one per article and scoring profile)
     deferred: int = 0  # above the threshold but over the daily cap: not queued (use "Run detection" or queue-runs)
+    workflow_runs: int = 0  # workflow runs queued by new-article triggers (app/workflows/triggers.py)
     new_ids: list[int] = field(default_factory=list, repr=False)
 
     def as_dict(self) -> dict[str, int]:
@@ -62,9 +65,11 @@ class _Candidate:
 
 
 def ingest_source(
-    session: Session, source: Source, fetcher: Fetcher, *, settings: Settings, now: datetime | None = None
+    session: Session, source: Source, fetcher: Fetcher, *, settings: Settings, now: datetime | None = None,
+    workflow_registry: ToolRegistry | None = None,
 ) -> IngestResult:
-    """Fetch the feed and insert new articles. On a feed-level failure, records last_error and raises.
+    """Fetch the feed and insert new articles. On a feed-level failure, records last_error and raises. With a
+    `workflow_registry`, new articles that pass the priority gate also fire workflows' new-article triggers.
 
     Ends any transaction already open on `session` before network I/O (unflushed changes are discarded).
     """
@@ -110,7 +115,23 @@ def ingest_source(
             result.new_ids.append(inserted)
     _record_check(session, source_id, now, error=None)
     _score_and_gate_new_articles(session, result, settings)
+    if workflow_registry is not None:
+        _fire_workflow_triggers(session, result, settings, workflow_registry)
     return result
+
+
+def _fire_workflow_triggers(session: Session, result: IngestResult, settings: Settings, registry: ToolRegistry) -> None:
+    """Never fails the fetch: the articles stay stored, and a workflow can still be run by hand."""
+    if not result.new_ids:
+        return
+    def count() -> None:
+        result.workflow_runs += 1
+
+    try:
+        fire_new_article_triggers(session, result.new_ids, registry, settings, on_queued=count)
+    except Exception:
+        session.rollback()
+        log.exception("Workflow triggers failed for %d new article(s); run the workflows by hand", len(result.new_ids))
 
 
 def _score_and_gate_new_articles(session: Session, result: IngestResult, settings: Settings) -> None:

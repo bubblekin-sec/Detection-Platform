@@ -409,4 +409,19 @@ describe('Coverage run page', () => {
     expect(output).toHaveTextContent('"summary": "Rundll32 from Public"')
     expect(screen.queryByText(/gaps/i)).not.toBeInTheDocument()
   })
+
+  it('says which new article queued a triggered run and links to it', async () => {
+    const triggered: WorkflowRun = {
+      ...run31, id: 53, workflow: 'article-behaviours', status: 'succeeded', started_by: 'trigger',
+      trigger: { type: 'new_article', key: 'article:10', fired_at: '2026-12-04T09:00:00Z' },
+      steps: [run31.steps[0]],
+    }
+    routes({
+      'GET /api/workflow-runs/53': () => ({ status: 200, body: triggered }),
+      'GET /api/workflow-runs?workflow=article-behaviours&article_id=10': () => ({ status: 200, body: [triggered] }),
+    })
+    openRun('/workflow-runs/53')
+
+    expect(await screen.findByRole('link', { name: 'Queued by new article #10' })).toHaveAttribute('href', '/articles/10')
+  })
 })

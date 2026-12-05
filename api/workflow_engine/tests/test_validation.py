@@ -153,3 +153,59 @@ def test_run_input_is_checked_against_the_declared_inputs_strictly():
         "input.copy: Input should be a valid integer",
         "input.extra: Extra inputs are not permitted",
     ]
+
+
+ARTICLE_INPUT = {"name": "article_id", "type": "integer"}
+
+
+def triggered(trigger, inputs):
+    document = workflow(GREET | {"input": {"name": "hello"}}, inputs=inputs)
+    document["trigger"] = trigger
+    return document
+
+
+def test_a_new_article_trigger_names_an_integer_input_and_stores_as_written():
+    definition = validate_workflow(triggered({"type": "new_article", "input": "article_id"}, [ARTICLE_INPUT]),
+                                   make_registry())
+
+    assert definition.document()["trigger"] == {"type": "new_article", "input": "article_id"}
+
+
+def test_a_new_article_trigger_needs_an_integer_input_and_no_other_required_one():
+    assert errors_for(triggered({"type": "new_article", "input": "who"},
+                                [{"name": "who", "type": "string"}])) == [
+        "trigger.input: 'who' must be an integer input to receive the article id"]
+    assert errors_for(triggered({"type": "new_article", "input": "missing"}, [ARTICLE_INPUT])) == [
+        "trigger.input: 'missing' is not an input of this workflow"]
+    assert errors_for(triggered({"type": "new_article", "input": "article_id"},
+                                [ARTICLE_INPUT, {"name": "who", "type": "string"}])) == [
+        "inputs.1.required: a workflow started by a new article can only be given the article id; make 'who' optional"]
+
+
+def test_a_schedule_runs_daily_at_a_utc_time_with_fixed_input_checked_like_a_run():
+    document = triggered({"type": "schedule", "daily_at": "06:30", "input": {"who": "ada"}},
+                         [{"name": "who", "type": "string"}])
+    assert validate_workflow(document, make_registry()).document()["trigger"] == {
+        "type": "schedule", "daily_at": "06:30", "input": {"who": "ada"}}
+
+    assert errors_for(triggered({"type": "schedule", "daily_at": "25:00"}, [])) == [
+        "trigger.daily_at: String should match pattern '^([01][0-9]|2[0-3]):[0-5][0-9]$'"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": "06:00", "input": {"who": 3}},
+                                [{"name": "who", "type": "string"}])) == [
+        "trigger.input.who: Input should be a valid string"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": "06:00"}, [{"name": "who", "type": "string"}])) == [
+        "trigger.input.who: Field required"]
+
+
+def test_every_seeded_workflow_still_stores_its_document_unchanged():
+    from pathlib import Path
+    import json
+
+    from workflow_engine.definitions import WorkflowDefinition
+
+    seeds = sorted((Path(__file__).parents[2] / "app" / "workflows" / "seed").glob("*.workflow.json"))
+    assert seeds
+    for path in seeds:
+        stored = WorkflowDefinition.model_validate(json.loads(path.read_text(encoding="utf-8"))).document()
+        assert stored["trigger"] == {"type": "manual"}
+        assert WorkflowDefinition.model_validate(stored).document() == stored

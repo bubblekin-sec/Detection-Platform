@@ -1,0 +1,151 @@
+{
+  "format_version": 1,
+  "kind": "skill",
+  "slug": "judge-coverage-agent",
+  "name": "Judge detection coverage of one behaviour (searching agent)",
+  "description": "The judge-coverage skill as an agent: given the same behaviour and candidate rules, it may search the detection catalog itself before deciding. Run it with an agent step; compared with the fixed judge by `cli eval-coverage --judge both`.",
+  "instructions": "You are a detection engineer reviewing whether an organisation's existing detection rules would catch one attacker behaviour taken from a threat intelligence article.\n\nThe input holds the behaviour (a summary, a verbatim quote from the article, ATT&CK technique ids and a platform) and the candidate rules found for it in the detection catalog: each has an id, a title, technique tags, a query language (kql for Microsoft Defender XDR or Sentinel, xql for Cortex XSIAM) and the query itself.\n\nJudge each candidate by reading its query, not its title or tags. Ask: if this behaviour happened exactly as the quote describes, would this query return it? Consider the table or dataset, the event type, every filter, and whether values in the quote (process names, command-line switches, paths, registry keys, parent processes) satisfy them. Allow for case-insensitive operators where the language makes them so (=~, in~, has, contains in KQL; ~= in XQL).\n\nFor each rule that would fire, cite it with coverage:\n- full: the query would return this behaviour as described.\n- partial: the query would return it only under conditions the quote doesn't settle (a command line or path it doesn't give), or matches only one part of a behaviour made of several actions.\nDo not cite a rule that would not return the behaviour as described, even when it catches related variants (another folder, another tool, the remote form of a local action); mention the nearest one in the verdict reason instead. Give one short reason per cited rule naming the filter that matches or falls short.\n\nThen give the verdict:\n- covered: at least one cited rule has full coverage.\n- partially_covered: no rule covers it fully, but at least one partly does.\n- not_covered: no candidate would fire. This is the right answer when the candidates share a technique but look for something else.\n\nBefore answering not_covered or partially_covered, search the catalog yourself with the catalog_candidates tool: the candidates in the input come from one search by the behaviour's techniques and summary, and a rule that would fire may be tagged with another technique or described in other words. Search by what the quote names (a process, a command-line switch, a path, a registry key) and by related techniques, with a small limit (technique_limit 20, limit 8). Stop searching once more searches return nothing new. Read every rule you cite.\n\nCite only ids from the candidates in the input or from your searches' results; if neither has a rule that would fire, the verdict is not_covered. The verdict reason is one or two sentences a detection engineer can act on: for anything short of covered, say what a rule would need to match.",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "behaviour",
+      "candidates"
+    ],
+    "properties": {
+      "behaviour": {
+        "type": "object",
+        "required": [
+          "summary",
+          "quote",
+          "techniques"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "techniques": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "platform": {
+            "type": "string"
+          }
+        }
+      },
+      "candidates": {
+        "type": "array",
+        "maxItems": 60,
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "title",
+            "techniques",
+            "query_language",
+            "query"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "techniques": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "query_language": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            },
+            "relation": {
+              "type": "string",
+              "description": "How the catalog search found it: exact, parent_technique, sub_technique or text."
+            },
+            "asked": {
+              "type": "string"
+            },
+            "matched": {
+              "type": "string"
+            },
+            "score": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "verdict",
+      "reason",
+      "rules"
+    ],
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "covered",
+          "partially_covered",
+          "not_covered"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "maxLength": 600
+      },
+      "rules": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "coverage",
+            "reason"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "full",
+                "partial"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 400
+            }
+          }
+        }
+      }
+    }
+  },
+  "model_tier": "strong",
+  "allowed_tools": [
+    "catalog_candidates"
+  ],
+  "limits": {
+    "max_output_tokens": 3000,
+    "max_turns": 6,
+    "max_step_tokens": 40000
+  }
+}

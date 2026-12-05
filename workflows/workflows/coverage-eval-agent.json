@@ -1,0 +1,59 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "coverage-eval-agent",
+  "name": "Coverage judge evaluation (agent judge)",
+  "description": "Judges the evaluation set's behaviours with the judge-coverage-agent skill, which may search the catalog itself (app/workflows/evaluation.py). Started by `cli eval-coverage --judge agent`.",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "behaviours",
+      "type": "array",
+      "description": "The cases' behaviours, in case order.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 1000000
+  },
+  "steps": [
+    {
+      "id": "assess",
+      "type": "for_each",
+      "items": "$input.behaviours",
+      "max_items": 100,
+      "steps": [
+        {
+          "id": "candidates",
+          "type": "tool",
+          "tool": "catalog_candidates",
+          "input": {
+            "techniques": "$item.techniques",
+            "text": "$item.summary",
+            "limit": 8,
+            "technique_limit": 40
+          }
+        },
+        {
+          "id": "judge",
+          "type": "agent",
+          "skill": "judge-coverage-agent",
+          "input": {
+            "behaviour": "$item",
+            "candidates": "$steps.candidates.output.candidates"
+          }
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "type": "tool",
+      "tool": "coverage_report",
+      "input": {
+        "assessment": "$steps.assess.output"
+      }
+    }
+  ]
+}

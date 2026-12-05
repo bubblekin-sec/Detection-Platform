@@ -299,4 +299,29 @@ describe('Workflow canvas', () => {
     const document = JSON.parse((screen.getByLabelText('Definition (JSON)') as HTMLTextAreaElement).value) as WorkflowDoc
     expect(document.steps![0].input).toEqual({ article_id: '$input.id' })
   })
+
+  it('sets the trigger to new articles or a daily time, in the same document', async () => {
+    routes()
+    const user = userEvent.setup()
+    await openCanvas()
+    const trigger = await screen.findByRole('group', { name: 'Trigger' })
+    await user.click(within(trigger).getByRole('radio', { name: /each new article/ }))
+    expect(screen.getByText('Runs for each new article that passes the priority gate.')).toBeInTheDocument()
+    expect(within(trigger).getByLabelText('Article id goes to')).toHaveValue('article_id')
+
+    await user.click(within(trigger).getByRole('radio', { name: /every day/i }))
+    const time = within(trigger).getByLabelText('Time (UTC)')
+    await user.clear(time)
+    await user.type(time, '7am{Enter}')
+    expect(within(trigger).getByText('A time as HH:MM, 24-hour, UTC.')).toBeInTheDocument()
+    await user.clear(time)
+    await user.type(time, '07:30{Enter}')
+    const fixed = within(trigger).getByLabelText('Run input (JSON)')
+    await user.clear(fixed)
+    await user.type(fixed, '{{"article_id": 12}')
+    await user.tab()
+    await user.click(screen.getByRole('link', { name: 'JSON' }))
+    const document = JSON.parse((screen.getByLabelText('Definition (JSON)') as HTMLTextAreaElement).value) as WorkflowDoc
+    expect(document.trigger).toEqual({ type: 'schedule', daily_at: '07:30', input: { article_id: 12 } })
+  })
 })

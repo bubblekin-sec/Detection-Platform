@@ -1,7 +1,6 @@
 """HTTP routes for workflow and skill definitions and for runs. Validation, storage and execution belong to
 workflow_engine."""
 
-import sys
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -14,15 +13,15 @@ from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from app.workflows.assistant_cap import check_assistant_cap
 from workflow_engine import (
-    Caps, Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_run_input, validate_skill,
-    validate_workflow,
+    Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_skill, validate_workflow,
 )
 from workflow_engine.assistant_tools import ToolInfo
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
     FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
-    latest_skill, latest_version, queue_rerun, queue_run, request_cancel, save_skill, save_workflow, step_results,
+    TriggerFire, latest_skill, latest_version, queue_rerun, request_cancel, save_skill, save_workflow, step_results,
 )
+from workflow_engine.triggers import NoLongerFits, queue_checked_run
 
 router = APIRouter(tags=["workflows"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -47,6 +46,7 @@ class DefinitionSummary(BaseModel):
     inputs: list[WorkflowInputOut] | None = None
     steps: int | None = None  # top-level steps
     loops: int | None = None  # for_each steps among them
+    trigger: dict[str, Any] | None = None  # what starts it besides a person: {"type": "manual"} when nothing does
     # skills
     model_tier: str | None = None
     used_by: list[str] | None = None  # workflows whose latest version calls this skill
@@ -73,6 +73,14 @@ class DefinitionVersionOut(BaseModel):
 class RunCreate(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     version: int | None = Field(default=None, ge=1)  # an earlier version of the workflow; the latest when left out
+
+
+class TriggerOut(BaseModel):
+    """What queued a run that no person started: a new article ("article:<id>") or a scheduled day."""
+
+    type: str  # new_article or schedule
+    key: str
+    fired_at: datetime
 
 
 class StepOut(BaseModel):
@@ -103,6 +111,7 @@ class WorkflowRunSummary(BaseModel):
     token_budget: int
     error: str | None
     rerun_of: int | None
+    trigger: TriggerOut | None = None
 
 
 class WorkflowRunOut(BaseModel):
@@ -122,6 +131,7 @@ class WorkflowRunOut(BaseModel):
     cancel_requested: bool
     error: str | None
     rerun_of: int | None
+    trigger: TriggerOut | None = None
     steps: list[StepOut]
 
 
@@ -150,8 +160,17 @@ def _run_out(session: Session, run: Run) -> WorkflowRunOut:
         status=run.status, input=run.input, started_by=run.started_by, queued_at=run.queued_at,
         started_at=run.started_at, finished_at=run.finished_at, current_step=run.current_step,
         tokens_used=run.tokens_used, token_budget=run.token_budget, cancel_requested=run.cancel_requested,
-        error=run.error, rerun_of=run.rerun_of, steps=steps,
+        error=run.error, rerun_of=run.rerun_of, trigger=_triggers(session, [run.id]).get(run.id), steps=steps,
     )
+
+
+def _triggers(session: Session, run_ids: list[int]) -> dict[int, TriggerOut]:
+    """The fire that queued each of these runs, for those a trigger queued."""
+    if not run_ids:
+        return {}
+    fires = session.scalars(select(TriggerFire).where(TriggerFire.run_id.in_(run_ids)))
+    return {fire.run_id: TriggerOut(type=fire.trigger_type, key=fire.fire_key, fired_at=fire.fired_at)
+            for fire in fires}
 
 
 def _latest_versions(session: Session, kind: str) -> list[tuple[str, DefinitionVersion]]:
@@ -189,7 +208,8 @@ def _workflow_summaries(session: Session) -> list[DefinitionSummary]:
         workflow = _parsed(WorkflowDefinition, version)
         summaries.append(_summary(slug, version) if workflow is None else _summary(
             slug, version, inputs=[WorkflowInputOut(name=i.name, type=i.type) for i in workflow.inputs],
-            steps=len(workflow.steps), loops=sum(step.type == "for_each" for step in workflow.steps)))
+            steps=len(workflow.steps), loops=sum(step.type == "for_each" for step in workflow.steps),
+            trigger=workflow.trigger.model_dump(mode="json")))
     return summaries
 
 
@@ -358,10 +378,6 @@ def save_skill_version(slug: str, document: Document, request: Request, response
                                                                          request.app.state.workflow_registry))
 
 
-# Checked when a version is queued: platform limits were checked when it was saved, and its budget is clamped below.
-_NO_LIMITS = Caps(max_token_budget=sys.maxsize, max_steps=sys.maxsize, max_items=sys.maxsize)
-
-
 @router.post("/api/workflows/{slug}/runs", status_code=202,
              responses={409: {"description": "The version no longer fits the current skills or tools."},
                         429: {"description": "The assistant's messages for today are used up."}})
@@ -388,23 +404,17 @@ def queue_version(session: Session, request: Request, slug: str, version: Defini
     current skills and tools (409 with the reasons when it no longer fits), the budget is clamped to the platform
     maximum, and the assistant's daily cap applies (429)."""
     now = datetime.now(UTC)
-    check_assistant_cap(session, request.app.state.settings, slug, now)
-    definition = WorkflowDefinition.model_validate(version.document)
+    settings = request.app.state.settings
+    check_assistant_cap(session, settings, slug, now)
     try:
-        run_input = validate_run_input(definition, given)
-    except Invalid as invalid:
-        raise _invalid(invalid.errors) from None
-    try:
-        validate_workflow(version.document, request.app.state.workflow_registry, _NO_LIMITS,
-                          skills=lambda skill: latest_skill(session, skill))
-    except Invalid as invalid:
+        run = queue_checked_run(session, version, given, request.app.state.workflow_registry,
+                                max_budget=settings.workflow_max_token_budget, started_by=LOCAL_IDENTITY, now=now)
+    except NoLongerFits as invalid:
         raise HTTPException(status_code=409, detail={"errors": [
             f"Version {version.version} of '{slug}' no longer fits the current skills or tools; save a corrected "
             "version to run it.", *invalid.errors]}) from None
-    # The platform maximum may have been lowered since this version was saved.
-    budget = min(definition.limits.token_budget, request.app.state.settings.workflow_max_token_budget)
-    try:
-        run = queue_run(session, version, run_input, started_by=LOCAL_IDENTITY, token_budget=budget, now=now)
+    except Invalid as invalid:
+        raise _invalid(invalid.errors) from None
     except SkillMissing as missing:
         raise HTTPException(status_code=409, detail={"errors": [f"Cannot run '{slug}': {missing}."]}) from None
     return _run_out(session, run)
@@ -437,6 +447,9 @@ def list_runs(session: SessionDep, workflow: str, article_id: int | None = None,
             error=run.error, rerun_of=run.rerun_of))
         if len(found) == limit:
             break
+    triggers = _triggers(session, [run.id for run in found])
+    for run in found:
+        run.trigger = triggers.get(run.id)
     return found
 
 

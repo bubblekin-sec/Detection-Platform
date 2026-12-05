@@ -23,6 +23,7 @@ from app.pipeline.run import process_next_run
 from app.pipeline.workers import BEAT_INTERVAL, beat, forget, register
 from app.workflows import build_registry, runner_settings
 from app.workflows.model import LLMModelClient
+from app.workflows.triggers import fire_schedules
 from workflow_engine import claim_and_run_next
 
 log = logging.getLogger("app.worker")
@@ -66,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     log.info("Worker started (provider=%s, relevance=%s)", llm.provider, settings.relevance_model)
     try:
         while True:
+            # Scheduled workflows first, so a run that falls due is claimed in the same pass.
+            _fire_schedules(session_factory, registry, settings)
             # One of each per pass, so a backlog of pipeline runs never starves workflow runs (or the reverse).
             run_id = process_next_run(session_factory, llm, settings, worker_id=worker_id)
             if run_id is not None:
@@ -91,6 +94,19 @@ def main(argv: list[str] | None = None) -> int:
             pass
         engine.dispose()
     return 0
+
+
+def _fire_schedules(session_factory, registry, settings: Settings) -> None:
+    """A schedule problem is logged and tried again next pass; it never stops the worker, which also runs the
+    pipeline and every other workflow."""
+    try:
+        with session_factory() as session:
+            queued = fire_schedules(session, registry, settings)
+    except Exception:
+        log.exception("Could not fire scheduled workflows")
+        return
+    if queued:
+        log.info("Scheduled workflows queued %s run(s)", queued)
 
 
 def _beat_until(stop: threading.Event, session_factory, worker_id: str, provider: str) -> None:

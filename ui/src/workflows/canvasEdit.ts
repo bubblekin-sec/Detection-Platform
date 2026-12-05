@@ -5,7 +5,7 @@
  * pointing at nothing.
  */
 
-import { allSteps, parseReference, stepReferences, type StepDoc, type WorkflowDoc } from './definitions'
+import { allSteps, parseReference, stepReferences, type StepDoc, type TriggerDoc, type WorkflowDoc } from './definitions'
 
 /** Where a step goes: a position at the top level (`parent: null`) or inside a for_each. */
 export interface Place {
@@ -206,12 +206,43 @@ export function renameInput(document: WorkflowDoc, from: string, to: string): Wo
     typeof value === 'string' && (value === `$input.${from}` || value.startsWith(`$input.${from}.`))
       ? `$input.${to}${value.slice(`$input.${from}`.length)}`
       : value
+  const trigger = next.trigger
+  if (trigger?.type === 'new_article' && trigger.input === from) trigger.input = to
+  if (trigger?.type === 'schedule' && trigger.input && from in trigger.input) {
+    trigger.input = Object.fromEntries(Object.entries(trigger.input).map(([key, value]) => [key === from ? to : key, value]))
+  }
   for (const step of allSteps(next)) {
     if (step.input) for (const [field, value] of Object.entries(step.input)) step.input[field] = change(value)
     if (step.when) step.when.value = change(step.when.value) as string
     if (step.type === 'for_each' && step.items !== undefined) step.items = change(step.items) as string
   }
   return next
+}
+
+/**
+ * Switches the trigger. A new article goes to the first integer input, or to an `article_id` input added for it; a
+ * schedule starts at 06:00 UTC with no fixed input. The API checks the rest (other required inputs, the input values).
+ */
+export function setTriggerType(document: WorkflowDoc, type: TriggerDoc['type']): WorkflowDoc {
+  const next = clone(document)
+  if (type === 'manual') next.trigger = { type }
+  if (type === 'schedule') next.trigger = { type, daily_at: '06:00', input: {} }
+  if (type === 'new_article') {
+    const inputs = next.inputs ?? []
+    let target = inputs.find((input) => input.type === 'integer')
+    if (!target) {
+      target = { name: inputs.some((input) => input.name === 'article_id') ? uniqueName(inputs.map((input) => input.name)) : 'article_id', type: 'integer', description: 'The new article.' }
+      next.inputs = [...inputs, target]
+    }
+    next.trigger = { type, input: target.name }
+  }
+  return next
+}
+
+function uniqueName(taken: string[]): string {
+  let n = 2
+  while (taken.includes(`article_id_${n}`)) n++
+  return `article_id_${n}`
 }
 
 /** A wiring problem the browser can see before the API is asked: shown in words, never blocking Save. */

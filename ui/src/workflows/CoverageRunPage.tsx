@@ -40,6 +40,7 @@ import {
   type CoverageView,
   type DraftState,
 } from './coverage'
+import { queuedBy } from './definitions'
 import { useWorkflowRun } from './useWorkflowRun'
 import { VerdictBadge } from './VerdictBadge'
 
@@ -169,6 +170,7 @@ export function CoverageRunPage({
   // The page reads the coverage report; other workflows get their steps and final output.
   const isCoverage = report !== undefined || run.workflow === COVERAGE_WORKFLOW
   const versionHref = definitionHref('workflow', run.workflow, { version: run.workflow_version })
+  const trigger = queuedBy(run.trigger)
   const meta = [
     `run #${run.id}`,
     RUN_STATUS_TEXT[run.status],
@@ -198,6 +200,18 @@ export function CoverageRunPage({
                 <a href={`/workflow-runs/${run.rerun_of}`} onClick={(event) => followLink(event, () => onOpenRun(run.rerun_of!))}>
                   Re-run of #{run.rerun_of}
                 </a>
+              </>
+            )}
+            {trigger && (
+              <>
+                {' · '}
+                {trigger.articleId !== null ? (
+                  <a href={`/articles/${trigger.articleId}`} onClick={(event) => followLink(event, () => onOpenArticle(trigger.articleId!))}>
+                    {trigger.text}
+                  </a>
+                ) : (
+                  trigger.text
+                )}
               </>
             )}
           </p>

@@ -1,8 +1,8 @@
 # Plan: Workflow builder
 
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
-5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set) and 8 (canvas) on
-2026-12-04; see their notes. Slice 9 is next.
+5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set), 8 (canvas) and
+9 (triggers and export) on 2026-12-04; see their notes. Every planned slice is built.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -34,9 +34,9 @@ These come from the platform's owner. Nothing here can be checked from this repo
 | 2 | The engine and the coverage workflow come first. The drag-and-drop canvas comes after the definition format has been used for real. |
 | 3 | The existing Filtering → Extraction → Rules pipeline is not changed. Its code is reused through tools. Re-expressing it as a workflow is a later decision. |
 | 4 | Tools are Python code in the repository. Engineers author only skills and workflows in the UI. No code is written or executed from the UI. |
-| 5 | Definitions are stored in SQL as immutable versions and form a shared team library. A deterministic export to files in git comes in slice 9. |
+| 5 | Definitions are stored in SQL as immutable versions and form a shared team library. A deterministic export to files in git came in slice 9 (`cli export-workflows`). |
 | 6 | Workflows read and propose. No step can approve a rule, write to the rules folder or push anywhere. |
-| 7 | Slices 1 to 8 have a manual trigger only. The trigger field exists in the format from the start. |
+| 7 | Slices 1 to 8 have a manual trigger only. The trigger field exists in the format from the start. Slice 9 adds `new_article` and `schedule`. |
 | 8 | The audience is detection engineers comfortable with schemas and prompts. |
 | 9 | The unit of coverage is a **behaviour**: one concrete technical detail from the article, with its quote and the technique(s) it maps to. Each gets `covered`, `partially_covered`, `not_covered` or `not_assessed`, plus the catalog rules that cover it. One rule may cover several behaviours. The technique view is a roll-up. |
 | 10 | The catalog is reached through a search interface (by technique id, by text). The app holds no GitHub token. |
@@ -166,6 +166,7 @@ a separate drafting loop after the report, see "Slice 4 notes"; the seeded defin
 | `wf_definition_versions` | Immutable document, version number, author, created time |
 | `wf_runs` | Pinned workflow version, input, status, started by, claimed by, heartbeat, tokens used, budget, cancel requested, error |
 | `wf_step_results` | Run, step id, item key (for `for_each`), status, output, error, model, tokens, an agent step's trace (turns and tool calls) |
+| `wf_trigger_fires` | One firing of a workflow's trigger (slice 9): workflow, trigger type, key (`article:<id>`, `schedule:<date>`), outcome (`queued`, `deferred`, `skipped`), the run, why not. Unique on workflow and key |
 | `wf_drafts` | A definition the assistant proposed: kind, slug, name, document, note, author, the version it would replace, the run that saved it. Never runnable, never a version |
 
 Run statuses: `queued`, `running`, `succeeded`, `partially_succeeded`, `failed`, `cancelled`. A run pins the versions
@@ -551,6 +552,44 @@ The original goal (coverage from an article, with suggested rules) is complete a
   dragging edges, pan and zoom, multi-select and copy, a diff against the base version, editing skills from the
   canvas, and auto-wiring.
 
+## Slice 9 notes
+
+- **Format.** `trigger` is a union on `type`: `manual` (unchanged, so every stored document and seed is byte-identical),
+  `{"type": "new_article", "input": "<integer input>"}` and `{"type": "schedule", "daily_at": "HH:MM", "input": {...}}`
+  (UTC). Validation: a new-article input must be an integer input and no other input may be required; a schedule's
+  input is checked as a run's would be. No profile in the new-article trigger (profiles are this app's; one can be
+  added later without breaking documents). Daily only: cron needs a parser nobody has asked for. Only the latest
+  version's trigger is live, so saving a manual version turns triggering off.
+- **Firing** is the engine's (`workflow_engine/triggers.py`); **when** is the host's. A fire is a row in
+  `wf_trigger_fires` (migration 0017) unique on workflow and key, whatever its outcome, so the same article or day
+  never queues a workflow twice on either database; no advisory lock and no column on `wf_runs` (a run's trigger is
+  found through the fire; `started_by` is `"trigger"`). The cap is per workflow per UTC day
+  (`WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY`, default 10, 0 = off), counted under a row lock on the workflow's
+  `wf_definitions` row; past it a fire is `deferred` and not retried, like `auto_queue`'s deferred. A version that no
+  longer fits is `skipped` with the reason, and the assistant's own cap applies to its triggered runs (`skip_reason`).
+  The checks every way of queueing shares moved from the router into `queue_checked_run`.
+- **New article** means passing the pipeline's priority gate: fetch stores and scores articles, `auto_queue` runs, then
+  `app/workflows/triggers.py` fires each new-article workflow for articles at or above any scoring profile's
+  threshold, highest score first (`passed_gate`, sharing the gate's threshold query). It never fails the fetch, and the
+  fetch summary counts `workflow_runs`. The worker fires due schedules at the start of every pass.
+- **Export** is `workflow_engine/export.py` (so the enterprise gets it) and `cli export-workflows [--dir]` into
+  `WORKFLOWS_DIR` (default `../workflows`): the canonical document of each latest version, a manifest of hashes and
+  versions, hand edits reported as conflicts (exit 1), a missing folder or bad manifest refused (exit 2). The manifest
+  and conflict code is copied from `sync-rules` rather than shared: the engine can't import the app, and the rules
+  sync shouldn't depend on the engine. Nothing is removed and import is not built.
+- **UI.** A Trigger fieldset in the canvas's workflow settings (three choices; for a new article, which integer input
+  receives the id, adding `article_id` when there is none; for a schedule, the time and the run input as JSON), the
+  trigger sentence on the definition page, and "Queued by new article #N" (linked) or "Queued by the daily schedule"
+  on the run page and the runs list. No new screen, so no `ui-designer` consult.
+- **After review:** schedule firing never stops the worker (any error is logged; one workflow's failure, or a stored
+  document that no longer parses, doesn't stop the others' schedules); a fire checks its key before taking the row
+  lock, so passes after today's fire don't lock the workflow; a test fires from several threads at once on both
+  databases and fails without the lock; `cli fetch` fetches with triggers off when the registry can't be built; the
+  fetch summary counts runs queued before a trigger failure; the coverage evaluation queues through
+  `queue_checked_run` (re-runs keep their run's pinned versions by design); `"trigger": {}` is still manual.
+- **Deferred:** a schedule other than daily, retrying deferred fires, a trigger per profile, import from files, and
+  showing a workflow's recent fires (only their runs are shown).
+
 ## Keeping the handoff current
 
 The enterprise receives this feature by cloning the repository, so the repository must explain itself to an agent that
@@ -584,6 +623,7 @@ None of these blocks work here. Each is answered by looking at the enterprise co
 - XQL drafting and an XQL schema check.
 - Parallel `for_each`.
 - Pausing a run for human approval.
+- Importing definitions from exported files, and schedules other than once a day.
 - Permissions on definitions.
 - Re-expressing the existing pipeline as a workflow and merging profiles with skills.
 - Backfilling ATT&CK tags onto this repository's existing rules.

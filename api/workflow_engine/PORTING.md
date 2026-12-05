@@ -4,13 +4,15 @@ For whoever (a person or a coding agent) moves this package into another FastAPI
 read without access to the repository it came from. The design is in that repository's
 `docs/plans/workflow-builder.md`.
 
-Status: **slice 7 of 9.** Workflows of `tool`, `skill`, `agent` and `for_each` steps can be defined, validated,
+Status: **all nine planned slices.** Workflows of `tool`, `skill`, `agent` and `for_each` steps can be defined, validated,
 versioned, queued, run, cancelled, inspected and re-run from their failed steps. Every saved version stays readable
 and runnable. A tool, skill or agent step can carry a `when` condition. Built-in tools verify quotes, check ATT&CK
 technique ids, search a detection catalog and build a coverage report. An agent step runs a skill that may call tools,
 in a loop the engine owns, with turn and token limits (see "Agent steps"). Drafting rules for coverage gaps is the
 host's (see "Drafting rules"). An assistant tool set lets a chat assistant read the library, validate documents and
-save drafts that a person turns into versions (see "Assistant tools").
+save drafts that a person turns into versions (see "Assistant tools"). A workflow can be started by a trigger (each
+new article the host lets through, or once a day), and the library can be exported to files for git (see "Triggers and
+export").
 
 ## What this package is
 
@@ -37,6 +39,11 @@ Two kinds of control flow, both in format version 1:
 
 Step ids are unique across the whole workflow, sub-steps included.
 
+A workflow's `trigger` says what starts it besides a person: `{"type": "manual"}` (the default), `{"type":
+"new_article", "input": "<integer input>"}` (a run per new article, with its id in that input; no other input may be
+required), or `{"type": "schedule", "daily_at": "HH:MM", "input": {...}}` (once a day, UTC, with that run input,
+checked like a run's). Only the latest version's trigger is live.
+
 It depends only on the Python standard library, `pydantic` (v2) and `sqlalchemy` (2.x). `tests/test_package.py`
 fails if any other import appears, including one from the host application.
 
@@ -53,8 +60,10 @@ fails if any other import appears, including one from the host application.
 | `catalog.py` | `CatalogEntry`, `InMemoryCatalog`, `load_json_catalog` (technique and text search) |
 | `attack/` | MITRE ATT&CK Enterprise technique ids (trimmed data file, its notice, and `build.py` to refresh it) |
 | `quotes.py` | `FoldedText`: case-insensitive, whitespace-collapsed quote finding with UTF-16 offsets |
-| `store.py` | The five `wf_` tables (own `EngineBase` metadata) and their statements |
+| `store.py` | The six `wf_` tables (own `EngineBase` metadata) and their statements |
 | `assistant_tools.py` | The assistant tool set: `ASSISTANT_TOOLS`, `AssistantContext`, `assistant_tool_specs`, `register_assistant_tools` |
+| `triggers.py` | `queue_checked_run` (every new run; re-runs keep their run's pinned versions), `fire_trigger`, `fire_due_schedules`, `triggered_workflows`, `run_trigger` |
+| `export.py` | `export_definitions`: the library's latest versions as JSON files with a manifest, for git |
 | `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
 | `tests/` | The engine's own tests, on PostgreSQL and SQL Server |
@@ -67,7 +76,7 @@ fails if any other import appears, including one from the host application.
    was tested.
    - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`,
      `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py` and
-     `0016_workflow_drafts.py` (0014 is the host's own), set their `revision` and
+     `0016_workflow_drafts.py` and `0017_workflow_trigger_fires.py` (0014 is the host's own), set their `revision` and
      `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
      `target_metadata` in the host's `env.py` (a list is accepted).
    - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
@@ -84,6 +93,8 @@ fails if any other import appears, including one from the host application.
      - Slice 6, PostgreSQL: `ALTER TABLE wf_step_results ADD COLUMN trace JSON;`
      - Slice 7, both: create `wf_drafts` and its index `ix_wf_drafts_run_id`, copying the two statements from
        `sql/<dialect>.sql` (nothing else changed).
+     - Slice 9, both: create `wf_trigger_fires` and its indexes `ix_wf_trigger_fires_definition_id_fired_at` and
+       `ix_wf_trigger_fires_run_id`, copying the three statements from `sql/<dialect>.sql` (nothing else changed).
 3. **Register tools.** Build one `ToolRegistry` at start-up.
    - Call `register_builtin_tools(registry, catalog=..., attack=...)` (step 4 for the catalog).
    - Register the host's own tools. A tool is `fn(given: InputModel, context: ToolContext) -> OutputModel`. Raise
@@ -123,12 +134,13 @@ fails if any other import appears, including one from the host application.
      registry, a skill that lists `allowed_tools` is refused, because its tools can't be checked.
    - `PUT /api/workflows/{slug}`: `validate_workflow(document, registry, caps, skills=lambda s: store.latest_skill(session, s))`
      then `store.save_workflow`. Return `Invalid.errors` as a 422 and `VersionConflict` as a 409.
-   - `POST /api/workflows/{slug}/runs`: `validate_run_input`, then `store.queue_run` (it pins skill versions and
-     raises `SkillMissing` if one is gone). The source repository also accepts `{"version": N}` to run an earlier
-     version (`store.definition_version`). A run always uses the latest version of each skill, so check the version
-     against them first: call `validate_workflow` with the current skills and caps set to `sys.maxsize` (a lowered
-     platform maximum is applied to the budget when queueing, not used to refuse a version), and return its errors
-     as a 409. Without that check, a version whose skill has since gained a required input fails part way.
+   - `POST /api/workflows/{slug}/runs`: `triggers.queue_checked_run(session, version, input, registry,
+     max_budget=..., started_by=..., now=...)`. It validates the input (`Invalid`, a 422), checks the version against
+     the current skills and tools (`NoLongerFits`, a subclass of `Invalid`: return it as a 409, since a run always
+     uses the latest version of each skill and a version whose skill has since gained a required input would fail part
+     way), clamps the budget to the platform maximum, pins skill versions and queues (`SkillMissing`, a 409, if a skill
+     is gone). Catch `NoLongerFits` before `Invalid`. The source repository also accepts `{"version": N}` to run an
+     earlier version (`store.definition_version`).
    - `GET /api/workflows/{slug}/versions` and `GET /api/skills/{slug}/versions` (`store.definition_versions`, newest
      first), and `.../versions/{n}` (`store.definition_version`; versions never change). The library page lists
      history and shows earlier versions from these.
@@ -139,6 +151,9 @@ fails if any other import appears, including one from the host application.
    - `POST /api/workflow-runs/{id}/rerun`: `store.queue_rerun` (202). It raises `LookupError` for an unknown run and
      `NotRerunnable` (a 409, with a message for people) unless the run is `failed`, `cancelled` or
      `partially_succeeded` and has not been re-run already. See "Run and step statuses".
+   - Runs a trigger queued have `started_by` `"trigger"`; `triggers.run_trigger(session, run_id)` returns the
+     `wf_trigger_fires` row (type, key such as `article:12` or `schedule:2026-12-04`), which the source repository
+     returns as each run's `trigger`.
    - `GET /api/workflow-runs?workflow=<slug>`: the newest runs of one workflow, for a run list. The source repository
      also filters on one run input field (`article_id`) in Python, because JSON columns are never queried by path.
    - `POST /api/workflows/{slug}/validate`: the same `validate_workflow` call as saving, without saving (200 with no
@@ -167,11 +182,46 @@ fails if any other import appears, including one from the host application.
    - A separate worker process is the durable choice. Any number of runners may share the queue: the claim locks the
      row and skips locked rows (`FOR UPDATE SKIP LOCKED` on PostgreSQL, `WITH (UPDLOCK, ROWLOCK, READPAST)` on
      SQL Server), and `tests/test_store.py` proves two runners never claim the same run on both databases.
-10. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...,
+10. **Fire triggers** (optional; without this, `new_article` and `schedule` triggers save but never fire). See
+    "Triggers and export".
+    - Schedules: call `fire_due_schedules(session, registry, max_budget=..., max_per_day=..., now=...)` regularly,
+      from the runner loop or the background thread (the source repository calls it on every worker pass).
+    - New articles: wherever the host stores a new article that should start workflows, call `fire_trigger(session,
+      version, f"article:{id}", {definition.trigger.input: id}, ...)` for each `(slug, version, definition)` in
+      `triggered_workflows(session, "new_article")`. The source repository does it in its feed ingest
+      (`api/app/workflows/triggers.py`) for articles at or above a priority profile's threshold, and never lets a
+      failure there fail the fetch.
+11. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...,
     max_turns=...)` for validation (`max_steps` counts sub-steps; `max_items` bounds each `for_each`'s `max_items`,
     default 100; `max_turns` bounds an agent skill's `limits.max_turns`, default 10), and the same budget maximum when
     queueing.
-11. **Run the engine's tests** against the host's database (below).
+12. **Run the engine's tests** against the host's database (below).
+
+## Triggers and export
+
+**Firing.** `fire_trigger` records one row in `wf_trigger_fires` per fire, whatever its outcome, unique on (workflow,
+`fire_key`): the same article or day never queues a workflow twice, across processes and after new versions are saved.
+It locks the workflow's `wf_definitions` row (`with_for_update`, plus `UPDLOCK, ROWLOCK` on SQL Server) so concurrent
+fires count the cap one at a time. Outcomes:
+
+| Status | When |
+| --- | --- |
+| `queued` | A run was queued through `queue_checked_run` (`run_id` set, `started_by` `"trigger"`) |
+| `deferred` | The workflow's `max_per_day` queued fires since midnight UTC are used up. Never retried; a person can still run it |
+| `skipped` | The run could not start (the version no longer fits its skills or tools; `detail` says why), or the host passed `skip_reason` (the source repository does for its assistant's own daily cap) |
+
+`max_per_day` 0 fires nothing and records nothing. `fire_due_schedules` fires each workflow whose latest version has a
+schedule once per UTC day, with the key `schedule:<YYYY-MM-DD>`, at the first call at or after `daily_at`; a day the
+runner was down is fired when it comes back that day, and missed days are not made up.
+
+**Export.** `export_definitions(session, folder)` writes the latest version of every skill and workflow as
+`skills/<slug>.json` and `workflows/<slug>.json` (the canonical document, two-space JSON, UTF-8, LF), plus
+`.platform-manifest.json` with each file's sha256 and version. The same library gives the same bytes, and a file can be
+saved back unchanged through the save route. A file edited by hand since the last export, or one the export didn't
+write in a definition's place, is a conflict (`ExportResult.conflicts`) and left alone; a missing folder or a manifest
+that isn't valid JSON (a merge conflict, say) raises `ExportRefused` before anything is written. Nothing is removed
+(definitions can't be deleted) and nothing is committed. Importing from files is not built: to load a file, save it
+through the host's save route.
 
 ## Skills and prompt safety
 
@@ -375,6 +425,6 @@ no system driver.
 
 ## What is not here yet
 
-Planned, in order, with the document format extended rather than changed:
-
-- Triggers other than manual, and export of definitions to files.
+Every planned slice is built. Deferred in the design (`docs/plans/workflow-builder.md`, "Deferred"): XQL drafting,
+parallel `for_each`, pausing a run for approval, permissions on definitions, importing definitions from files, and
+schedules other than once a day.

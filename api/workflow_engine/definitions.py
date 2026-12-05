@@ -26,7 +26,7 @@ the for_each's output.
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 FORMAT_VERSION = 1
 
@@ -63,7 +63,30 @@ class WorkflowInput(_Strict):
 
 
 class ManualTrigger(_Strict):
+    """Runs only when someone starts one."""
+
     type: Literal["manual"] = "manual"
+
+
+class NewArticleTrigger(_Strict):
+    """A run per new article that passes the host's priority gate, with the article id in `input`. The host decides
+    what a new article is and calls the engine's `fire_trigger` (here: fetch, for articles at or above a scoring
+    profile's threshold). Triggered runs are capped per workflow per day by the host."""
+
+    type: Literal["new_article"]
+    input: Identifier = Field(description="The integer workflow input that receives the article id.")
+
+
+class ScheduleTrigger(_Strict):
+    """A run once a day, at or after `daily_at` (UTC), with the fixed `input`. A day the runner was down is run when it
+    comes back, if still the same day; missed days are not made up."""
+
+    type: Literal["schedule"]
+    daily_at: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$", description="HH:MM, UTC.")
+    input: dict[str, Any] = Field(default_factory=dict, description="The run input, checked like a run's.")
+
+
+Trigger = Annotated[ManualTrigger | NewArticleTrigger | ScheduleTrigger, Field(discriminator="type")]
 
 
 class Limits(_Strict):
@@ -188,7 +211,14 @@ class WorkflowDefinition(_Strict):
     slug: Slug
     name: Name
     description: str = Field(default="", max_length=4000)
-    trigger: ManualTrigger = Field(default_factory=ManualTrigger)
+    # Only the latest version's trigger is live: saving a version with a manual trigger turns triggering off.
+    trigger: Trigger = Field(default_factory=ManualTrigger)
+
+    @field_validator("trigger", mode="before")
+    @classmethod
+    def _manual_by_default(cls, value: Any) -> Any:
+        # Before slice 9 the trigger had only one type, so `{}` meant manual; keep accepting it.
+        return {**value, "type": "manual"} if isinstance(value, dict) and "type" not in value else value
     inputs: list[WorkflowInput] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
     steps: list[Step] = Field(min_length=1)

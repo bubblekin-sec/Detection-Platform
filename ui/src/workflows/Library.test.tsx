@@ -195,6 +195,28 @@ describe('Workflow page', () => {
     expect(window.location.pathname).toBe('/workflow-runs/77')
   })
 
+  it('says what triggers the workflow and which runs a trigger queued', async () => {
+    const triggered = { ...coverage, trigger: { type: 'schedule', daily_at: '06:30', input: { article_id: 12 } } }
+    const summaryOf = (id: number, trigger: WorkflowRun['trigger']) => ({
+      id, workflow: 'article-coverage', workflow_version: 4, status: 'succeeded', input: { article_id: 12 }, queued_at: '2026-12-04T06:30:00Z',
+      started_at: null, finished_at: null, current_step: null, tokens_used: 10, token_budget: 100, error: null, rerun_of: null, trigger,
+    })
+    routes({
+      'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4, triggered) }),
+      'GET /api/workflow-runs?workflow=article-coverage': () => ({
+        status: 200,
+        body: [summaryOf(9, { type: 'schedule', key: 'schedule:2026-12-04', fired_at: '2026-12-04T06:30:00Z' }), summaryOf(8, null)],
+      }),
+    })
+    open('/library/workflows/article-coverage')
+    expect(await screen.findByText('Runs every day at 06:30 UTC.')).toBeInTheDocument()
+
+    open('/library/workflows/article-coverage?view=runs')
+    const row = (await screen.findByRole('link', { name: '#9' })).closest('tr')!
+    expect(within(row).getByText('Queued by the daily schedule (2026-12-04)')).toBeInTheDocument()
+    expect(within(screen.getByRole('link', { name: '#8' }).closest('tr')!).queryByText(/Queued by/)).not.toBeInTheDocument()
+  })
+
   it('says when a version does not exist', async () => {
     routes({
       'GET /api/workflows/article-coverage/versions/9': () => ({

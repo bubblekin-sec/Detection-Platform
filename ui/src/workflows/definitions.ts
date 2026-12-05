@@ -28,10 +28,17 @@ export interface StepDoc {
   steps?: StepDoc[]
 }
 
+/** What starts a workflow besides a person (workflow_engine/definitions.py). Only the latest version's trigger is live. */
+export type TriggerDoc =
+  | { type: 'manual' }
+  | { type: 'new_article'; input: string }
+  | { type: 'schedule'; daily_at: string; input?: Record<string, unknown> }
+
 export interface WorkflowDoc {
   slug?: string
   name?: string
   description?: string
+  trigger?: TriggerDoc
   inputs?: WorkflowInputDoc[]
   limits?: { token_budget?: number }
   steps?: StepDoc[]
@@ -136,6 +143,22 @@ export function conditionText(when: ConditionDoc): string {
       ? `${negated ? 'is not' : 'is'} ${listed[0]}`
       : `${negated ? 'is none of' : 'is one of'} ${listed.join(', ')}`
   return `Only when ${subject} ${predicate}`
+}
+
+/** The trigger in one sentence, for the definition page and the canvas. */
+export function triggerText(trigger: TriggerDoc | undefined): string {
+  if (trigger?.type === 'new_article') return 'Runs for each new article that passes the priority gate.'
+  if (trigger?.type === 'schedule') return `Runs every day at ${trigger.daily_at} UTC.`
+  return 'Runs only when someone starts it.'
+}
+
+/** What queued a run, from its trigger fire ("article:12", "schedule:2026-12-04"); null for a run someone started. */
+export function queuedBy(trigger: { type: string; key: string } | null | undefined): { text: string; articleId: number | null } | null {
+  if (!trigger) return null
+  const [, value = ''] = trigger.key.split(':', 2)
+  if (trigger.type === 'new_article') return { text: `Queued by new article #${value}`, articleId: Number(value) || null }
+  if (trigger.type === 'schedule') return { text: `Queued by the daily schedule (${value})`, articleId: null }
+  return { text: `Queued by ${trigger.type}`, articleId: null }
 }
 
 /** Every step in document order, each for_each followed by its sub-steps. */

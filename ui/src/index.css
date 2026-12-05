@@ -2280,6 +2280,11 @@ table.wiring td {
   padding: 0 4px;
 }
 
+.trigger-options {
+  display: grid;
+  gap: 4px;
+}
+
 .source-result code {
   word-break: break-all;
 }

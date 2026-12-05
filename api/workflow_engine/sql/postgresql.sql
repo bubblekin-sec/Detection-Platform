@@ -85,3 +85,22 @@ CREATE TABLE wf_step_results (
 	CONSTRAINT uq_wf_step_results_run_id_step_id_item_key UNIQUE (run_id, step_id, item_key), 
 	CONSTRAINT fk_wf_step_results_run_id FOREIGN KEY(run_id) REFERENCES wf_runs (id)
 );
+
+CREATE TABLE wf_trigger_fires (
+	id SERIAL NOT NULL, 
+	definition_id INTEGER NOT NULL, 
+	trigger_type VARCHAR(20) NOT NULL, 
+	fire_key VARCHAR(200) NOT NULL, 
+	status VARCHAR(20) NOT NULL, 
+	run_id INTEGER, 
+	detail TEXT, 
+	fired_at TIMESTAMP WITH TIME ZONE NOT NULL, 
+	CONSTRAINT pk_wf_trigger_fires PRIMARY KEY (id), 
+	CONSTRAINT uq_wf_trigger_fires_definition_id_fire_key UNIQUE (definition_id, fire_key), 
+	CONSTRAINT fk_wf_trigger_fires_definition_id FOREIGN KEY(definition_id) REFERENCES wf_definitions (id), 
+	CONSTRAINT fk_wf_trigger_fires_run_id FOREIGN KEY(run_id) REFERENCES wf_runs (id)
+);
+
+CREATE INDEX ix_wf_trigger_fires_definition_id_fired_at ON wf_trigger_fires (definition_id, fired_at);
+
+CREATE INDEX ix_wf_trigger_fires_run_id ON wf_trigger_fires (run_id);

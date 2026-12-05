@@ -42,15 +42,18 @@ class Invalid(ValueError):
 
 
 _STEP_TYPES = {"tool", "skill", "agent", "for_each"}
+_TRIGGER_TYPES = {"manual", "new_article", "schedule"}
 
 
 def pydantic_errors(error: ValidationError, prefix: tuple[str, ...] = ()) -> list[str]:
     messages = []
     for issue in error.errors():
         loc = list(issue["loc"])
-        # The step union puts its tag in the path (steps.0.tool.id); drop it so paths match the document.
+        # The step and trigger unions put their tag in the path (steps.0.tool.id, trigger.schedule.daily_at); drop it
+        # so paths match the document.
         loc = [part for i, part in enumerate(loc)
-               if not (i >= 2 and loc[i - 2] == "steps" and isinstance(loc[i - 1], int) and part in _STEP_TYPES)]
+               if not (i >= 2 and loc[i - 2] == "steps" and isinstance(loc[i - 1], int) and part in _STEP_TYPES)
+               and not (i == 1 and loc[0] == "trigger" and part in _TRIGGER_TYPES)]
         field = ".".join(str(part) for part in (*prefix, *loc))
         message = issue["msg"].removeprefix("Value error, ")
         messages.append(f"{field}: {message}" if field else message)
@@ -185,6 +188,7 @@ def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, s
         if item.name in inputs:
             errors.append(f"inputs.{index}.name: '{item.name}' is used by another input")
         inputs.setdefault(item.name, item)
+    errors += _trigger_errors(definition)
     inside = {sub.id: step.id for step in definition.steps if step.type == "for_each" for sub in step.steps}
     scope = _Scope(inputs, {}, inside)
     ids: set[str] = set()
@@ -197,6 +201,29 @@ def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, s
             step_errors, output_schema = _check_call(where, step, registry, skills, scope)
         errors += step_errors
         scope.earlier.setdefault(step.id, output_schema)
+    return errors
+
+
+def _trigger_errors(definition: WorkflowDefinition) -> list[str]:
+    """A triggered run has no one to ask for input: the trigger must supply every required input."""
+    trigger = definition.trigger
+    if trigger.type == "schedule":
+        try:
+            validate_run_input(definition, trigger.input)
+        except Invalid as invalid:
+            return [f"trigger.{error}" for error in invalid.errors]
+        return []
+    if trigger.type != "new_article":
+        return []
+    named = next((item for item in definition.inputs if item.name == trigger.input), None)
+    if named is None:
+        return [f"trigger.input: '{trigger.input}' is not an input of this workflow"]
+    errors = [] if named.type == "integer" else [
+        f"trigger.input: '{trigger.input}' must be an integer input to receive the article id"]
+    for index, item in enumerate(definition.inputs):
+        if item.required and item.name != trigger.input:
+            errors.append(f"inputs.{index}.required: a workflow started by a new article can only be given the "
+                          f"article id; make '{item.name}' optional")
     return errors
 
 

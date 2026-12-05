@@ -14,6 +14,7 @@ lists the inputs they need to supply.
 | worker | same image, `python -m app.worker` | No ingress, min replicas 1 (more are safe). Holds the model key. Without a running worker, queued runs wait (the article page says so). |
 | migrate | same image, `alembic upgrade head && python -m app.cli seed-sources && python -m app.cli seed-profiles` | A Container Apps Job run by the deploy pipeline before a new api or worker revision. |
 | sync-rules | same image, `python -m app.cli sync-rules --dir <rules checkout>` | A pipeline job (or Container Apps Job) with database access and a checkout of the rules repository. It writes files; committing them is the pipeline's step. |
+| export-workflows | same image, `python -m app.cli export-workflows --dir <checkout>` | Optional, like sync-rules: writes the workflow library as JSON files; committing is the pipeline's step. |
 
 Details, probes and nginx notes are in [plans/intel-to-detection.md](plans/intel-to-detection.md) ("Increment 9 notes").
 
@@ -33,6 +34,8 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `TELEMETRY_TABLES` | empty, meaning the seven Device* event tables | The Defender XDR tables the organisation actually collects, on the api, the worker and the sync-rules job (so `.meta.json` agrees with Review). Unknown names fail at startup. |
 | `API_UPSTREAM` (ui) | `http://api:8000` in compose | The api app's internal https FQDN. |
 | `AUTO_QUEUE_MAX_PER_DAY` | 25 | The daily cap on automatically queued runs (0 turns automatic runs off). |
+| `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` | 10 | Runs a workflow's trigger (new article, schedule) may queue a day, per workflow (0 turns triggers off). |
+| `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
 
@@ -81,7 +84,7 @@ platform from a clone of this repository. It is a different kind of move from th
 above deploy this whole application to Azure Container Apps, while the workflow builder is lifted into a codebase that
 already exists. Design and slice status are in [plans/workflow-builder.md](plans/workflow-builder.md).
 
-**Status (2026-12-04): slice 8 of 9.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
+**Status (2026-12-04): all nine slices.** Workflows of tool, skill (model), agent (model with tools) and `for_each`
 steps, with `when` conditions, can be defined, validated, versioned, run, cancelled, inspected and re-run from their
 failed steps through the API. The same workflows run on Anthropic or an OpenAI-compatible endpoint such as Azure AI
 Foundry (`LLM_PROVIDER`); the OpenAI-compatible path is tested against hand-written responses in the API's shape,
@@ -95,9 +98,11 @@ placed on their lines. A workflow is also edited on a canvas over the same docum
 moved by dragging or from the keyboard, and wired with a per-input source picker read from the tools' and skills'
 schemas (`GET /api/tools`), with a Check that validates without saving (`POST /api/workflows/{slug}/validate`). A library assistant (`/library/assistant`) drafts workflows and skills on request with the
 engine's assistant tool set; a draft is never runnable and becomes a version only when a person saves it in the
-editor. The step-by-step instructions are in
-[api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder. Paths in the
-tables below that don't exist yet belong to later slices; the status line of the plan says which have landed.
+editor. A workflow can also be started by a trigger: each new article that passes the priority gate, or once a day
+at a UTC time, capped per workflow per day (`wf_trigger_fires` makes each fire happen once); the canvas sets the
+trigger and run pages say what queued a run. `cli export-workflows` writes the library to files for git, modelled
+on `sync-rules`. The step-by-step instructions are in
+[api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder.
 
 ### What to copy and what to rewrite
 
@@ -110,8 +115,7 @@ tables below that don't exist yet belong to later slices; the status line of the
 
 ### Adapters to write
 
-The engine reaches its host only through the seams below. Those marked *planned* don't exist yet: the slice that adds
-each one also adds it to `PORTING.md`.
+The engine reaches its host only through the seams below, each described in `PORTING.md`.
 
 | Seam | Enterprise implementation | Status |
 | --- | --- | --- |
@@ -123,14 +127,16 @@ each one also adds it to `PORTING.md`.
 | Built-in skills and workflows | Copy `api/app/workflows/seed/` and `seed.py` (`extract-behaviours`, `article-behaviours`, `judge-coverage`, `judge-coverage-agent`, `draft-sigma-rule`, `article-coverage`). They need a `get_article` tool, and `article-coverage` the drafting tools below. | built (slices 2 to 4 and 6) |
 | Coverage evaluation | `api/app/workflows/evaluation.py` and `eval/coverage-cases.json`: expected verdicts for the judge on the synthetic catalog. Write cases for the enterprise catalog the same way before trusting the judge there. `--judge both` compares the fixed judge with the agent judge. | built (slices 3 and 6) |
 | `DraftSink` | A host interface, not the engine's (`api/app/workflows/drafts.py`): `submit(draft)` sends a drafted rule, with its run and behaviour, to wherever new rules are reviewed, and `find(key)` returns one sent before. Idempotent on the draft's key; it must never approve or deploy. Here it is the review queue (`ReviewQueueSink`). PORTING.md "Drafting rules" explains the tools around it. | built (slice 4) |
+| Triggers | Schedules: call `workflow_engine.triggers.fire_due_schedules` regularly from whatever runs the runner (here every worker pass, `api/app/worker.py`). New articles: call `fire_trigger` for each `new_article` workflow where enterprise articles arrive, for those that should start work (here `api/app/workflows/triggers.py`, called from feed ingest for articles at or above a priority threshold, after the pipeline's own gate). Cap with `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY`. PORTING.md "Triggers and export". | built (slice 9) |
+| Library export | `workflow_engine.export.export_definitions` into a checkout of wherever definitions are kept in git; here `cli export-workflows` into `WORKFLOWS_DIR`. Committing is a person's or pipeline's step. | built (slice 9) |
 | Assistant tool set | Register `assistant_tool_specs()` with the existing assistant and call the functions in `workflow_engine/assistant_tools.py` with an `AssistantContext` per request (the signed-in user as `author`). It can read the library, validate and save drafts (`wf_drafts`), never run or version anything. The enterprise editor then opens a draft and saves it as a version; this repository's `api/app/workflows/assistant.py` (routes) and `assistant_cap.py` (daily cap) and `ui/src/workflows/AssistantPage.tsx` and `DefinitionEditor.tsx` (`?draft=`) are the worked example, where the assistant is itself a workflow run on the worker (`register_assistant_tools`, seeded `assistant` skill and workflow). An edit draft has no diff against its base version yet; the editor links to that version. PORTING.md "Assistant tools". | built (slice 7) |
 
 ### Database
 
-The engine owns five tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
+The engine owns six tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
 runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py`,
-`0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py` and
-`0016_workflow_drafts.py`) if the enterprise backend uses Alembic, otherwise
+`0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py`,
+`0016_workflow_drafts.py` and `0017_workflow_trigger_fires.py`) if the enterprise backend uses Alembic, otherwise
 `api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 `0014_rule_drafts_from_workflow_runs.py` is this application's, not the engine's: it lets a `detection_rules` row come
 from a workflow run instead of a pipeline run (`workflow_run_id`, `behaviour`, `draft_key`). The enterprise stores
@@ -141,7 +147,9 @@ Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET`, `WORK
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
 for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
 `Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 turns the assistant off) caps assistant messages, each a worker run.
-Migrations: 0011, 0012, 0013, 0015 and 0016.
+`WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` (default 10 per workflow, 0 turns triggers off) caps runs that triggers queue,
+and `WORKFLOWS_DIR` is where `cli export-workflows` writes.
+Migrations: 0011, 0012, 0013, 0015, 0016 and 0017.
 
 ### Running workflows
 

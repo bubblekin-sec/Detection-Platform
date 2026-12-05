@@ -25,6 +25,7 @@ from app.rules.sync import SyncRefused, sync_rules
 from app.sources.fetch import build_fetcher
 from app.sources.ingest import SourceFetchFailed, ingest_source
 from app.sources.seed import seed_sources
+from workflow_engine.export import ExportRefused, export_definitions
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     sync.add_argument("--dir", type=Path, help="Rules folder (default RULES_DIR, ../rules from api/). Must exist.")
     sync.add_argument("--without-notes", action="store_true", help="Leave reviewer notes out of .meta.json (e.g. for a public repo).")
+    export = commands.add_parser(
+        "export-workflows", help="Write the latest version of every skill and workflow into the workflows folder as "
+                                 "JSON. Never commits.")
+    export.add_argument("--dir", type=Path, help="Workflows folder (default WORKFLOWS_DIR, ../workflows from api/). "
+                                                 "Must exist.")
     crossref = commands.add_parser(
         "crossref-rules", help="Report the closest reference-ruleset rule for each platform rule. Writes nothing."
     )
@@ -111,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "sync-rules":
                 exit_code = _sync_rules(session, args.dir or settings.rules_dir, settings.telemetry_inventory,
                                         include_notes=not args.without_notes)
+            elif args.command == "export-workflows":
+                exit_code = _export_workflows(session, args.dir or settings.workflows_dir)
             elif args.command == "crossref-rules":
                 exit_code = _crossref_rules(session, args.dir or settings.reference_folders, args.status, args.json)
             elif args.command == "eval-coverage":
@@ -269,6 +277,20 @@ def _sync_rules(session, root: Path, inventory: frozenset[str], *, include_notes
     return 1 if result.conflicts else 0
 
 
+def _export_workflows(session, root: Path) -> int:
+    try:
+        result = export_definitions(session, root)
+    except ExportRefused as error:
+        print(error, file=sys.stderr)
+        return 2
+    print(f"Workflows folder {root.resolve()}: {len(result.written)} written, {result.unchanged} unchanged.")
+    for path in result.written:
+        print(f"  wrote {path}")
+    for conflict in result.conflicts:
+        print(f"  CONFLICT {conflict}", file=sys.stderr)
+    return 1 if result.conflicts else 0
+
+
 def _score_articles(session, args) -> int:
     version = latest_version(session, args.profile)
     if version is None or not version.definition.get("priority"):
@@ -324,12 +346,17 @@ def _fetch(session, settings: Settings, args) -> int:
     fetcher = build_fetcher(settings)
     failures = 0
     try:
+        try:  # new-article triggers are extra: a registry problem (say a missing catalog file) never stops a fetch
+            registry = build_registry(make_session_factory(session.get_bind()), settings)
+        except Exception as error:
+            registry = None
+            print(f"Workflow triggers are off for this fetch ({type(error).__name__}): {error}", file=sys.stderr)
         for source in sources:
             if not source.rss_url:
                 print(f"{source.slug:32} skipped: no RSS feed")
                 continue
             try:
-                result = ingest_source(session, source, fetcher, settings=settings)
+                result = ingest_source(session, source, fetcher, settings=settings, workflow_registry=registry)
             except SourceFetchFailed as error:
                 failures += 1
                 print(f"{source.slug:32} FAILED: {error}")
@@ -341,7 +368,8 @@ def _fetch(session, settings: Settings, args) -> int:
                 continue
             print(
                 f"{source.slug:32} new={result.new} duplicates={result.duplicates} too_short={result.too_short} "
-                f"filtered={result.filtered} scored={result.scored} auto_queued={result.auto_queued} deferred={result.deferred}"
+                f"filtered={result.filtered} scored={result.scored} auto_queued={result.auto_queued} deferred={result.deferred} "
+                f"workflow_runs={result.workflow_runs}"
             )
     finally:
         fetcher.close()

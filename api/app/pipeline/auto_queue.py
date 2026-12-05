@@ -42,20 +42,13 @@ def auto_queue(session: Session, article_ids: list[int], settings: Settings, *, 
 
     eligible: list[tuple[float, int, int]] = []  # (score, article_id, profile_version_id)
     for version in scoring_versions(session):
-        threshold = version.definition["priority"].get("threshold")
-        if threshold is None:
+        query = _at_or_above_threshold(version, article_ids)
+        if query is None:
             continue
         has_run = select(PipelineRun.id).where(
             PipelineRun.article_id == ArticleScore.article_id, PipelineRun.profile_version_id == version.id
         )
-        rows = session.execute(
-            select(ArticleScore.score, ArticleScore.article_id).where(
-                ArticleScore.profile_version_id == version.id,
-                ArticleScore.article_id.in_(article_ids),
-                ArticleScore.score >= threshold,
-                ~has_run.exists(),
-            )
-        ).all()
+        rows = session.execute(query.where(~has_run.exists())).all()
         eligible += [(row.score, row.article_id, version.id) for row in rows]
 
     eligible.sort(key=lambda item: (-item[0], item[1]))
@@ -74,3 +67,26 @@ def auto_queue(session: Session, article_ids: list[int], settings: Settings, *, 
     result.deferred = len(eligible) - len(chosen)
     session.commit()  # also releases the advisory lock
     return result
+
+
+def passed_gate(session: Session, article_ids: list[int]) -> list[int]:
+    """The articles at or above the threshold of any scoring profile, highest score first, whether or not they have
+    runs: what the gate lets through, for workflow triggers (app/workflows/triggers.py)."""
+    best: dict[int, float] = {}
+    for version in scoring_versions(session):
+        query = _at_or_above_threshold(version, article_ids) if article_ids else None
+        for row in session.execute(query).all() if query is not None else ():
+            best[row.article_id] = max(row.score, best.get(row.article_id, row.score))
+    return sorted(best, key=lambda article_id: (-best[article_id], article_id))
+
+
+def _at_or_above_threshold(version, article_ids: list[int]):
+    """(score, article_id) of these articles scored by `version` at or above its threshold; None without one."""
+    threshold = version.definition["priority"].get("threshold")
+    if threshold is None:
+        return None
+    return select(ArticleScore.score, ArticleScore.article_id).where(
+        ArticleScore.profile_version_id == version.id,
+        ArticleScore.article_id.in_(article_ids),
+        ArticleScore.score >= threshold,
+    )

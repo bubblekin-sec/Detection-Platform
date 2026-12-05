@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { WorkflowDoc } from './definitions'
 import {
-  insertStep, moveStep, moveToSlot, movesFor, nudge, places, removeStep, renameInput, renameStep, setStepField, sourcesBefore, uniqueId,
+  insertStep, moveStep, moveToSlot, movesFor, nudge, places, removeStep, renameInput, renameStep, setStepField, setTriggerType, sourcesBefore, uniqueId,
   wiringNotes,
 } from './canvasEdit'
 import { fieldsOf, schemaAt, type JsonSchema } from './schemaFields'
@@ -129,6 +129,22 @@ describe('canvas edits', () => {
     const renamed = renameInput(doc(), 'article_id', 'id')
     expect(renamed.inputs![0].name).toBe('id')
     expect(renamed.steps![0].input!.article_id).toBe('$input.id')
+  })
+
+  it('renames the input a trigger feeds, and the fixed value a schedule gives it', () => {
+    expect(renameInput({ ...doc(), trigger: { type: 'new_article', input: 'article_id' } }, 'article_id', 'id').trigger)
+      .toEqual({ type: 'new_article', input: 'id' })
+    expect(renameInput({ ...doc(), trigger: { type: 'schedule', daily_at: '06:00', input: { article_id: 7 } } }, 'article_id', 'id').trigger)
+      .toEqual({ type: 'schedule', daily_at: '06:00', input: { id: 7 } })
+  })
+
+  it('switches the trigger, feeding a new article to an integer input it adds when there is none', () => {
+    expect(setTriggerType(doc(), 'new_article').trigger).toEqual({ type: 'new_article', input: 'article_id' })
+    const without = setTriggerType({ ...doc(), inputs: [{ name: 'who', type: 'string' }] }, 'new_article')
+    expect(without.trigger).toEqual({ type: 'new_article', input: 'article_id' })
+    expect(without.inputs).toEqual([{ name: 'who', type: 'string' }, { name: 'article_id', type: 'integer', description: 'The new article.' }])
+    expect(setTriggerType(doc(), 'schedule').trigger).toEqual({ type: 'schedule', daily_at: '06:00', input: {} })
+    expect(setTriggerType({ ...doc(), trigger: { type: 'schedule', daily_at: '09:15', input: {} } }, 'manual').trigger).toEqual({ type: 'manual' })
   })
 
   it('notes wiring that cannot work where the step now is, and required inputs left unwired', () => {

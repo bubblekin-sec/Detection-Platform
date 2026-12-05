@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # The library assistant (the seeded `assistant` workflow, run by a worker): at most this many messages a day, each
     # bounded by that workflow's token budget. 0 turns it off.
     assistant_max_messages_per_day: int = Field(default=20, ge=0)
+    # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
+    # deferred and never retried. 0 turns triggers off.
+    workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)
 
     # Where `cli sync-rules` writes approved rules: the repo's rules/ when run from api/; at enterprise, a checkout of
     # the rules repo (or a mounted share) in the job that runs the sync. The API and worker never write here.
@@ -67,6 +70,8 @@ class Settings(BaseSettings):
     # Folders of Sigma rules that generated rules are cross-referenced against (`cli crossref-rules`), comma-separated.
     # Empty means rules_dir (our own approved rules); at enterprise, a checkout of the organisation's ruleset.
     reference_rule_dirs: str = ""
+    # Where `cli export-workflows` writes the library (latest skills and workflows as JSON): the repo's workflows/.
+    workflows_dir: Path = Path("../workflows")
 
     # Defender XDR tables the organisation actually collects, comma-separated. A query reading any other table gets a
     # "not in the telemetry inventory" warning in Review. Empty means the seven Device* event tables the KQL prompt uses.

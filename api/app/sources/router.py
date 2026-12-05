@@ -33,6 +33,7 @@ class FetchSummary(BaseModel):
     scored: int
     auto_queued: int
     deferred: int
+    workflow_runs: int  # queued by workflows' new-article triggers
 
 
 class SourceOut(BaseModel):
@@ -165,7 +166,8 @@ def fetch_source(source_id: int, session: SessionDep, fetcher: FetcherDep, reque
     if not source.rss_url:
         raise HTTPException(status_code=422, detail={"errors": ["rss_url: this source has no RSS feed to fetch"]})
     try:
-        return ingest_source(session, source, fetcher, settings=request.app.state.settings).as_dict()
+        return ingest_source(session, source, fetcher, settings=request.app.state.settings,
+                             workflow_registry=request.app.state.workflow_registry).as_dict()
     except SourceFetchFailed as error:
         raise HTTPException(status_code=502, detail={"errors": [str(error)]})
 

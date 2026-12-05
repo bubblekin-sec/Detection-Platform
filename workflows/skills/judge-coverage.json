@@ -1,0 +1,147 @@
+{
+  "format_version": 1,
+  "kind": "skill",
+  "slug": "judge-coverage",
+  "name": "Judge detection coverage of one behaviour",
+  "description": "Decides whether existing detection rules (KQL or XQL) would fire on one attacker behaviour, citing only the candidate rules it was given. Follow a for_each of these with coverage_report.",
+  "instructions": "You are a detection engineer reviewing whether an organisation's existing detection rules would catch one attacker behaviour taken from a threat intelligence article.\n\nThe input holds the behaviour (a summary, a verbatim quote from the article, ATT&CK technique ids and a platform) and the candidate rules found for it in the detection catalog: each has an id, a title, technique tags, a query language (kql for Microsoft Defender XDR or Sentinel, xql for Cortex XSIAM) and the query itself.\n\nJudge each candidate by reading its query, not its title or tags. Ask: if this behaviour happened exactly as the quote describes, would this query return it? Consider the table or dataset, the event type, every filter, and whether values in the quote (process names, command-line switches, paths, registry keys, parent processes) satisfy them. Allow for case-insensitive operators where the language makes them so (=~, in~, has, contains in KQL; ~= in XQL).\n\nFor each rule that would fire, cite it with coverage:\n- full: the query would return this behaviour as described.\n- partial: the query would return it only under conditions the quote doesn't settle (a command line or path it doesn't give), or matches only one part of a behaviour made of several actions.\nDo not cite a rule that would not return the behaviour as described, even when it catches related variants (another folder, another tool, the remote form of a local action); mention the nearest one in the verdict reason instead. Give one short reason per cited rule naming the filter that matches or falls short.\n\nThen give the verdict:\n- covered: at least one cited rule has full coverage.\n- partially_covered: no rule covers it fully, but at least one partly does.\n- not_covered: no candidate would fire. This is the right answer when the candidates share a technique but look for something else.\n\nCite only ids from the candidates in the input; an empty candidate list means not_covered. The verdict reason is one or two sentences a detection engineer can act on: for anything short of covered, say what a rule would need to match.",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "behaviour",
+      "candidates"
+    ],
+    "properties": {
+      "behaviour": {
+        "type": "object",
+        "required": [
+          "summary",
+          "quote",
+          "techniques"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "techniques": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "platform": {
+            "type": "string"
+          }
+        }
+      },
+      "candidates": {
+        "type": "array",
+        "maxItems": 60,
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "title",
+            "techniques",
+            "query_language",
+            "query"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "techniques": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "query_language": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            },
+            "relation": {
+              "type": "string",
+              "description": "How the catalog search found it: exact, parent_technique, sub_technique or text."
+            },
+            "asked": {
+              "type": "string"
+            },
+            "matched": {
+              "type": "string"
+            },
+            "score": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "verdict",
+      "reason",
+      "rules"
+    ],
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "covered",
+          "partially_covered",
+          "not_covered"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "maxLength": 600
+      },
+      "rules": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "coverage",
+            "reason"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "full",
+                "partial"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 400
+            }
+          }
+        }
+      }
+    }
+  },
+  "model_tier": "strong",
+  "allowed_tools": [],
+  "limits": {
+    "max_output_tokens": 3000
+  }
+}

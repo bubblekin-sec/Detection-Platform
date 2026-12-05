@@ -141,6 +141,25 @@ class Draft(EngineBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class TriggerFire(EngineBase):
+    """One firing of a workflow's trigger (triggers.py): a new article, or a scheduled day. The unique key makes firing
+    idempotent across runners and processes: the same article or day never queues a workflow twice, even after a new
+    version is saved. Fires past the daily cap, or refused, are kept too, so they are not fired again either."""
+
+    __tablename__ = "wf_trigger_fires"
+    __table_args__ = (UniqueConstraint("definition_id", "fire_key"), Index(None, "definition_id", "fired_at"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    definition_id: Mapped[int] = mapped_column(ForeignKey("wf_definitions.id"))
+    trigger_type: Mapped[str] = mapped_column(Unicode(20))  # new_article or schedule
+    fire_key: Mapped[str] = mapped_column(Unicode(200))  # "article:<id>", "schedule:<YYYY-MM-DD>"
+    status: Mapped[str] = mapped_column(Unicode(20))  # queued, deferred (over the daily cap) or skipped
+    # The run it queued. Not unique: SQL Server lets a unique column hold only one NULL.
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("wf_runs.id"), nullable=True, index=True)
+    detail: Mapped[str | None] = mapped_column(UnicodeText)  # why it was deferred or skipped
+    fired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class VersionConflict(Exception):
     """Someone else saved the same definition at the same moment. Saving again is safe."""
 
@@ -227,7 +246,17 @@ def queue_run(
     now: datetime,
 ) -> Run:
     """Queue a run pinned to `version` and to the latest version of every skill it uses. Validate the input first
-    (validation.validate_run_input)."""
+    (validation.validate_run_input), or use triggers.queue_checked_run, which also checks the version still fits."""
+    run = new_run(session, version, run_input, started_by=started_by, token_budget=token_budget, now=now)
+    session.commit()
+    return run
+
+
+def new_run(
+    session: Session, version: DefinitionVersion, run_input: dict[str, Any], *, started_by: str, token_budget: int,
+    now: datetime,
+) -> Run:
+    """`queue_run` without the commit, for a caller that writes something else in the same transaction."""
     pinned = {}
     for slug in WorkflowDefinition.model_validate(version.document).skills():
         skill_version = latest_version(session, "skill", slug)
@@ -239,7 +268,7 @@ def queue_run(
         token_budget=token_budget, tokens_used=0, cancel_requested=False, skill_versions=pinned,
     )
     session.add(run)
-    session.commit()
+    session.flush()
     return run
 
 

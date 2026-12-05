@@ -12,12 +12,15 @@ import {
   removeStep,
   renameInput,
   renameStep,
+  setTriggerType,
   STEP_ID,
   uniqueId,
   wiringNotes,
   type Place,
 } from './canvasEdit'
-import { agentLimitsText, allSteps, parseReference, type SkillDoc, type StepDoc, type WorkflowDoc, type WorkflowInputDoc } from './definitions'
+import {
+  agentLimitsText, allSteps, parseReference, triggerText, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
+} from './definitions'
 import { GraphBoundary } from './GraphBoundary'
 import { forEachOutput, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
 import { StepInspector, type StepProblem } from './StepInspector'
@@ -399,7 +402,7 @@ function AddStep({
   )
 }
 
-/** With no step selected: the workflow's name, description, budget and run inputs. */
+/** With no step selected: the workflow's name, description, budget, trigger and run inputs. */
 function WorkflowSettings({
   document,
   isNew,
@@ -439,6 +442,7 @@ function WorkflowSettings({
         problems={about('limits')}
         onChange={(text) => set({ limits: { ...(document.limits ?? {}), token_budget: Number(text.trim()) } }, `Token budget set to ${text.trim()}.`)}
       />
+      <TriggerSettings document={document} problems={about('trigger')} onChange={onChange} />
       <h3>Run inputs</h3>
       {about('inputs').length > 0 && <ProblemList problems={about('inputs')} />}
       {inputs.map((input, index) => (
@@ -504,6 +508,89 @@ function WorkflowSettings({
         Add an input
       </button>
     </section>
+  )
+}
+
+const TRIGGER_CHOICES: { type: TriggerDoc['type']; label: string }[] = [
+  { type: 'manual', label: 'Only when someone runs it' },
+  { type: 'new_article', label: 'For each new article that passes the priority gate' },
+  { type: 'schedule', label: 'Every day at a set time' },
+]
+
+/** The trigger: who or what queues a run. Each choice writes the document's `trigger`; the API checks it on Check and Save. */
+function TriggerSettings({ document, problems, onChange }: {
+  document: WorkflowDoc
+  problems: CanvasProblem[]
+  onChange: (next: WorkflowDoc, message: string) => void
+}) {
+  const name = useId()
+  const trigger: TriggerDoc = document.trigger ?? { type: 'manual' }
+  const integers = (document.inputs ?? []).filter((input) => input.type === 'integer')
+  const set = (next: TriggerDoc, message: string) => onChange({ ...document, trigger: next }, message)
+  return (
+    <fieldset className="source-row">
+      <legend>Trigger</legend>
+      <div className="trigger-options">
+        {TRIGGER_CHOICES.map((choice) => (
+          <label key={choice.type} className="inline-label">
+            <input
+              type="radio"
+              name={name}
+              checked={trigger.type === choice.type}
+              onChange={() => {
+                const next = setTriggerType(document, choice.type)
+                onChange(next, `${triggerText(next.trigger)}${(next.inputs?.length ?? 0) > (document.inputs?.length ?? 0) ? ' Added the input article_id for it.' : ''}`)
+              }}
+            />
+            {choice.label}
+          </label>
+        ))}
+      </div>
+      {trigger.type === 'new_article' && (
+        <label className="inline-label">
+          Article id goes to{' '}
+          <select value={trigger.input} onChange={(event) => set({ ...trigger, input: event.target.value }, `The article id goes to ${event.target.value}.`)}>
+            {!integers.some((input) => input.name === trigger.input) && <option value={trigger.input}>{trigger.input} (not an integer input)</option>}
+            {integers.map((input) => (
+              <option key={input.name}>{input.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {trigger.type === 'schedule' && (
+        <>
+          <TextField
+            label="Time (UTC)"
+            value={trigger.daily_at}
+            validate={(text) => (/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(text.trim()) ? null : 'A time as HH:MM, 24-hour, UTC.')}
+            onChange={(text) => set({ ...trigger, daily_at: text.trim() }, `Runs every day at ${text.trim()} UTC.`)}
+          />
+          <TextField
+            label="Run input (JSON)"
+            value={JSON.stringify(trigger.input ?? {})}
+            multiline
+            hint="The input every scheduled run gets, as a JSON object of run input values."
+            validate={(text) => {
+              try {
+                const parsed: unknown = JSON.parse(text)
+                return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? null : 'A JSON object, such as {"article_id": 12}.'
+              } catch {
+                return 'Not valid JSON; a JSON object, such as {"article_id": 12}.'
+              }
+            }}
+            onChange={(text) => set({ ...trigger, input: JSON.parse(text) as Record<string, unknown> }, 'Changed the scheduled run input.')}
+          />
+        </>
+      )}
+      <p className="muted small">
+        {trigger.type === 'manual'
+          ? 'Runs from the library or an article page.'
+          : trigger.type === 'schedule'
+            ? 'Fires once a day, at the first worker pass at or after this time. Saved after today’s time, it runs on the next pass; a day it has already run, a new time waits until tomorrow. Only the latest saved version’s trigger is live, and the platform caps triggered runs a day.'
+            : 'Each workflow gets a few triggered runs a day (the platform sets how many), and nothing runs without a worker. Only the latest saved version’s trigger is live.'}
+      </p>
+      {problems.length > 0 && <ProblemList problems={problems} />}
+    </fieldset>
   )
 }
 

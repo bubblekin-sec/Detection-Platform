@@ -19,9 +19,10 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from workflow_engine import Caps, ToolRegistry, validate_run_input, validate_workflow
+from workflow_engine import Caps, ToolRegistry, validate_workflow
 from workflow_engine.coverage import VERDICTS
-from workflow_engine.store import latest_skill, queue_run, save_workflow
+from workflow_engine.store import latest_skill, save_workflow
+from workflow_engine.triggers import queue_checked_run
 
 CASES_PATH = Path(__file__).parent / "eval" / "coverage-cases.json"
 EVAL_WORKFLOWS = {"fixed": "coverage-eval", "agent": "coverage-eval-agent"}
@@ -94,9 +95,9 @@ def queue_evaluation(session: Session, registry: ToolRegistry, caps: Caps, autho
     run_ids = []
     for definition in definitions:
         version, _ = save_workflow(session, definition, author, now)
-        run_input = validate_run_input(definition, {"behaviours": [case.behaviour for case in cases]})
-        budget = min(definition.limits.token_budget, caps.max_token_budget)
-        run_ids.append(queue_run(session, version, run_input, started_by=author, token_budget=budget, now=now).id)
+        run_ids.append(queue_checked_run(
+            session, version, {"behaviours": [case.behaviour for case in cases]}, registry,
+            max_budget=caps.max_token_budget, started_by=author, now=now).id)
     return run_ids
 
 
