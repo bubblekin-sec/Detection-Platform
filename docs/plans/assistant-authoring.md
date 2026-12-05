@@ -1,0 +1,87 @@
+# Plan: Developing skills and tools through the library assistant
+
+Status: increment 1 (ask instead of guess) built on 2026-12-04; see its notes. Increments 2 and 3 are planned, 4 is
+optional.
+
+When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
+an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
+can use it. This extends slice 7 of the [workflow builder](workflow-builder.md) and keeps its rule: the assistant never
+queues, runs or versions anything.
+
+## Decisions
+
+Made by the project owner on 2026-12-04.
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 1 | A tool proposal is a spec, never code. The assistant files a tool request; a developer implements it in Python through normal code review. | Tools run in the worker process, which holds the database credentials and the model key, and there is no isolation boundary. A declarative tool that composes existing tools is what a workflow already is; a templated HTTP tool would give the worker its first outbound route and put an interpreter in the portable engine. |
+| 2 | Asking is a finished run, not a paused one. A question is a reply whose output has `needs_answer: true`; the answer is the next message, sent with the question in `conversation`. | The run-per-message model already carries the conversation. A paused-run step would add engine statuses and runner logic on both databases for the same visible behaviour (workflow builder decision 17 still holds). The daily cap covers it unchanged; each question spends one message. |
+| 3 | Proposals are reviewed by the person who asked for them, from their conversation. No shared proposals list. | Keeps `wf_drafts` unchanged (no status or dismiss columns, no migration). Revisit if a tool request has to reach a developer who was not in the conversation. |
+| 4 | Tool requests are stored in `wf_drafts` with `kind = "tool_request"`. | The table already means "proposed, never runnable". `kind` has no check constraint, so this needs no migration. |
+| 5 | The assistant may draft workflows with a `new_article` or `schedule` trigger. The editor warns that such a draft runs by itself once saved. | Refusing them in `save_draft` would change the engine tool for every host. |
+| 6 | A new skill and the workflow that uses it stay two exchanges. | A workflow draft validates against saved skills only. Increment 4 removes this if it grates. |
+| 7 | A paid trial of about five messages follows increment 1 (done; see its notes). | Tests with a scripted model prove the plumbing, not that a real model asks sensibly, and a turn's cost has never been measured. |
+
+## Increments
+
+1. **Ask instead of guess.** An unclear request gets a question marked "Needs your answer" and no draft; the answer
+   is sent with the question. Prompt, output schema and the assistant page only.
+2. **Skill gaps, and showing what a save approves.**
+   - The prompt says to reuse when something fits, and otherwise to name what it considered and draft the skill.
+   - Opening a skill draft shows what saving approves: the model tier; one call, or an agent with its turn and token
+     limits; each allowed tool with its description from `GET /api/tools`; and the schema fields.
+   - A workflow draft whose trigger is not manual carries the warning from decision 5.
+   - UI and prompt only. Reuse `SkillOverview` and `SchemaFields`, which are private to `DefinitionPage.tsx` today
+     and need exporting.
+3. **Tool requests.**
+   - A new assistant tool, `request_tool`, saves a `tool_request` draft: name, purpose, input and output schemas in
+     the skill schema subset, an example, the tools it considered and why they do not fit, what the tool must reach,
+     and whether it writes.
+   - It refuses a name that is already registered, an invalid schema, and an example that does not match its schema.
+   - The transcript row opens a read-only page with the whole spec and Copy JSON.
+   - This changes the assistant tool set, a ported interface: update `api/workflow_engine/PORTING.md` ("Assistant
+     tools") and the Assistant tool set row in [enterprise-handoff.md](../enterprise-handoff.md) in the same commit.
+     The UI code that assumes two draft kinds (`draftHref`, the editor's draft loading) must branch.
+4. **Optional: a skill and its workflow in one exchange.** `validate_definition` and `save_draft` accept skill draft
+   ids to validate a workflow against; the transcript says to save the skill first.
+
+## Risks to keep in view
+
+- **Injected text shapes a proposal.** A pasted article, or instructions inside a saved definition, can steer what the
+  assistant drafts. The gate is the person's save in the editor, which is why increment 2 shows the reviewer the
+  prompt, the tools and the limits. Do not give the assistant `get_article`.
+- **The assistant's own tools are `for_agents`**, so a proposed skill may list `save_draft`. The increment 2 panel
+  must show it.
+- **No route is authenticated here.** "Approval" means a route the assistant's tools cannot call. The enterprise must
+  put the save routes behind sign-in. A version does not record which draft it came from, so "model-written, approved
+  by X" is not auditable yet.
+- **Cost.** The ceiling is 150,000 tokens a message and 20 messages a day. Every turn re-reads the library, because
+  the history the browser sends is reply text only.
+
+## Increment 1 notes
+
+- **The prompt** (`api/app/workflows/seed/assistant.skill.json`) replaces "make a sensible small draft and say what
+  you assumed" with ask-first rules. A reply asks or drafts, never both. It asks when an open point would change
+  what the draft does, everything in one reply (at most three questions), after looking at the library and before
+  writing a document. When nothing in the library fits, it says what is missing and asks how to proceed; increment 2
+  replaces that with drafting the skill. It chooses names, slugs, descriptions and limits without asking, takes a
+  workflow as run by hand unless the request says otherwise, and after one round of answers drafts and states any
+  remaining assumption.
+- **The output** gains a required boolean, `needs_answer`, so every reply states whether it is a question. Nothing on
+  the server enforces "no draft with a question"; the page shows drafts either way.
+- **Existing databases** keep the old skill version until its new document is `PUT` to `/api/skills/assistant`
+  (`seed-workflows` never adds a version to an existing definition). A reply from the old version has no
+  `needs_answer` and reads as an ordinary reply.
+- **UI.** The latest reply, when it is a question, is headed "Needs your answer" and says no draft was saved; the
+  label goes once the next message is sent. Focus returns to the message box as for any reply.
+- **Tried with a real model** (2026-12-04, `claude-opus-5-5`, four messages, 115,759 tokens in all):
+
+  | Message | Result | Tokens | Time |
+  | --- | --- | --- | --- |
+  | A clear request for a summarising skill | Drafted it without asking, and listed what it chose | 33,614 | 24 s |
+  | "A workflow that enriches the IOCs in an article" | Three questions, no draft, after reading the tools and skills | 26,173 | 28 s |
+  | The answer to those questions | Drafted the `extract-iocs` skill and said to save it and ask again for the workflow | 42,676 | 148 s |
+  | A workflow that needs a VirusTotal lookup | Said no tool does it, drafted nothing, asked how to proceed | 13,296 | 72 s |
+
+  Four messages show the rules can work, not how often they do. The last row is where increment 3's tool request
+  belongs: today the assistant can only ask whether someone can register the tool.

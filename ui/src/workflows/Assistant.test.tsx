@@ -71,6 +71,7 @@ describe('Library assistant', () => {
     expect(await screen.findByText('Queued. Waiting for the worker…')).toBeInTheDocument()
 
     expect(await screen.findByText('Drafted title-list with a description.')).toBeInTheDocument()
+    expect(screen.queryByText('Needs your answer')).not.toBeInTheDocument() // a reply from before needs_answer
     expect(screen.getByText(/23,410 of 60,000 tokens/)).toBeInTheDocument()
     expect(screen.getByText('3 tool calls, 1 not ok')).toBeInTheDocument()
     // The assistant saved title-list twice; the later draft is the one to open.
@@ -127,6 +128,45 @@ describe('Library assistant', () => {
     // The failed exchange stays, with the draft it saved, beside the new one.
     await waitFor(() => expect(screen.getAllByText('No reply: the model stopped')).toHaveLength(2))
     expect(screen.getAllByRole('link', { name: 'Open in editor' }).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('marks a reply that asks a question, and sends the answer with the question', async () => {
+    const question = 'Enrich from which source: the catalog or the article itself?'
+    let sent = 0
+    const api = fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: ALIVE }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: { ...run('queued'), id: sent++ === 0 ? 42 : 43 } }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: question, needs_answer: true }) }),
+      'GET /api/workflow-runs/43': () => ({
+        status: 200, body: { ...run('succeeded', { reply: 'Drafted enrich-iocs.', needs_answer: false }), id: 43 } }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [] }),
+      'GET /api/drafts?run_id=43': () => ({ status: 200, body: [] }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={() => {}} pollMs={5} />)
+
+    await user.type(screen.getByLabelText('Message'), 'A workflow that enriches IOCs')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText(question)).toBeInTheDocument()
+    expect(screen.getByText('Needs your answer')).toBeInTheDocument()
+    expect(screen.getByText(/No draft yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Drafts' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveFocus())
+    expect(screen.getByLabelText('Message')).toHaveAccessibleDescription(/Needs your answer/)
+
+    await user.type(screen.getByLabelText('Message'), 'The catalog')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(api.calls.filter((call) => call.route.startsWith('POST')).at(-1)?.body).toEqual({
+      message: 'The catalog',
+      conversation: [
+        { role: 'user', text: 'A workflow that enriches IOCs' },
+        { role: 'assistant', text: question },
+      ],
+    })
+    // Once answered, the question no longer waits on anyone.
+    expect(await screen.findByText('Drafted enrich-iocs.')).toBeInTheDocument()
+    expect(screen.getByText(question)).toBeInTheDocument()
+    expect(screen.queryByText('Needs your answer')).not.toBeInTheDocument()
   })
 
   it('sends the last 10 messages of exchanges that got a reply', async () => {

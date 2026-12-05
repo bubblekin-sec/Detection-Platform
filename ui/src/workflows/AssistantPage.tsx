@@ -32,6 +32,7 @@ interface Reply {
   done: boolean
   status: WorkflowRunStatus
   reply: string | null // the agent's answer, when it gave one
+  needsAnswer?: boolean // the reply is a question, which the next message answers
   failure: string | null // why there is none
   tokens: number
   budget: number
@@ -80,7 +81,7 @@ function latestDrafts(drafts: Draft[]): Draft[] {
 
 function finished(run: WorkflowRun, drafts: Draft[]): Reply {
   const step = run.steps[0]
-  const output = step?.output as { reply?: unknown } | null | undefined
+  const output = step?.output as { reply?: unknown; needs_answer?: unknown } | null | undefined
   const reply = typeof output?.reply === 'string' && output.reply ? output.reply : null
   const failure = reply
     ? null
@@ -93,6 +94,7 @@ function finished(run: WorkflowRun, drafts: Draft[]): Reply {
     done: true,
     status: run.status,
     reply,
+    needsAnswer: reply !== null && output?.needs_answer === true,
     failure,
     tokens: run.tokens_used,
     budget: run.token_budget,
@@ -223,6 +225,7 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
   const said = entries.filter((entry) => entry.role === 'user' || entry.reply).length
   const last = entries.at(-1)
   const lastQuestion = entries.at(-2)
+  const awaiting = last?.role === 'assistant' && last.done && last.needsAnswer === true // a question nobody has answered
 
   return (
     <section className="page assistant-page">
@@ -233,8 +236,8 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
           </a>
           <h1>Library assistant</h1>
           <p className="muted">
-            Describe a workflow or skill. The assistant reads the library and saves validated drafts. Nothing runs or
-            becomes a version until you save a draft in the editor.
+            Describe a workflow or skill. The assistant reads the library, asks when a request is unclear and saves
+            validated drafts. Nothing runs or becomes a version until you save a draft in the editor.
           </p>
         </div>
         {entries.length > 0 && (
@@ -274,6 +277,7 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
                   {entry.done ? (
                     <ReplyBody
                       entry={entry}
+                      awaiting={entry === last && awaiting}
                       onNavigate={onNavigate}
                       onSendAgain={
                         entry === last && !entry.reply && lastQuestion?.role === 'user'
@@ -319,7 +323,7 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={onKeyDown}
             aria-invalid={tooLong || undefined}
-            aria-describedby="assistant-message-hint"
+            aria-describedby={awaiting ? 'assistant-awaiting assistant-message-hint' : 'assistant-message-hint'}
           />
           <p id="assistant-message-hint" className="small muted">
             {message.length > COUNT_FROM && (
@@ -370,11 +374,13 @@ function Progress({ state, runId }: { state: ReturnType<typeof useWorkflowRun>; 
 
 function ReplyBody({
   entry,
+  awaiting,
   onNavigate,
   onSendAgain,
   busy,
 }: {
   entry: Reply
+  awaiting: boolean
   onNavigate: (href: string) => void
   onSendAgain: (() => void) | null
   busy: boolean
@@ -385,6 +391,15 @@ function ReplyBody({
   const problems = calls.filter((call) => call.status !== 'ok').length
   return (
     <>
+      {awaiting && (
+        <p id="assistant-awaiting" className="assistant-awaiting small">
+          <strong>Needs your answer</strong>{' '}
+          <span className="muted">
+            {entry.drafts.length === 0 && 'No draft yet. '}Answer in the message box; your answer is sent with this
+            question.
+          </span>
+        </p>
+      )}
       {entry.reply && <p className="assistant-text">{entry.reply}</p>}
       {entry.failure && (
         <p className={entry.status === 'cancelled' ? 'muted' : 'banner banner-error'} role={entry.status === 'cancelled' ? undefined : 'alert'}>

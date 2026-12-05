@@ -2163,7 +2163,8 @@ table.wiring td {
   margin: 0;
 }
 
-.assistant-receipt {
+.assistant-receipt,
+.assistant-awaiting {
   margin: 0;
 }
 

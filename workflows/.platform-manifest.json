@@ -1,7 +1,7 @@
 {
   "about": "Files written by `export-workflows` from the workflow library. Edit definitions in the library, not here.",
   "files": {
-    "skills/assistant.json": "b1239cd9e7d243cd71b1908e3e40175b2454725f2e3e554228fa93152bc1c79d",
+    "skills/assistant.json": "23d72019aa941b3c83aa168004abe3a40e3bf8aa2c85f8e09476313f0e9a1112",
     "skills/draft-sigma-rule.json": "607239ca38818ef1e7fa15e7a1dab03c0bbe4e0eb9300b609eb05d469959ee7f",
     "skills/extract-behaviours.json": "b1dade5e93e05027256fd513cbb2f3aa7b905ac12fb4255a6e7cc08139b534ca",
     "skills/judge-coverage-agent.json": "2f885c447e1aca43812d3ce2f3a6d7e5b8289db989c5fd08575e1cc3a7a0e7f7",
@@ -13,7 +13,7 @@
     "workflows/coverage-eval.json": "d33cfd7cc79bb993a23d8802360d8ebf9e672d0849a49e0db2cba82cba791498"
   },
   "versions": {
-    "skills/assistant.json": 2,
+    "skills/assistant.json": 3,
     "skills/draft-sigma-rule.json": 1,
     "skills/extract-behaviours.json": 1,
     "skills/judge-coverage-agent.json": 2,

@@ -31,7 +31,7 @@ def test_a_message_runs_on_the_worker_and_leaves_a_draft_to_open_in_the_editor(d
         [("get_definition_schema", {"kind": "workflow"})],
         [("save_draft", {"kind": "workflow", "document": {**TITLE_WORKFLOW, "steps": []}})],  # invalid: refused
         [("save_draft", {"kind": "workflow", "document": TITLE_WORKFLOW, "note": "Reads one article."})],
-        {"reply": "Drafted article-title. Open it in the library and save it to use it."},
+        {"reply": "Drafted article-title. Open it in the library and save it to use it.", "needs_answer": False},
     )
     monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
 
@@ -45,7 +45,7 @@ def test_a_message_runs_on_the_worker_and_leaves_a_draft_to_open_in_the_editor(d
     run = db_client.get(f"/api/workflow-runs/{run_id}").json()
     (step,) = run["steps"]
     assert (run["status"], step["output"]) == ("succeeded", {
-        "reply": "Drafted article-title. Open it in the library and save it to use it."})
+        "reply": "Drafted article-title. Open it in the library and save it to use it.", "needs_answer": False})
     assert [call["status"] for call in step["trace"]["calls"]] == ["ok", "error", "ok"]
     assert "Not saved; fix these" in step["trace"]["calls"][1]["error"]
     (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
@@ -59,10 +59,37 @@ def test_a_message_runs_on_the_worker_and_leaves_a_draft_to_open_in_the_editor(d
     assert "You cannot run workflows" in llm.calls[0]["system"]
 
 
+def test_a_reply_that_asks_a_question_is_stored_as_one_and_the_answer_is_sent_with_it(db_client, db_session,
+                                                                                      monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    question = {"reply": "Enrich from which source: the catalog or the article itself?", "needs_answer": True}
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(question, {"reply": "Drafted enrich-iocs.", "needs_answer": False})
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    asked = db_client.post("/api/assistant/messages", json={"message": "A workflow that enriches IOCs"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{asked}").json()
+    assert (run["status"], run["steps"][0]["output"]) == ("succeeded", question)
+    assert db_client.get(f"/api/drafts?run_id={asked}").json() == []
+    system = llm.calls[0]["system"]
+    assert "needs_answer" in system and "sensible small draft" not in system
+
+    # The answer is a new run; the browser sends the question with it, which is all the "waiting" there is.
+    answered = db_client.post("/api/assistant/messages", json={"message": "The catalog", "conversation": [
+        {"role": "user", "text": "A workflow that enriches IOCs"}, {"role": "assistant", "text": question["reply"]}]})
+    run_worker_once(monkeypatch, test_settings)
+
+    assert "Enrich from which source" in llm.calls[-1]["user"] and "The catalog" in llm.calls[-1]["user"]
+    assert db_client.get(f"/api/workflow-runs/{answered.json()['id']}").json()["steps"][0]["output"] == {
+        "reply": "Drafted enrich-iocs.", "needs_answer": False}
+
+
 def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session, monkeypatch, test_settings):
     seed(db_session, test_settings)
     llm = ScriptedLLM()
-    llm.queue_tool_turns([("draft_sigma_rule", {"behaviour": {}})], {"reply": "I can't do that."})
+    llm.queue_tool_turns([("draft_sigma_rule", {"behaviour": {}})], {"reply": "I can't do that.", "needs_answer": False})
     monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
     run_id = db_client.post("/api/assistant/messages", json={"message": "write a rule"}).json()["id"]
     run_worker_once(monkeypatch, test_settings)
