@@ -20,6 +20,7 @@ from app.sources.fetch import Fetcher, build_fetcher
 from app.sources.router import router as sources_router
 from app.workflows import build_registry
 from app.workflows.assistant import router as assistant_router
+from app.workflows.query_router import router as data_queries_router
 from app.workflows.router import router as workflows_router
 
 log = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ def create_app(settings: Settings | None = None, *, fetcher: Fetcher | None = No
     app.include_router(dashboard_router)
     app.include_router(workflows_router)
     app.include_router(assistant_router)
+    app.include_router(data_queries_router)
     return app
 
 

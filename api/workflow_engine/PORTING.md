@@ -105,6 +105,12 @@ fails if any other import appears, including one from the host application.
      `catalog_candidates` are; `coverage_report` is not. Tools read and propose only: never
      register one that approves, deploys or pushes. The source repository's `api/app/workflows/tools.py` (`get_article`)
      is an example; the seeded workflows need a `get_article` tool with that output shape.
+   - The engine reads the registry only through `registry.get(name)` and iterating it (validation, the runner, agent
+     steps, the assistant tools and `GET /api/tools`), never `_tools`. A host may subclass `ToolRegistry` to serve
+     tools it looks up elsewhere at that moment; the source repository's `SavedQueryRegistry`
+     (`api/app/workflows/saved_queries.py`) serves saved data queries from its database this way, so a query saved
+     through the API is a tool in the worker without a restart. `test_tools_are_found_only_through_the_registrys_get_and_iteration`
+     (`tests/test_runner.py`) holds the engine to it.
 4. **Connect the detection catalog.** `load_json_catalog(path, map_entry=...)` reads a JSON list of entries;
    `map_entry` converts each raw entry to `{id, title, attack: {tactics, techniques}, query_language, query,
    severity}` when the catalog names fields differently. Technique search compares current ATT&CK ids on both sides,

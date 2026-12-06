@@ -36,6 +36,11 @@ _INPUT_FITS: dict[FieldType, set[str]] = {
 }
 
 
+# A result column becomes a field of the tool's output model (saved_queries.output_model), so these can't be names.
+_RESERVED = frozenset(dir(BaseModel))
+_AGGREGATE_TYPES: dict[str, FieldType] = {"sum": "number", "avg": "number"}  # min and max keep the field's type
+
+
 class _Strict(BaseModel):
     # strict: the document a person reviews means exactly what runs ("10" is not a number, "false" not a boolean)
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -105,6 +110,8 @@ def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) 
         path = f"aggregates.{index}"
         if aggregate.name in seen:
             errors.append(f"{path}.name: '{aggregate.name}' is already a column of the result")
+        elif aggregate.name in _RESERVED or aggregate.name.startswith("model_"):
+            errors.append(f"{path}.name: '{aggregate.name}' is reserved; choose another name")
         seen.add(aggregate.name)
         if aggregate.field is None:
             if aggregate.fn != "count":
@@ -118,9 +125,35 @@ def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) 
             known(order.field, f"order_by.{index}.field")
         elif order.field not in seen:
             errors.append(f"order_by.{index}.field: '{order.field}' is neither a grouped field nor an aggregate")
+    if not errors:
+        try:  # the input model is built when the query runs; fail on save instead
+            model_from_schema(query.input_schema, f"{query.name}_input")
+        except Exception as error:
+            errors.append(f"input_schema: could not be turned into a model ({type(error).__name__})")
     if errors:
         raise Invalid(errors)
     return query
+
+
+def column_types(query: DataQuery, datasets: dict[str, Dataset] = DATASETS) -> dict[str, tuple[FieldType, bool]]:
+    """Each column of a validated query's rows, in order, with its type and whether it may be null."""
+    dataset = datasets[query.dataset]
+    source = dataset.source()
+
+    def field(name: str) -> tuple[FieldType, bool]:
+        expression = dataset.fields[name].column(source)
+        column = getattr(expression, "expression", expression)  # an ORM attribute's Column
+        return dataset.fields[name].type, getattr(column, "nullable", True)
+
+    if query.select:
+        return {name: field(name) for name in query.select}
+    types = {name: field(name) for name in query.group_by}
+    for aggregate in query.aggregates:
+        if aggregate.fn in {"count", "count_distinct"}:
+            types[aggregate.name] = ("integer", False)
+        else:  # null over no rows, or only null values
+            types[aggregate.name] = (_AGGREGATE_TYPES.get(aggregate.fn) or field(aggregate.field)[0], True)
+    return types
 
 
 def _required_inputs(schema: dict[str, Any]) -> dict[str, str]:

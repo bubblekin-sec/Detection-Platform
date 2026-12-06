@@ -268,3 +268,30 @@ def test_a_host_whose_model_client_cannot_call_tools_fails_only_agent_steps(sess
     run(session_factory, JsonOnly())
     _, steps = load(session_factory, run_id)
     assert steps[("greet", "")].error == "this runner's model client does not support tool calling"
+
+
+def test_an_agent_and_the_assistant_find_a_tool_served_only_through_get_and_iteration(session_factory):
+    """The agent-step half of test_runner's served-tool test: the skill's allowed_tools are checked, the agent calls
+    the tool, and the assistant's list_tools lists it, all through `get` and iteration (PORTING.md, step 3)."""
+    from workflow_engine.assistant_tools import AssistantContext, ListToolsInput, list_tools
+    from workflow_engine.tests.tools import make_serving_registry
+
+    log: list[str] = []
+    registry = make_serving_registry(log)
+    skill = {**AGENT_SKILL, "allowed_tools": ["served_count"]}
+    with session_factory() as session:
+        save_skill(session, validate_skill(skill, Caps(), registry), "tester", NOW)
+        definition = validate_workflow(workflow(GREET), registry, skills=lambda slug: latest_skill(session, slug))
+        version, _ = save_workflow(session, definition, "tester", NOW)
+        run_id = queue_run(session, version, validate_run_input(definition, {"who": "ann"}), started_by="tester",
+                           token_budget=10_000, now=NOW).id
+    model = FakeModel(calls(("served_count", {"text": "a b c"})), {"greeting": "HI"})
+
+    claim_and_run_next(session_factory, registry, runner_id="r", model=model, clock=lambda: NOW)
+
+    result, steps = load(session_factory, run_id)
+    assert (result.status, log, model.calls[0]["tools"]) == ("succeeded", ["served_count"], ["served_count"])
+    assert steps[("greet", "")].trace["calls"][0]["output"] == {"words": 3}
+    context = AssistantContext(session_factory=session_factory, registry=registry, caps=Caps(), author="tester")
+    assert "served_count" in [tool.name for tool in list_tools(context, ListToolsInput()).tools]
+    assert list_tools(context, ListToolsInput(names=["served_count"])).tools[0].output_schema["required"] == ["words"]

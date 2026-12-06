@@ -120,7 +120,7 @@ The engine reaches its host only through the seams below, each described in `POR
 
 | Seam | Enterprise implementation | Status |
 | --- | --- | --- |
-| Tool registry | Register the enterprise's tools (`ToolRegistry`); see `api/app/workflows/tools.py`. | built (slice 1) |
+| Tool registry | Register the enterprise's tools (`ToolRegistry`); see `api/app/workflows/tools.py`. The engine reads it only through `get` and iteration, so a subclass can serve tools from a database, as `SavedQueryRegistry` (`api/app/workflows/saved_queries.py`) does for saved data queries. | built (slice 1; saved queries in assistant authoring 6.3) |
 | Identity | Pass the signed-in user as `author` and `started_by` strings. | built (slice 1) |
 | Runner liveness | Optional `runner_id -> bool`, so a dead runner's run is failed or cancelled at once. | built (slice 1) |
 | `ModelClient` | Calls the Foundry endpoint with structured output (`complete_json`) and, for agent steps, tool calling (`call_tools`). Maps the tiers `fast` and `strong` to deployed model names; see `api/app/workflows/model.py`, which wraps this repository's `LLMClient` (`app/llm/openai_client.py` speaks to Foundry's OpenAI v1 endpoint). | built (slices 2 and 6) |

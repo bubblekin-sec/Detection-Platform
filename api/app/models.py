@@ -253,3 +253,18 @@ class ArticleScore(Base):
     breakdown: Mapped[dict[str, Any]] = mapped_column(JSONType)  # {bucket: {"terms": [...], "points": float}}
     scorer: Mapped[str] = mapped_column(String(20))  # algorithm tag, e.g. regex-v1
     scored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DataQueryVersion(Base):
+    """A saved data query (app/workflows/saved_queries.py), served as a tool under its name. Versions never change;
+    the latest one is the tool. Host-side on purpose (assistant authoring decision 13): not an engine definition."""
+
+    __tablename__ = "data_query_versions"
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_data_query_versions_name_version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(63), index=True)  # the tool name
+    version: Mapped[int] = mapped_column(Integer)
+    document: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    author: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

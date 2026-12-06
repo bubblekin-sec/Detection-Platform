@@ -140,3 +140,31 @@ def workflow(*steps: dict, inputs: list[dict] | None = None, token_budget: int =
         "slug": "greeting", "name": "Greeting", "inputs": inputs if inputs is not None else [{"name": "who", "type": "string"}],
         "limits": {"token_budget": token_budget}, "steps": list(steps),
     }
+
+
+def make_serving_registry(calls: list[str] | None = None) -> ToolRegistry:
+    """make_registry's tools plus `served_count`, which is not in `_tools`: served by overriding `get` and iteration,
+    as a host serving tools from its database does (PORTING.md, step 3). The engine must find it all the same."""
+    from workflow_engine.registry import Tool
+
+    log = calls if calls is not None else []
+
+    def count(given: Text, context: ToolContext) -> Words:
+        log.append("served_count")
+        return Words(words=len(given.text.split()))
+
+    served = Tool(name="served_count", description="Counts words; served, not registered.", input_model=Text,
+                  output_model=Words, run=count, for_agents=True)
+    base = make_registry(calls)
+
+    class ServingRegistry(ToolRegistry):
+        def get(self, name):
+            return served if name == "served_count" else super().get(name)
+
+        def __iter__(self):
+            return iter(sorted([*super().__iter__(), served], key=lambda tool: tool.name))
+
+    registry = ServingRegistry()
+    registry._tools.update(base._tools)
+    assert "served_count" not in registry._tools
+    return registry

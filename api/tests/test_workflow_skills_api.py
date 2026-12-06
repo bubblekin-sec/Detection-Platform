@@ -1,5 +1,7 @@
 """Skills through the API, the seeded definitions, and the seeded workflow run by the real worker with a scripted model."""
 
+from sqlalchemy.orm import sessionmaker
+
 from app import worker
 from app.config import Settings
 from app.workflows import LOCAL_IDENTITY, build_registry, caps
@@ -18,7 +20,8 @@ SKILL = {
 
 
 def seed(db_session, test_settings):
-    registry = build_registry(lambda: db_session, test_settings)
+    # a session factory of its own, as the API and worker have: the registry's lookups open and close sessions
+    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings)
     return seed_definitions(db_session, registry, caps(test_settings), LOCAL_IDENTITY)
 
 

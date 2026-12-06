@@ -4,7 +4,7 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
-2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter) and 6.2 (the reader role) are built, see their notes.
+2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role) and 6.3 (saved queries as tools) are built, see their notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -282,3 +282,26 @@ Definitions for the report, agreed with decision 10:
   migration ran on two databases (the second only notices the existing grant); creating the role gave that user
   ADMIN without SET, and the migration's own grant added SET, so its queries ran as the role and were refused
   `content_text`; another login with table access but no grant got the `ToolError`. Not checked on Azure itself.
+- **6.3, saved queries become tools** (2026-12-06). `data_query_versions` (migration 0019) holds immutable versions;
+  `PUT /api/data-queries/{name}` validates and saves (200 and nothing saved when identical, 422 for every problem or
+  a built-in tool's name, 409 on a concurrent save), with `GET` for the list, the latest, the versions and one
+  version. `SavedQueryRegistry` (`app/workflows/saved_queries.py`) is what `build_registry` returns: code tools
+  first, then each saved query's latest version, read from the database on every lookup and built once per version.
+  A query's tool is `for_agents`, takes its input schema, and returns `{query, version, rows, row_count, truncated}`
+  with the rows typed column by column (nullable only where the column or aggregate can be null), so a workflow's
+  reference to a column the query doesn't return is refused on save. A saved version that no longer validates
+  (a dataset changed) is left out with a warning in the log. Aggregate names that would shadow a pydantic attribute
+  (`json`, `model_*`) are refused. Left for 6.5: the validate route and a `data_query_version` on `GET /api/tools`.
+  The engine's code is unchanged; PORTING.md now states that it reads the registry only through `get` and
+  iteration, with engine tests on both databases for a tool step, an agent step and the assistant's `list_tools`.
+  From review: versions are listed newest first, as the library's are; a built-in tool that later takes a saved
+  query's name wins, is logged, and the query's routes say `hidden_by_built_in_tool` (no delete route yet); a saved
+  version that can't be built is left out of the tool list rather than failing it; an input schema that can't
+  become a model is refused on save. Deferred: the note that `wf_drafts.kind` is open to host kinds goes into
+  PORTING.md and the handoff with 6.6, when the first host kind is written. Watch: validation now takes a second
+  pooled connection per request for the registry's lookup (fine at this load; memoise the saved list per
+  validation if it grows). Follow-up: `export-workflows` does not export data queries, so a library rebuilt from
+  `workflows/` would name unknown tools.
+- **Forward note for 6.4** (from the 6.2 review): profile-relative fields need the threshold from
+  `profile_versions.definition`, a JSON column. Granting the reader that column exposes the whole profile
+  definition; use a narrow view or derived column instead.

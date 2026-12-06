@@ -239,3 +239,19 @@ def test_a_run_with_no_progress_is_failed_by_the_next_runner(session_factory):
     run, steps = load(session_factory, run_id)
     assert (run.status, run.error) == ("failed", "The runner stopped reporting progress before finishing. Run it again.")
     assert [(s.status, s.error) for s in steps] == [("failed", "The run ended before this step finished.")]
+
+
+
+def test_tools_are_found_only_through_the_registrys_get_and_iteration(session_factory):
+    """A host may serve tools that are not in `_tools` (this app's saved data queries do, from its database), so the
+    engine must look tools up only through `get` and iteration. See PORTING.md; test_agent.py covers agent steps."""
+    from workflow_engine.tests.tools import make_serving_registry
+
+    registry = make_serving_registry()
+    run_id = queue(session_factory, workflow(GREET, {**COUNT, "id": "served", "tool": "served_count"}), registry=registry)
+
+    run_next(session_factory, registry)
+
+    run, steps = load(session_factory, run_id)
+    assert run.status == "succeeded"
+    assert [(s.step_id, s.output) for s in steps] == [("greet", {"text": "hello ada"}), ("served", {"words": 2})]

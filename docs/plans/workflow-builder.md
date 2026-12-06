@@ -33,7 +33,7 @@ These come from the platform's owner. Nothing here can be checked from this repo
 | 1 | A workflow is a one-directional graph of typed steps with declared inputs and outputs. An agent is one step type (a model with an allowed-tool list, a turn limit and a token limit), not a separate concept. |
 | 2 | The engine and the coverage workflow come first. The drag-and-drop canvas comes after the definition format has been used for real. |
 | 3 | The existing Filtering → Extraction → Rules pipeline is not changed. Its code is reused through tools. Re-expressing it as a workflow is a later decision. |
-| 4 | Tools are Python code in the repository. Engineers author only skills and workflows in the UI. No code is written or executed from the UI. |
+| 4 | Tools are Python code in the repository. Engineers author only skills and workflows in the UI. No code is written or executed from the UI. Narrowed by [assistant authoring](assistant-authoring.md) decision 9: a saved data query (a structured document, never code) is also a tool. |
 | 5 | Definitions are stored in SQL as immutable versions and form a shared team library. A deterministic export to files in git came in slice 9 (`cli export-workflows`). |
 | 6 | Workflows read and propose. No step can approve a rule, write to the rules folder or push anywhere. |
 | 7 | Slices 1 to 8 have a manual trigger only. The trigger field exists in the format from the start. Slice 9 adds `new_article` and `schedule`. |

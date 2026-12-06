@@ -1,0 +1,173 @@
+"""Saved data queries (app/workflows/saved_queries.py): saved through the API, served as tools to workflows."""
+
+from sqlalchemy.orm import sessionmaker
+
+from app.workflows import build_registry
+from tests.test_workflows_api import article, run_worker_once  # noqa: F401 (article is a fixture)
+
+RECENT = {
+    "description": "Articles fetched in the last `hours`, newest first.",
+    "dataset": "articles",
+    "input_schema": {"type": "object", "properties": {"hours": {"type": "integer", "minimum": 1, "maximum": 720}},
+                     "required": ["hours"]},
+    "where": [{"field": "fetched_at", "op": "within_hours", "value": "$input.hours"}],
+    "select": ["id", "title", "source"],
+    "order_by": [{"field": "fetched_at", "desc": True}],
+}
+
+READ_BACK = {
+    "name": "Recent, read back",
+    "inputs": [{"name": "hours", "type": "integer"}],
+    "limits": {"token_budget": 1000},
+    "steps": [
+        {"id": "recent", "type": "tool", "tool": "recent_articles", "input": {"hours": "$input.hours"}},
+        {"id": "first", "type": "tool", "tool": "get_article", "input": {"article_id": "$steps.recent.output.rows.0.id"}},
+    ],
+}
+
+
+def test_a_saved_query_is_a_tool_a_workflow_runs_through_the_worker(db_client, article, monkeypatch, test_settings):
+    saved = db_client.put("/api/data-queries/recent_articles", json=RECENT)
+    assert saved.status_code == 201
+    assert (saved.json()["name"], saved.json()["version"], saved.json()["author"]) == ("recent_articles", 1, "local")
+
+    tools = {tool["name"]: tool for tool in db_client.get("/api/tools").json()}
+    assert tools["recent_articles"]["for_agents"] is True
+    assert tools["recent_articles"]["input_schema"]["required"] == ["hours"]
+
+    saved_workflow = db_client.put("/api/workflows/recent-read-back", json=READ_BACK)
+    assert saved_workflow.status_code == 201, saved_workflow.json()
+    queued = db_client.post("/api/workflows/recent-read-back/runs", json={"input": {"hours": 24}})
+    run_worker_once(monkeypatch, test_settings)  # the worker builds its own registry, after the save
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["error"]) == ("succeeded", None)
+    recent, first = run["steps"]
+    assert recent["output"] == {"query": "recent_articles", "version": 1, "row_count": 1, "truncated": False,
+                                "rows": [{"id": article.id, "title": "Synthetic intrusion", "source": "synthetic"}]}
+    assert first["output"]["title"] == "Synthetic intrusion"
+
+
+def test_a_registry_built_before_a_save_serves_each_new_version(db_client, db_session, test_settings):
+    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings)  # as the worker's, at start-up
+    assert registry.get("recent_articles") is None
+
+    db_client.put("/api/data-queries/recent_articles", json=RECENT)
+    assert registry.get("recent_articles").description == RECENT["description"]
+
+    db_client.put("/api/data-queries/recent_articles", json={**RECENT, "description": "Newer wording."})
+    assert registry.get("recent_articles").description == "Newer wording."
+    assert [tool.name for tool in registry if tool.name == "recent_articles"] == ["recent_articles"]
+
+
+def test_saving_again_versions_only_real_changes(db_client, db_session):
+    assert db_client.put("/api/data-queries/recent_articles", json=RECENT).status_code == 201
+    again = db_client.put("/api/data-queries/recent_articles", json={**RECENT, "name": "recent_articles"})
+    assert (again.status_code, again.json()["version"]) == (200, 1)
+    changed = db_client.put("/api/data-queries/recent_articles", json={**RECENT, "select": ["id"]})
+    assert (changed.status_code, changed.json()["version"]) == (201, 2)
+
+    assert [item["version"] for item in db_client.get("/api/data-queries/recent_articles/versions").json()] == [2, 1]
+    assert db_client.get("/api/data-queries/recent_articles/versions/1").json()["document"]["select"] == [
+        "id", "title", "source"]
+    assert db_client.get("/api/data-queries/recent_articles").json()["version"] == 2
+    assert db_client.get("/api/data-queries").json()[0] | {"updated_at": None} == {
+        "name": "recent_articles", "hidden_by_built_in_tool": False, "description": RECENT["description"],
+        "dataset": "articles", "latest_version": 2, "author": "local", "updated_at": None}
+    assert db_client.get("/api/data-queries/recent_articles/versions/3").json()["detail"]["errors"] == [
+        "Data query 'recent_articles' has no version 3; the latest is version 2."]
+    assert db_client.get("/api/data-queries/nope/versions/1").json()["detail"]["errors"] == [
+        "Data query 'nope' not found."]
+
+
+def test_a_built_in_tools_name_is_refused(db_client, db_session):
+    refused = db_client.put("/api/data-queries/article_stats", json=RECENT)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["errors"] == [
+        "name: 'article_stats' is the name of a tool built into the platform; choose another"]
+    assert db_client.get("/api/data-queries").json() == []
+
+
+def test_an_invalid_query_is_refused_with_every_problem(db_client, db_session):
+    refused = db_client.put("/api/data-queries/recent_articles", json={
+        **RECENT, "select": ["content_text", "title"], "order_by": [{"field": "body"}], "limit": 0})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["errors"] == ["limit: Input should be greater than or equal to 1"]
+    refused = db_client.put("/api/data-queries/recent_articles", json={
+        **RECENT, "select": ["content_text", "title"], "order_by": [{"field": "body"}]})
+    fields = "id, title, url, source, source_name, published_at, fetched_at, word_count"
+    assert refused.json()["detail"]["errors"] == [
+        f"select.0: no field 'content_text' in dataset 'articles'; available: {fields}",
+        f"order_by.0.field: no field 'body' in dataset 'articles'; available: {fields}"]
+    assert db_client.get("/api/data-queries/recent_articles").status_code == 404
+
+
+def test_the_name_in_the_document_must_match_the_url(db_client, db_session):
+    refused = db_client.put("/api/data-queries/recent_articles", json={**RECENT, "name": "other_name"})
+    assert refused.json()["detail"]["errors"] == ["name: must be 'recent_articles', as in the URL"]
+
+
+def test_a_workflow_referring_to_a_column_the_query_does_not_return_is_refused(db_client, db_session):
+    db_client.put("/api/data-queries/recent_articles", json=RECENT)
+    wrong = {**READ_BACK, "steps": [READ_BACK["steps"][0], {**READ_BACK["steps"][1], "input": {
+        "article_id": "$steps.recent.output.rows.0.missing"}}]}
+
+    refused = db_client.put("/api/workflows/recent-read-back", json=wrong)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["errors"] == [
+        "steps.1.input.article_id: no field 'missing' in the output of step 'recent'"]
+
+
+def test_an_aggregate_cannot_take_a_reserved_name(db_client, db_session):
+    refused = db_client.put("/api/data-queries/counts", json={
+        "description": "x", "dataset": "articles", "aggregates": [{"name": "json", "fn": "count"}]})
+    assert refused.json()["detail"]["errors"] == ["aggregates.0.name: 'json' is reserved; choose another name"]
+
+
+def test_a_concurrent_save_of_the_same_version_is_a_conflict(db_client, db_session, monkeypatch):
+    from app.workflows import saved_queries
+
+    db_client.put("/api/data-queries/recent_articles", json=RECENT)
+    monkeypatch.setattr(saved_queries, "latest_query", lambda session, name: None)  # as if read before that save
+
+    conflict = db_client.put("/api/data-queries/recent_articles", json={**RECENT, "select": ["id"]})
+
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["errors"] == [
+        "'recent_articles' was saved by someone else at the same time. Save again."]
+
+
+def test_a_built_in_tool_that_takes_a_saved_name_wins_and_the_query_says_so(db_client, db_session, caplog):
+    from workflow_engine import Tool
+
+    db_client.put("/api/data-queries/recent_articles", json=RECENT)
+    registry = db_client.app.state.workflow_registry
+    built_in = registry.get("get_article")
+    registry.register(Tool("recent_articles", "Now built in.", built_in.input_model, built_in.output_model,
+                           built_in.run))
+
+    assert registry.get("recent_articles").description == "Now built in."
+    assert [tool.description for tool in registry if tool.name == "recent_articles"] == ["Now built in."]
+    assert "hidden by the built-in tool" in caplog.text
+    assert db_client.get("/api/data-queries").json()[0]["hidden_by_built_in_tool"] is True
+    assert db_client.get("/api/data-queries/recent_articles").json()["hidden_by_built_in_tool"] is True
+
+
+def test_a_saved_query_that_can_no_longer_be_served_never_breaks_the_tool_list(db_client, db_session, monkeypatch,
+                                                                              caplog):
+    from app.workflows import saved_queries
+
+    db_client.put("/api/data-queries/recent_articles", json=RECENT)
+
+    def broken(query):
+        raise TypeError("a dataset changed")
+
+    monkeypatch.setattr(saved_queries, "output_model", broken)
+    db_client.app.state.workflow_registry._built.clear()
+
+    tools = [tool["name"] for tool in db_client.get("/api/tools").json()]
+    assert "get_article" in tools and "recent_articles" not in tools
+    assert "can't be served" in caplog.text
