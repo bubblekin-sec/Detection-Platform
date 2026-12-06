@@ -6,7 +6,7 @@ daily report workflow) was built on 2026-12-05 up to the save: the drafted workf
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
 2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
-built, see their notes; 6.7 (the paid trial) waits for the owner.
+built, see their notes; 6.7 (the paid trial) ran the same day, see its notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -362,6 +362,20 @@ Definitions for the report, agreed with decision 10:
   version; the ask-or-draft rule names `draft_data_query`; the format text says aggregates need no `group_by`;
   `register_query_draft_tools` takes the engine's `author_of_run` hook. For 6.7, watch whether the decision-10
   request goes to `article_stats` or a counts-only query.
+- **6.7, the paid trial** (2026-12-06, decision 18). Real model through the compose stack (rebuilt from 8273dbb; the
+  `assistant` skill `PUT` as version 6). Four messages, 158,507 tokens in all, each 12 to 21 s:
+
+  | # | Message | Outcome | Tokens |
+  | --- | --- | --- | --- |
+  | 1 | Per source, articles fetched in 24 h, high priority, and extracted (the decision-10 report) | No draft: it found the saved `daily-article-stats` workflow (`article_stats`, 07:00 UTC) and offered changes. Right: reuse over a duplicate query. | 62,893 |
+  | 2 | Rule review backlog per source and status, rules drafted in 7 days | `data_query` draft `rule_review_backlog_by_source`, valid first time (`group_by` source and status, `count`); the reply says why statuses are rows, not columns, and what it chose. Saved by the owner in the editor. | 22,774 |
+  | 3 | Articles mentioning "ransomware" in their text this week, per source | `tool_request` `article_text_term_counts`: says why neither a query nor `article_stats` can, assumptions stated, nothing drafted on it. Its description gives `hours` a default of 168 that its schema doesn't carry. | 36,720 |
+  | 4 | A weekday 08:00 UTC workflow running that query and summarising it "for the team" | Asked two questions, no draft: schedules are daily (no weekdays), and nothing posts messages, so is a run's output enough or is a posting tool needed. It found the saved query listed as a tool and said a summary skill comes first. | 36,120 |
+
+  Every message took the right path: reuse, query, tool request, question. Stopped after four, before the
+  follow-up's skill and workflow drafts (two more exchanges and a save), to stay within "about three".
+  Not shown: a workflow drafted around a saved query by a real model (the engine path is tested with fakes).
+  Product gaps it surfaced: weekday schedules, and a tool to post a run's output.
   From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
   aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
   stored document as parsed, so a 6.3 document without `profile` still matches an identical save.
