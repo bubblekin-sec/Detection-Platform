@@ -16,8 +16,8 @@ export type Route =
   | { page: 'assistant' }
   | { page: 'tool-request'; id: number } // a draft of kind tool_request
   | { page: 'data-query'; name: string; version: number | null } // ?view=overview|json|history
-  | { page: 'data-query-edit'; name: string } // ?from=<version>
-  | { page: 'data-query-new' }
+  | { page: 'data-query-edit'; name: string } // ?from=<version> or ?draft=<id>
+  | { page: 'data-query-new' } // ?draft=<id>
   | { page: 'not-found' }
 
 const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }

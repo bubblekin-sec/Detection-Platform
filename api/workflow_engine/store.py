@@ -120,7 +120,7 @@ class StepResult(EngineBase):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-TOOL_REQUEST = "tool_request"  # a Draft.kind beside "workflow" and "skill"
+TOOL_REQUEST = "tool_request"  # a Draft.kind beside "workflow" and "skill"; a host may add kinds of its own
 
 
 class Draft(EngineBase):
@@ -128,7 +128,8 @@ class Draft(EngineBase):
     never a version: a person opens it in the editor and saving it there creates the version. A tool request
     (`kind` "tool_request", assistant_tools.request_tool) is the specification of a tool nobody has registered: `slug`
     and `name` hold the tool's name, `document` the spec, `base_version` is always NULL, and it never becomes anything
-    here; a developer builds the tool in code."""
+    here; a developer builds the tool in code. A host may store drafts of its own kinds here too; the engine never
+    interprets them (PORTING.md, "Assistant tools")."""
 
     __tablename__ = "wf_drafts"
 

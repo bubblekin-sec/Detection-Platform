@@ -5,7 +5,8 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
 2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
-and `detection_rules`) and 6.5 (the library's data query pages and editor) are built, see their notes.
+and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
+built, see their notes; 6.7 (the paid trial) waits for the owner.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -342,6 +343,25 @@ Definitions for the report, agreed with decision 10:
   `priority_threshold`. Left: `GET /api/tools` reads the saved queries twice (a save between the reads can pair a
   schema with the next version number; cosmetic); no UI test pins a late answer, Try again or the leave guard; no
   browser check was run.
+- **6.6, the assistant drafts queries** (2026-12-06). Host tools in `app/workflows/query_drafts.py`, registered by
+  `build_registry` for agents: `list_datasets` (each dataset's fields, typed and described, with `untrusted` and
+  `profile` flags; the filter ops, aggregates and document format) and `draft_data_query` (checks as saving would,
+  `check_data_query`, refusing with every problem; stores a `data_query` row in `wf_drafts` with the latest saved
+  version as `base_version`). The seeded `assistant` skill lists both, and its instructions add the rule: counts,
+  lists or totals from one dataset with filters, grouping and the listed aggregates are a data query; article text,
+  another system, a write or other arithmetic is a tool request; a workflow that needs a new query takes two
+  exchanges, as one that needs a new skill does. `GET /api/drafts` reports a query draft's latest saved version.
+  UI: the transcript lists it as "Data query" and opens `/library/new/data-query?draft=ID` (or the edit route once
+  saved; a new-query draft saved since redirects there); `DraftBanner` is shared with `DefinitionEditor`. PORTING.md
+  and the handoff now say `wf_drafts.kind` is open to host kinds (the 6.3 deferral). Existing databases need the
+  skill `PUT` to `/api/skills/assistant` (seeding never adds a version). Scripted-model tests only; the real model's
+  choice between a query and a tool request is 6.7's question.
+  From review: the prompt's example of a query is a count, never a share (a percentage is arithmetic, and
+  `article_stats` already gives the daily report's); `list_datasets` also returns the saved queries' documents, so
+  an edit starts from the saved one, and a draft under a saved name says in its result that it replaces that
+  version; the ask-or-draft rule names `draft_data_query`; the format text says aggregates need no `group_by`;
+  `register_query_draft_tools` takes the engine's `author_of_run` hook. For 6.7, watch whether the decision-10
+  request goes to `article_stats` or a counts-only query.
   From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
   aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
   stored document as parsed, so a 6.3 document without `profile` still matches an identical save.

@@ -13,7 +13,7 @@ import {
   type WorkflowRunStatus,
 } from '../api'
 import { formatNumber, plural } from '../format'
-import { definitionHref, followLink } from '../routes'
+import { dataQueryHref, definitionHref, followLink } from '../routes'
 import { NoWorker, WorkerBanners } from '../RunSections'
 import { AgentCalls } from './AgentCalls'
 import { duration, isRunActive } from './coverage'
@@ -54,9 +54,14 @@ function loadEntries(): Entry[] {
   }
 }
 
-/** Where a draft opens: a tool request's own page, the editor of the saved definition it changes, or a new one. */
+/** Where a draft opens: a tool request's own page, the editor of the saved definition or query it changes, or a new one. */
 function draftHref(draft: Draft): string {
   if (draft.kind === 'tool_request') return `/library/tool-requests/${draft.id}`
+  if (draft.kind === 'data_query') {
+    return draft.latest_version === null
+      ? `/library/new/data-query?draft=${draft.id}`
+      : `${dataQueryHref(draft.slug)}/edit?draft=${draft.id}`
+  }
   return draft.latest_version === null
     ? `/library/new/${draft.kind}?draft=${draft.id}`
     : `/library/${draft.kind}s/${draft.slug}/edit?draft=${draft.id}`
@@ -457,6 +462,12 @@ function ReplyBody({
   )
 }
 
+const DRAFT_KIND_TEXT: Record<Exclude<Draft['kind'], 'tool_request'>, string> = {
+  workflow: 'Workflow',
+  skill: 'Skill',
+  data_query: 'Data query',
+}
+
 function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnchorElement>, href: string) => void }) {
   const href = draftHref(draft)
   if (draft.kind === 'tool_request') {
@@ -486,7 +497,8 @@ function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnch
     )
   else if (base === null) status = <span className="warning">New when drafted; v{latest} saved since</span>
   else {
-    const versionHref = definitionHref(draft.kind, draft.slug, { version: base })
+    const versionHref =
+      draft.kind === 'data_query' ? dataQueryHref(draft.slug, { version: base }) : definitionHref(draft.kind, draft.slug, { version: base })
     status = (
       <span>
         Edits{' '}
@@ -500,8 +512,15 @@ function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnch
     <li className="draft-row">
       <div>
         <p>
-          <span className="muted">{draft.kind === 'skill' ? 'Skill' : 'Workflow'}</span> <strong>{draft.name}</strong>{' '}
-          <code className="muted">{draft.slug}</code> · {status}
+          <span className="muted">{DRAFT_KIND_TEXT[draft.kind]}</span>{' '}
+          {draft.kind === 'data_query' ? (
+            <code>{draft.slug}</code>
+          ) : (
+            <>
+              <strong>{draft.name}</strong> <code className="muted">{draft.slug}</code>
+            </>
+          )}{' '}
+          · {status}
         </p>
         {draft.note && <p className="muted small">{draft.note}</p>}
       </div>

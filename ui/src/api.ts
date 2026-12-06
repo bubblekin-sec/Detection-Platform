@@ -544,8 +544,9 @@ export interface AssistantTurn {
 }
 
 /** A definition the assistant saved for a person to review; it becomes a version only when saved in the editor. */
-/** What the assistant proposed: a definition to save in the editor, or the spec of a tool for a developer to build. */
-export type DraftKind = DefinitionKind | 'tool_request'
+/** What the assistant proposed: a definition or data query to save in its editor, or the spec of a tool for a developer
+ * to build. */
+export type DraftKind = DefinitionKind | 'tool_request' | 'data_query'
 
 export interface Draft {
   id: number

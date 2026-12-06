@@ -313,6 +313,14 @@ until then validation refuses the name like any unknown tool. The host shows a r
 definition, and the editor must not open it), which needs a route that reads one draft; the table needs no change,
 since `kind` has no check constraint (`store.TOOL_REQUEST`, written only by `store.add_tool_request`).
 
+`wf_drafts.kind` is open to a host's own kinds: the engine writes `workflow`, `skill` and `tool_request`, reads drafts
+only by id and by run (`get_draft`, `drafts_for_run`), and never interprets another kind. A host that adds assistant
+tools of its own may store their proposals there, writing `Draft` rows itself with its own `kind`, `slug` and
+`base_version` (the latest version of whatever the draft would replace), so they share the run's draft list and the
+same rule: nothing becomes usable until a person saves it in the host's editor. The source repository's data query
+drafts are the example (`app/workflows/query_drafts.py`, kind `data_query`, tools `list_datasets` and
+`draft_data_query`, opened in its data query editor); a port without data queries has none.
+
 `request_tool` refuses, naming every problem at once so the model can correct them in one call: a `name` that is
 registered; a `considered` entry that names no registered tool; a schema outside the skill subset or one pydantic
 cannot build; an `example` side that does not match its schema; and a document over 20,000 characters

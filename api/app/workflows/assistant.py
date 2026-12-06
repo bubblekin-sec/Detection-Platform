@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
+from app.workflows.query_drafts import DATA_QUERY_DRAFT
 from app.workflows.router import WorkflowRunOut, _not_found, queue_version
+from app.workflows.saved_queries import latest_query
 from workflow_engine.assistant_tools import assistant_tool_specs
 from workflow_engine.store import Draft, drafts_for_run, get_draft, latest_version
 
@@ -48,7 +50,10 @@ class DraftOut(BaseModel):
 
 
 def _draft_out(session: Session, draft: Draft) -> DraftOut:
-    latest = latest_version(session, draft.kind, draft.slug)
+    if draft.kind == DATA_QUERY_DRAFT:  # this host's kind: its versions are saved queries, not definitions
+        latest = latest_query(session, draft.slug)
+    else:
+        latest = latest_version(session, draft.kind, draft.slug)
     return DraftOut(id=draft.id, kind=draft.kind, slug=draft.slug, name=draft.name, note=draft.note,
                     author=draft.author, base_version=draft.base_version, run_id=draft.run_id, created_at=draft.created_at, document=draft.document,
                     latest_version=latest.version if latest else None)

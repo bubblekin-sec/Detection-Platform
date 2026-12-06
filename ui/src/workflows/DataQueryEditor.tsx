@@ -5,12 +5,15 @@ import {
   checkDataQuery,
   describeError,
   getDataQuery,
+  getDraft,
   listDataQueryVersions,
   saveDataQuery,
   type DataQueryExplanation,
+  type Draft,
 } from '../api'
 import { dataQueryHref, setLeaveGuard } from '../routes'
 import { splitError, type Notice } from './definitions'
+import { DraftBanner } from './DraftBanner'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 import { QueryExplanation } from './QueryExplanation'
 
@@ -28,9 +31,28 @@ const TEMPLATE = {
 const CHECK_DELAY_MS = 400
 
 interface Loaded {
-  text: string
+  text: string // the saved text the edit starts from ('' for a new query); a draft's text differs from it
+  shown: string // what the editor opens with: that text, the template, or the draft
   from: number | null // the version the edit started from; null for a new query
   latest: number | null
+  draft?: Draft
+}
+
+async function loadBase(name: string | null, from: number | null): Promise<Loaded> {
+  if (name === null) return { text: '', shown: JSON.stringify(TEMPLATE, null, 2), from: null, latest: null }
+  const [found, versions] = await Promise.all([getDataQuery(name, from ?? undefined), listDataQueryVersions(name)])
+  const text = JSON.stringify(found.document, null, 2)
+  return { text, shown: text, from: found.version, latest: versions[0]?.version ?? found.version }
+}
+
+/** An assistant draft over the latest version of its query (or none, for a new one). */
+async function loadDraft(name: string | null, id: number): Promise<Loaded> {
+  const draft = await getDraft(id)
+  if (draft.kind !== 'data_query' || (name !== null && draft.slug !== name)) {
+    throw new Error(`draft #${id} is the ${draft.kind.replace('_', ' ')} '${draft.slug}', not this data query.`)
+  }
+  if (name === null && draft.latest_version !== null) return { text: '', shown: '', from: null, latest: null, draft }
+  return { ...(await loadBase(name, null)), shown: JSON.stringify(draft.document, null, 2), draft }
 }
 
 interface Problem {
@@ -70,15 +92,19 @@ function prepare(text: string, name: string | null): { document: Record<string, 
 export function DataQueryEditor({
   name,
   from,
+  draft = null,
   onSaved,
   onCancel,
   onNavigate,
+  onRedirect = onCancel,
 }: {
   name: string | null // null: a new query, named by the name in its document
   from: number | null
+  draft?: number | null // an assistant draft to open (?draft=)
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
   onNavigate: (href: string) => void
+  onRedirect?: (href: string) => void // replaces this page in the history (a draft of a query saved since)
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -93,27 +119,30 @@ export function DataQueryEditor({
   const problemsHeading = useRef<HTMLHeadingElement>(null)
   const label = name ?? 'the new data query'
 
+  // The latest callback, without reloading when the parent re-renders.
+  const redirect = useRef(onRedirect)
+  useEffect(() => {
+    redirect.current = onRedirect
+  })
+
   useEffect(() => {
     let current = true
-    const load: Promise<Loaded> =
-      name === null
-        ? Promise.resolve({ text: JSON.stringify(TEMPLATE, null, 2), from: null, latest: null })
-        : Promise.all([getDataQuery(name, from ?? undefined), listDataQueryVersions(name)]).then(([found, versions]) => ({
-            text: JSON.stringify(found.document, null, 2),
-            from: found.version,
-            latest: versions[0]?.version ?? found.version,
-          }))
-    load
+    ;(draft !== null ? loadDraft(name, draft) : loadBase(name, from))
       .then((result) => {
         if (!current) return
+        if (result.draft && name === null && result.draft.latest_version !== null) {
+          // Saved since the assistant drafted it: edit it over that version instead.
+          redirect.current(`${dataQueryHref(result.draft.slug)}/edit?draft=${result.draft.id}`)
+          return
+        }
         setLoaded(result)
-        setText(result.text)
+        setText(result.shown)
       })
-      .catch((error) => current && setLoadError(describeError(error)))
+      .catch((error) => current && setLoadError(error instanceof Error && !(error instanceof ApiError) ? error.message : describeError(error)))
     return () => {
       current = false
     }
-  }, [name, from])
+  }, [name, from, draft])
 
   // Check the text once typing stops; a response for older text is dropped.
   const prepared = loaded ? prepare(text, name) : null
@@ -143,18 +172,20 @@ export function DataQueryEditor({
       ? checked.check
       : { state: 'checking' }
 
-  const dirty = loaded !== null && text !== loaded.text
+  // A draft is unsaved work from the start; otherwise the edit is, once it differs from what the editor opened with.
+  const dirty = loaded !== null && (loaded.draft !== undefined || text !== loaded.shown)
 
   useEffect(() => {
     if (!dirty) return
-    setLeaveGuard(() => window.confirm(`Discard your unsaved edit of ${label}?`))
+    const question = draft !== null ? `Leave without saving draft #${draft}?` : `Discard your unsaved edit of ${label}?`
+    setLeaveGuard(() => window.confirm(question))
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', onUnload)
     return () => {
       setLeaveGuard(null)
       window.removeEventListener('beforeunload', onUnload)
     }
-  }, [dirty, label])
+  }, [dirty, label, draft])
 
   // Focus moves to the problems only after a save is refused, never while the check follows typing.
   useEffect(() => {
@@ -215,13 +246,14 @@ export function DataQueryEditor({
     }
   }
 
-  const backHref = name ? dataQueryHref(name, { version: from }) : '/library'
+  const backHref = draft !== null ? '/library/assistant' : name ? dataQueryHref(name, { version: from }) : '/library'
   if (loadError) {
     return (
       <article className="page">
         <h1>Editing {label}</h1>
         <p className="banner banner-error" role="alert">
-          Could not load {label}: {loadError}
+          {draft !== null ? `Draft #${draft} could not be loaded: ` : `Could not load ${label}: `}
+          {loadError}
         </p>
       </article>
     )
@@ -269,7 +301,9 @@ export function DataQueryEditor({
         <div>
           <h1>{name ? <>Editing <code>{name}</code></> : 'New data query'}</h1>
           <p className="muted small">
-            {name
+            {loaded.draft
+              ? 'An assistant draft: see below what it changes.'
+              : name
               ? `From version ${loaded.from}. Saving makes version ${(existing ?? 0) + 1}; earlier versions never change.`
               : 'Saving makes version 1 of the name in the document.'}
           </p>
@@ -284,7 +318,15 @@ export function DataQueryEditor({
         </div>
       </header>
       {name !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
-      {fromOlder && (
+      {loaded.draft && (
+        <DraftBanner
+          noun="data query"
+          draft={loaded.draft}
+          latest={loaded.latest}
+          versionHref={(version) => dataQueryHref(loaded.draft!.slug, { version })}
+        />
+      )}
+      {fromOlder && !loaded.draft && (
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>

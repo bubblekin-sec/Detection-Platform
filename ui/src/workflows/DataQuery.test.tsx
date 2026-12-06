@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../App'
-import type { DataQueryExplanation, DataQueryVersion } from '../api'
+import type { DataQueryExplanation, DataQueryVersion, Draft } from '../api'
 import { fakeApi } from '../test/fakeApi'
+import { AssistantPage } from './AssistantPage'
 
 afterEach(() => {
   window.history.pushState(null, '', '/')
@@ -186,5 +187,103 @@ describe('Data query editor', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByText(/Saved as version 4\..*Version 3 was saved by someone else after you opened version 2/)).toBeInTheDocument()
+  })
+})
+
+describe('A data query draft', () => {
+  const draft: Draft = {
+    id: 21, kind: 'data_query', slug: 'recent_rules', name: 'recent_rules', note: 'Counts the rules drafted lately.',
+    author: 'local', run_id: 42, created_at: '2026-12-06T10:00:00Z', document, base_version: null, latest_version: null,
+  }
+
+  it('is listed under the assistant reply and opens in the data query editor', async () => {
+    fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 0, running: 0, orphaned: 0 } }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: { id: 42, status: 'queued', steps: [] } }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: {
+        id: 42, workflow: 'assistant', workflow_version: 1, status: 'succeeded', input: {}, queued_at: '2026-12-06T10:00:00Z',
+        started_at: '2026-12-06T10:00:00Z', finished_at: '2026-12-06T10:00:09Z', current_step: 'reply', tokens_used: 9000,
+        token_budget: 60000, error: null, rerun_of: null, skill_versions: {}, started_by: 'local', cancel_requested: false,
+        steps: [{ step_id: 'reply', item_key: '', status: 'succeeded', output: { reply: 'Drafted recent_rules.', needs_answer: false },
+          error: null, tokens_used: 9000, model: 'claude', reused_from: null, started_at: null, finished_at: null, trace: null }],
+      } }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [draft] }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={() => {}} pollMs={5} />)
+
+    await user.type(screen.getByLabelText('Message'), 'Rules drafted lately')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    const drafts = await screen.findByRole('region', { name: 'Drafts' })
+    expect(within(drafts).getByText('Data query')).toBeInTheDocument()
+    expect(within(drafts).getByRole('link', { name: 'Open in editor' })).toHaveAttribute('href', '/library/new/data-query?draft=21')
+  })
+
+  it('opens beside what saving approves, unsaved until saved', async () => {
+    const api = fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/21': () => ({ status: 200, body: draft }),
+      'POST /api/data-queries/recent_rules/validate': () => ({ status: 200, body: { errors: [], explanation: explanation(null) } }),
+      'GET /api/data-queries/recent_rules': () => ({ status: 404, body: { detail: { errors: ['not found'] } } }),
+      'PUT /api/data-queries/recent_rules': () => ({ status: 201, body: saved(1) }),
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const user = userEvent.setup()
+    open('/library/new/data-query?draft=21')
+
+    expect(await screen.findByText(/Draft #21 from the library assistant\. Not saved yet/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Data query (JSON)')).toHaveValue(JSON.stringify(document, null, 2))
+    const panel = screen.getByRole('region', { name: 'What saving approves' })
+    expect(await within(panel).findByText(/Returns 1 untrusted field: title/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    expect(confirm).toHaveBeenCalledWith('Leave without saving draft #21?')
+    expect(window.location.pathname).toBe('/library/new/data-query')
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.calls.some((call) => call.route === 'PUT /api/data-queries/recent_rules')).toBe(true))
+  })
+
+  it('opens over the version saved since it was drafted', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/21': () => ({ status: 200, body: { ...draft, latest_version: 2 } }),
+      'GET /api/data-queries/recent_rules': () => ({ status: 200, body: saved(2) }),
+      'GET /api/data-queries/recent_rules/versions': () => ({ status: 200, body: versions }),
+      'POST /api/data-queries/recent_rules/validate': () => ({ status: 200, body: { errors: [], explanation: explanation(2) } }),
+    })
+    open('/library/new/data-query?draft=21')
+
+    expect(await screen.findByText(/This data query was new when the draft was made/)).toBeInTheDocument()
+    expect(window.location.pathname + window.location.search).toBe('/library/data-queries/recent_rules/edit?draft=21')
+    expect(screen.getByLabelText('Data query (JSON)')).toHaveValue(JSON.stringify(document, null, 2))
+  })
+
+  it('can be saved over an identical version, which saves nothing', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/21': () => ({ status: 200, body: { ...draft, base_version: 2, latest_version: 2 } }),
+      'GET /api/data-queries/recent_rules': () => ({ status: 200, body: saved(2) }),
+      'GET /api/data-queries/recent_rules/versions': () => ({ status: 200, body: versions }),
+      'POST /api/data-queries/recent_rules/validate': () => ({ status: 200, body: { errors: [], explanation: explanation(2) } }),
+      'PUT /api/data-queries/recent_rules': () => ({ status: 200, body: saved(2) }),
+    })
+    open('/library/data-queries/recent_rules/edit?draft=21')
+
+    expect(await screen.findByText(/Draft #21 from the library assistant, made from version 2/)).toBeInTheDocument()
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(save).toBeEnabled()
+    await userEvent.setup().click(save)
+    expect(await screen.findByText('No changes: identical to version 2, so nothing was saved.')).toBeInTheDocument()
+  })
+
+  it('refuses a draft of another kind', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/22': () => ({ status: 200, body: { ...draft, id: 22, kind: 'skill', slug: 'summarise' } }),
+    })
+    open('/library/new/data-query?draft=22')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("draft #22 is the skill 'summarise', not this data query.")
   })
 })

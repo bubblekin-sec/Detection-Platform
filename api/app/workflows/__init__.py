@@ -4,13 +4,14 @@ The engine itself is `workflow_engine/` and knows nothing about this app. Everyt
 (the enterprise platform) writes its own version of; see docs/enterprise-handoff.md ("Porting the workflow engine").
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import literal, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.pipeline.workers import live_worker
+from app.workflows.query_drafts import register_query_draft_tools
 from app.workflows.saved_queries import SavedQueryRegistry
 from app.workflows.drafts import DraftSink, ReviewQueueSink, register_draft_tools
 from app.workflows.tools import register_tools
@@ -34,6 +35,7 @@ def build_registry(
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
     register_assistant_tools(registry, session_factory, caps(settings))  # read, check and draft definitions; never run
+    register_query_draft_tools(registry, session_factory, lambda: datetime.now(UTC))  # the assistant's query drafts
     return registry
 
 
