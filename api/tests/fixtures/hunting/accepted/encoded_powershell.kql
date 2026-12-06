@@ -1,0 +1,5 @@
+// tables: DeviceProcessEvents
+DeviceProcessEvents
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where ProcessCommandLine has_any ("-enc", "-EncodedCommand")
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName

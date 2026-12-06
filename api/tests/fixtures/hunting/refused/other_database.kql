@@ -1,0 +1,3 @@
+// refused: database(
+database("db").DeviceProcessEvents
+| take 5

@@ -1,0 +1,7 @@
+// tables: DeviceNetworkEvents
+let Common = dynamic([80, 443, 53]);
+DeviceNetworkEvents
+| where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+| where RemotePort !in (Common)
+| summarize Connections = count(), Devices = dcount(DeviceId) by RemotePort
+| top 20 by Connections desc

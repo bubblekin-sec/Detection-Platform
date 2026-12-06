@@ -1,0 +1,2 @@
+// refused: bracket-quoted name
+union AlertInfo, ['AnyTableNotInTheCatalog']

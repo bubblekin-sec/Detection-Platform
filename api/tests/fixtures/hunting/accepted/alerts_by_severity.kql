@@ -1,0 +1,4 @@
+// tables: AlertInfo
+AlertInfo
+| summarize Alerts = count() by Severity
+| order by Alerts desc

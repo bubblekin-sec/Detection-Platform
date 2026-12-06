@@ -1,0 +1,4 @@
+// refused: Unknown Defender XDR tables: saved_thing
+let Other = saved_thing;
+AlertInfo
+| join kind=inner Other on AlertId

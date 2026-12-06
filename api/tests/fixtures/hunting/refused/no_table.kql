@@ -1,0 +1,2 @@
+// refused: reads no Defender XDR table
+print "hello"

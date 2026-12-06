@@ -1,0 +1,4 @@
+// tables: DeviceProcessEvents, DeviceFileEvents
+union withsource=Source DeviceProcessEvents, (DeviceFileEvents | where FileSize > 2 * 1024)
+| where FileName =~ "rundll32.exe"
+| summarize Events = count() by Source, DeviceName

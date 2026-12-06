@@ -1,0 +1,5 @@
+// tables: DeviceFileEvents
+DeviceFileEvents
+| where ActionType == "FileCreated"
+| invoke FileProfile(SHA1, 500)
+| project Timestamp, DeviceName, FileName, SHA1

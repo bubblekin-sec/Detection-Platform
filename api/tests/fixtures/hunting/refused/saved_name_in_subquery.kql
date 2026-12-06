@@ -1,0 +1,3 @@
+// refused: Unknown Defender XDR tables: SavedThing
+AlertInfo
+| where AlertId in (SavedThing | project AlertId)

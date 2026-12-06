@@ -1,0 +1,3 @@
+// refused: unterminated string
+AlertInfo
+| where Title == "open

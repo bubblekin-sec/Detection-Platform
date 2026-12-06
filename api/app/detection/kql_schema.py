@@ -69,19 +69,25 @@ class SchemaCheck:
     unknown_columns: list[str] = field(default_factory=list)
 
     @property
-    def errors(self) -> list[str]:
+    def table_errors(self) -> list[str]:
         errors = []
         if not self.tables and not self.unknown_tables:
             errors.append("The query reads no Defender XDR table.")
         if self.unknown_tables:
             errors.append(f"Unknown Defender XDR tables: {', '.join(self.unknown_tables)}.")
+        return errors
+
+    @property
+    def errors(self) -> list[str]:
+        errors = self.table_errors
         if self.unknown_columns:
             read = ", ".join(self.tables) or "the tables read"
             errors.append(f"Columns not in {read}: {', '.join(self.unknown_columns)}.")
         return errors
 
 
-def _strip(kql: str) -> str:
+def strip(kql: str) -> str:
+    """The query with each string literal replaced by "" and each comment by a space, so only code is left."""
     return _STRINGS_AND_COMMENTS.sub(lambda match: " " if match.group(0).startswith("//") else '""', kql)
 
 
@@ -110,7 +116,7 @@ def _first_ident(text: str) -> str | None:
 
 
 def check_kql(kql: str) -> SchemaCheck:
-    code = _strip(kql)
+    code = strip(kql)
     lets = {match.group(1) for statement in code.split(";") if (match := _LET.match(statement))}
     references = _table_references(code, lets)
     tables = [name for name in references if name in TABLES]

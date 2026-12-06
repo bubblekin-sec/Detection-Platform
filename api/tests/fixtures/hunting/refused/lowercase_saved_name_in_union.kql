@@ -1,0 +1,2 @@
+// refused: Unknown Defender XDR tables: saved_thing
+union AlertInfo, saved_thing

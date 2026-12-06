@@ -1,0 +1,8 @@
+// tables: DeviceNetworkEvents, DeviceEvents
+// Single quotes, an obfuscated string, an escaped quote, // inside a string, an index and a dynamic list.
+DeviceNetworkEvents
+| where RemoteUrl startswith "https://example.net/" or RemoteUrl has 'cluster("x")'
+| where InitiatingProcessCommandLine has h"evaluate" or InitiatingProcessCommandLine has "say \"search\" now"
+| where RemotePort in (dynamic(["443", "8443"]))
+| join kind=inner (DeviceEvents | extend props = parse_json(AdditionalFields) | where props["find"] == "x" and AdditionalFields["Key"] == "y") on DeviceId
+| project Timestamp, DeviceName, RemoteUrl

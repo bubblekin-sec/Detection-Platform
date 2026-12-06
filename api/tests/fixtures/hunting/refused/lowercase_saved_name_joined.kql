@@ -1,0 +1,3 @@
+// refused: Unknown Defender XDR tables: saved_thing
+AlertInfo
+| join (saved_thing) on AlertId

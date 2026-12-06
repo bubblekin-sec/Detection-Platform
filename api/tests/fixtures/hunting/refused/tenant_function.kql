@@ -1,0 +1,3 @@
+// refused: SuspiciousLogons
+DeviceLogonEvents
+| where SuspiciousLogons(AccountName)

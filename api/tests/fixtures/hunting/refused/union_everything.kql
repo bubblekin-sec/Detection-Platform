@@ -1,0 +1,3 @@
+// refused: wildcard
+union withsource=T *
+| summarize count() by T

@@ -1,0 +1,3 @@
+// refused: without a final
+AlertInfo
+| take 5;

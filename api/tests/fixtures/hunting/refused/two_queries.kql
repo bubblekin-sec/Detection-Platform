@@ -1,0 +1,3 @@
+// refused: only let statements
+AlertInfo | take 5;
+AlertEvidence | take 5

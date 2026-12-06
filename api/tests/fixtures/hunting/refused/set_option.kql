@@ -1,0 +1,3 @@
+// refused: only let statements
+set notruncation;
+AlertInfo

@@ -1,0 +1,5 @@
+// tables: AlertInfo, AlertEvidence
+AlertInfo
+| where Severity == "High"
+| join kind=inner (AlertEvidence | where EntityType == "File") on AlertId
+| project Timestamp, AlertId, Title, FileName, SHA256, DeviceName

@@ -1,0 +1,3 @@
+// refused: externaldata
+externaldata(Line: string) [@"https://example.net/list.txt"]
+| join kind=inner (DeviceNetworkEvents) on $left.Line == $right.RemoteUrl

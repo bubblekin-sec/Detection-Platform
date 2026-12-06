@@ -1,0 +1,3 @@
+// refused: Unknown Defender XDR tables: DeviceDnsEvents
+DeviceDnsEvents
+| where QueryName has "example"

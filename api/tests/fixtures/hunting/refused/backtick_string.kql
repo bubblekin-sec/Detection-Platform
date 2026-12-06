@@ -1,0 +1,3 @@
+// refused: multi-line string
+AlertInfo
+| where Title == ```"``` or Title == "x"

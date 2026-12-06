@@ -1,0 +1,3 @@
+// refused: management command
+DeviceProcessEvents | take 1
+.drop table DeviceProcessEvents

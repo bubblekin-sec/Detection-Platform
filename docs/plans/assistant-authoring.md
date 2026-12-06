@@ -6,7 +6,9 @@ daily report workflow) was built on 2026-12-05 up to the save: the drafted workf
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
 2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
-built, see their notes; 6.7 (the paid trial) ran the same day, see its notes.
+built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
+the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and is built
+in the order of its sub-increments.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -47,6 +49,23 @@ Made by the project owner on 2026-12-06, from the increment 6 planning pass.
 | 16 | Model-written KQL and XQL against Defender XDR and XSIAM (alerts, their status) is wanted, as a second building block after the platform data query (increment 7). | The owner's goal is gathering information from the security platforms, not only this one. |
 | 17 | Every hunting query is reviewed and saved by a person before anything runs it; an agent never composes and runs one at run time. | Article text can steer a model; a live query against the tenant must not be shaped by it. |
 | 18 | A third paid trial of about three messages is approved, after increment 6.6. | The assistant's choice between a query and a tool request is only shown by a real model. |
+
+Made by the project owner on 2026-12-06, from the increment 7 planning pass.
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 19 | Defender XDR and XSIAM are both built here against test data we create: hunting tables, alerts with their status, and the platforms' detection rules. Connecting to a real tenant is done in the production environment after porting, not here. | There is no tenant access. The vendored Defender catalog's `AlertInfo` has no status column, so alert status and rules need their own synthetic data rather than a hunting table. This replaces the planner's advice to defer XSIAM. |
+| 20 | Saved hunting queries live in a new host table, `hunting_query_versions`, with routes under `/api/hunting-queries`, served by the same registry as saved data queries. | Increment 6's contract stays untouched, and the enterprise will want stricter authorisation on hunting saves. |
+| 21 | A saved hunting query is a fixed workflow step only; agents cannot call it. This departs from decision 15 for hunting queries. | An article-steered agent could otherwise choose when and how often the tenant is queried. Revisit after tenant use. |
+| 22 | An unknown column is an error in the assistant's draft and a warning in a person's save; an unknown table is an error in both. | The catalog snapshot is two years old; a person may know a newer column. |
+| 23 | No inputs at first; then typed scalars rendered as escaped `let` literals ahead of the reviewed body, never spliced into it. | The hunting API has no parameter binding, and a fixed step's input can be wired from a model step. |
+| 24 | The Defender client uses client credentials; managed identity is recorded as the enterprise preference. | Buildable against the fake now; managed identity is a second token function and needs no secret. |
+| 25 | The stand-ins are a fake security API in the repo and, opt-in, the Azure Data Explorer Kusto emulator (compose profile, about 2 GB) loaded with synthetic Defender tables, behind that fake. | Without the emulator no layer ever evaluates KQL. Production code keeps one client per platform and no local-only provider. |
+| 26 | Every call against a platform is recorded in a host table, `hunting_query_calls`, which also enforces `HUNTING_MAX_CALLS_PER_DAY` (default 50, 0 = off). Hunting is off unless configured. | Audit trail and quota guard. |
+| 27 | A fourth paid trial is approved after the assistant can draft hunting queries: about four messages (roughly 160,000 tokens), each saved draft then run on the emulator against a hand count. | Only a real model shows whether its KQL is right. |
+| 28 | `cli seed-demo` writes a synthetic platform dataset into the dev database under `demo-` slugs on inactive sources, from builders shared with the tests. | Manual trials of data queries otherwise depend on whatever the real feeds returned. |
+| 29 | The rule "all outbound HTTP goes through `app/sources/fetch.py`" gains one exception: the security platform clients in `app/hunting/`, built only by their factory and only by the worker. | The fetcher is GET-only, takes user URLs and refuses private addresses; these clients POST with a token to one host fixed in settings. |
+| 30 | What can only be checked with a tenant (API shapes, permissions, quotas, catalog drift, Defender's dialect limits, all of XSIAM) is listed in the handoff, with the query corpus as the first thing to run there. | See decision 19. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -128,12 +147,38 @@ Definitions for the report, agreed with decision 10:
       article text, another system, a write or other arithmetic is a tool request.
    7. *Paid trial* (decision 18): about three messages, one a query can answer, one that needs article text, one
       follow-up workflow.
-7. **Hunting queries against Defender XDR and XSIAM** (decision 16). Needs its own `plan-change` and
-   `check-portability` after increment 6. The assistant writes KQL or XQL; a person reviews and saves it as a tool
-   (decision 17), and the tool runs it read-only against the security platform's API with a row cap and a timeout.
-   It reuses increment 6's draft, review, save and registry path, and the Defender catalog check in
-   `app/detection/kql_schema.py`. Built and tested against a fake API until the enterprise supplies tenant access
-   and credentials; it gives the worker its first outbound route to a non-feed host.
+7. **Hunting queries against Defender XDR and XSIAM** (decision 16). Planned on 2026-12-06 (decisions 19 to 30).
+   The assistant writes KQL or XQL; a person reviews and saves it as a tool (decision 17), and a workflow's fixed
+   step runs it read-only against the security platform's API with a row cap, a lookback and a timeout. Everything
+   here runs against test data we create (decision 19); it gives the worker its first outbound route to a non-feed
+   host. A saved hunting query is a document: `name`, `description`, `platform`, `query`, `lookback_hours`
+   (required, sent as an API parameter), `input_schema`, optional `limit`. The text sent is the reviewed body plus
+   `| take N+1`; the output is `{query, version, platform, columns, rows, row_count, truncated, lookback_hours,
+   untrusted: true}`, with rows untyped. No engine change.
+   1. *Document, static checks, corpus.* `app/hunting/document.py` and `kql_check.py`: strict parsing; a size cap;
+      no dot commands; a denylist of constructs that reach outward or hide what is read (`externaldata`,
+      `evaluate`, `cluster(`, `database(`, `search`, `find`, wildcard tables and similar); no call to a
+      capitalised function that the query doesn't define, Defender's own apart; then the catalog check in `app/detection/kql_schema.py` (decision 22). A corpus of
+      accepted and refused queries under `api/tests/fixtures/hunting/`. No migration, network or settings.
+   2. *Saved hunting queries are tools, on a fake client.* `hunting_query_versions`, the routes with `/validate`
+      and its explanation, the registry's second source, `for_agents=False`, a disabled client for the API and CLI.
+   3. *The Graph client, the fake security API, the factory, the call log and cap* (decisions 24, 26, 29).
+      `check-portability`.
+   4. *Emulator profile, synthetic Defender tables, expected results for the corpus, and `seed-demo`* (decisions
+      25, 28).
+   5. *Alerts with status and the platforms' rules, on test data* (decision 19): synthetic Defender and XSIAM
+      alerts and detection rules served by the fake API, read through developer-built tools. Its tool shapes get
+      their own short planning pass.
+   6. *XSIAM:* `platform: "xsiam"`, a small synthetic dataset and field catalog for the XQL check, an XQL client
+      against the fake API, and corpus queries with canned results. A wrong XQL query can still pass locally; the
+      handoff says so.
+   7. *Typed inputs* (decision 23); escaping proven on the emulator.
+   8. *Library pages and editor* with "What saving approves": the platform, the exact text sent, tables and columns
+      read, lookback, caps, that it runs against the live tenant and uses quota, that every returned string may be
+      attacker-written, the callers, and that agents cannot call it. `design-ui`.
+   9. *The assistant drafts hunting queries:* a schema tool and `draft_hunting_query` (a `hunting_query` draft in
+      `wf_drafts`), and a prompt rule.
+   10. *Paid trial* (decision 27).
 8. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
    with secrets named by a developer. It would cover the VirusTotal case from increment 1's trial, and it gives the
    worker an outbound route, so it needs its own decision and `check-portability`.
@@ -379,3 +424,31 @@ Definitions for the report, agreed with decision 10:
   From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
   aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
   stored document as parsed, so a 6.3 document without `profile` still matches an identical save.
+
+## Increment 7 notes
+
+- **7.1, the document, static checks and corpus** (2026-12-06). `app/hunting/document.py` (`check_hunting_query`:
+  strict parsing, `lookback_hours` required and at most 720 until a setting replaces the constant in 7.3, no inputs,
+  `xsiam` named as not available yet; returns the tables and columns read and the reviewer's warnings) and
+  `kql_check.py` (`check_hunting_kql`). The checks work on the text with strings and comments removed: one query
+  with only `let` statements before it and no final `;`; no statement starting with `.`; no `externaldata`,
+  `external_table`, `evaluate`, `materialized_view`, `stored_query_result`, `search` or `find`; no `cluster(`,
+  `database(`, `workspace(`, `app(`, `adx(`, `arg(` or `table(`; no wildcard in `union`; no call to a capitalised
+  function that is not let-defined or one of Defender's own (`FileProfile`, `DeviceFromIP`, `AssignedIPAddresses`,
+  `SeenBy`, from memory of the docs); then unknown or missing tables from `check_kql`. Multi-line strings and
+  unterminated quotes are refused first, because the stripping can't be trusted past them. `kql_schema.py` gained a
+  public `strip` and `SchemaCheck.table_errors`; the pipeline's behaviour is unchanged. The corpus is 9 accepted and
+  33 refused queries under `api/tests/fixtures/hunting/`.
+  From review (every evasion it found is now a refused corpus query or a test): a control or invisible character
+  other than a newline or tab is refused, because Kusto ends a comment at a bare carriage return and a viewer may
+  not, and so is a non-ASCII character outside a string; a bracket-quoted name (`['name']`) is refused unless it
+  indexes a value or sits in a `dynamic(...)` literal; `union` operands are walked with bracket depth, so a wildcard
+  after a parenthesised operand is caught and multiplication inside one is not a wildcard; a name opening a
+  statement, a `let` value or a subquery, joined, or a `union` operand is a table whatever its case, and an error
+  unless it is in the catalog or let-bound; a function call starting with `_` is refused like a capitalised one; a
+  let function's parameters are neither tables nor columns; `input_schema` must be exactly the empty object schema.
+  Left: a lowercase tenant function called with arguments passes as a built-in, as does a name used as a table
+  outside those positions; `evaluate` refuses the local plugins too (`bag_unpack`, `pivot`), the refusal people
+  will meet most, and an allowlist can follow; a column `FileProfile` adds (`GlobalPrevalence`) is reported as
+  unknown, a warning for a person; no syntax is checked until the emulator (7.4); the typed catalog is left to 7.4,
+  its first user. For 7.2: the row cap goes on a new line, or a query ending in a comment swallows it.

@@ -1,0 +1,3 @@
+// refused: '_GetWatchlist('
+AlertInfo
+| join (_GetWatchlist('x')) on AlertId

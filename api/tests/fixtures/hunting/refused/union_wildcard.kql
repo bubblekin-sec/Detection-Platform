@@ -1,0 +1,3 @@
+// refused: wildcard
+union Device*
+| where Timestamp > ago(1h)

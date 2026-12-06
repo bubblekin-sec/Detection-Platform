@@ -1,0 +1,6 @@
+// tables: DeviceProcessEvents
+// A command line that mentions externaldata or cluster("x") is only text; so is this comment: search, find, evaluate.
+DeviceProcessEvents
+| where ProcessCommandLine has "externaldata" or ProcessCommandLine has ".show tables; set x"
+| where ProcessCommandLine !has @"database(""x"")"
+| project Timestamp, DeviceName, ProcessCommandLine

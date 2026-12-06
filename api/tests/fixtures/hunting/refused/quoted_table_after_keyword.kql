@@ -1,0 +1,3 @@
+// refused: bracket-quoted name
+AlertInfo
+| join kind=inner['T'] on AlertId

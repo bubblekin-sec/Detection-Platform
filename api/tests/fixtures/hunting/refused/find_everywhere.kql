@@ -1,0 +1,2 @@
+// refused: find
+find where FileName == "a.exe"

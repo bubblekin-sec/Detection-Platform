@@ -1,0 +1,2 @@
+// refused: wildcard
+union (AlertInfo | take 1), Device*

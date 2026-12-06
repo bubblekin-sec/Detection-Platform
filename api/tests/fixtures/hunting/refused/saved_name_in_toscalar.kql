@@ -1,0 +1,3 @@
+// refused: Unknown Defender XDR tables: saved_thing
+AlertInfo
+| where Timestamp > toscalar(saved_thing | summarize max(Timestamp))

@@ -1,0 +1,3 @@
+// refused: bracket-quoted name
+AlertInfo
+| join (['Fn']("arg")) on AlertId
