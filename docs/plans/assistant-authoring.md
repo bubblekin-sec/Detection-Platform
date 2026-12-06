@@ -3,8 +3,8 @@
 Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
 2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
-and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) is next and
-needs a planning pass first.
+and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
+2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter) is built, see its notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -33,6 +33,18 @@ Made by the project owner on 2026-12-05.
 | 9 | The assistant may draft a declarative tool built from developer-made building blocks, which a person reviews and saves like a skill draft. The first building block is a read-only data query (increment 6). This narrows decision 1's objection to declarative tools: the interpreter lives in this app, not in the portable engine, and a data query adds no outbound route. | Waiting on a developer for every report-style question is too slow for trying things out. A tool request stays the fallback for whatever a building block cannot express. |
 | 10 | The first use to prove end to end is a daily report: statistics on the articles sourced in the last 24 hours and the share of high-priority ones that were extracted. A developer builds its tool (increment 5) before any building block exists. | It is the request that first hit the tool gap (2026-12-05), and it exercises the tool request, the schedule trigger and the save warning together. |
 | 11 | A second paid trial is approved: about three assistant messages (roughly 100,000 tokens) and one run of the report. | `request_tool` has never been tried with a real model. |
+
+Made by the project owner on 2026-12-06, from the increment 6 planning pass.
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 12 | A data query over this platform's database is a structured document compiled from an allowlist, never SQL text. | No model writes SQL; article text cannot be named; it validates like a schema. |
+| 13 | Saved data queries live in a host table in `app/`, not in the engine's `wf_` tables. | Keeps the engine's definition format and tables unchanged, so porting is unaffected. |
+| 14 | Read-only access is a `NOLOGIN` reader role entered with `SET LOCAL ROLE`, not a second login. | No second secret to hold in Key Vault. |
+| 15 | No version pinning for data queries (a run uses the latest version and records it); they are callable by agent skills; no preview in the editor yet; `article_stats` stays code; defaults 200 rows and 5 s. | Pinning would change the engine on both databases; the rest are reversible defaults. |
+| 16 | Model-written KQL and XQL against Defender XDR and XSIAM (alerts, their status) is wanted, as a second building block after the platform data query (increment 7). | The owner's goal is gathering information from the security platforms, not only this one. |
+| 17 | Every hunting query is reviewed and saved by a person before anything runs it; an agent never composes and runs one at run time. | Article text can steer a model; a live query against the tenant must not be shaped by it. |
+| 18 | A third paid trial of about three messages is approved, after increment 6.6. | The assistant's choice between a query and a tool request is only shown by a real model. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -87,27 +99,40 @@ Definitions for the report, agreed with decision 10:
    - The request page for the filed request should now say a tool of that name is registered (if the names match).
    - Docs in the same commit: the tool in `CLAUDE.md`, and the trial in this file's notes. No engine change, so
      `PORTING.md` is untouched.
-6. **Data query tools the assistant can draft.** Agreed in outline (decision 9); the design is not settled, so start
-   with `plan-change`. What is fixed:
-   - A person saves a data query tool in the editor before any workflow can use it, as with a skill draft, and the
-     review shows what it reads.
-   - It only reads this platform's own data, through a read-only database role, with a row cap and a timeout.
-   - It reads an allowlist of datasets a developer defines (articles, scores, runs, rules). Article text is not in
-     any dataset, and titles and other fetched strings are untrusted wherever they are shown to a model.
-   - The interpreter and the datasets live in `app/workflows/`. The engine stays portable.
-   - The assistant must be able to tell "a data query can answer this" from "this needs a tool request".
-
-   For the planning pass to settle:
-   - Whether a query is structured (dataset, filters, grouping, aggregates, compiled with SQLAlchemy) or SQL text.
-     Structured is recommended: it validates like a schema, runs on PostgreSQL and SQL Server unchanged, and leaves
-     no SQL for a model to write.
-   - Where a saved data query tool is stored and how it becomes a registered tool: a new definition kind is a change
-     to the definition format and the `wf_` tables, which means `PORTING.md` and the handoff doc in the same commit;
-     a host-side table is not.
-   - Versioning, and whether a run pins the query version as it pins skill versions.
-   - What "What saving approves" shows for a data query draft.
-   - Whether increment 5's `article_stats` is then rewritten as a data query or kept as code.
-7. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
+6. **Data query tools the assistant can draft.** Planned on 2026-12-06 (decisions 12 to 18). A data query is a
+   structured JSON document: a dataset, an input schema in the skill schema subset, filters, either selected fields or
+   grouping with aggregates, an order and a limit. It is compiled with SQLAlchemy from the dataset's allowlisted
+   fields, so no model writes SQL and no field outside the allowlist (article text included) can be named.
+   1. *Interpreter on `articles`.* `app/workflows/data_queries.py` validates, compiles and runs a query document in a
+      read-only transaction with a statement timeout and a row cap (`DATA_QUERY_MAX_ROWS`,
+      `DATA_QUERY_TIMEOUT_SECONDS`); `app/workflows/datasets.py` defines the `articles` dataset (no article text).
+   2. *Reader role.* A migration creates the `NOLOGIN` role `data_query_reader` with column-level `SELECT` grants and
+      grants it to the migrating user; each query runs under `SET LOCAL ROLE`. `check-portability` (Azure: the
+      migrate identity needs `CREATEROLE`).
+   3. *Saved queries become tools.* A host table `data_query_versions` (immutable versions), routes under
+      `/api/data-queries`, and a `ToolRegistry` subclass in `app/workflows/` that serves the latest saved version of
+      each query as a tool to both API and worker without a restart. Code tools win a name clash; saving a code
+      tool's name is refused. The output records the version. `PORTING.md` and the handoff note that the engine reads
+      the registry only through `get` and iteration, and that `wf_drafts.kind` is open to host kinds.
+   4. *Profile-relative fields and more datasets.* `scored`, `high_priority`, `extracted` and `finished_run` on
+      `articles` (latest version of a named profile), then `pipeline_runs` and `detection_rules`. Checked against
+      `article_stats` on the same fixture.
+   5. *Editor and "What saving approves"* for a data query draft: the dataset, every field read (untrusted strings
+      flagged), "never reads article text", the filters, inputs, output columns, row cap, timeout and read-only role,
+      and who can call it. The explanation comes from a validate route, so the UI never re-implements the compiler.
+      `design-ui`.
+   6. *The assistant drafts queries:* host tools `list_datasets` and `draft_data_query` (a `data_query` draft in
+      `wf_drafts`), and a prompt rule: one dataset plus filters, grouping and the listed aggregates is a data query;
+      article text, another system, a write or other arithmetic is a tool request.
+   7. *Paid trial* (decision 18): about three messages, one a query can answer, one that needs article text, one
+      follow-up workflow.
+7. **Hunting queries against Defender XDR and XSIAM** (decision 16). Needs its own `plan-change` and
+   `check-portability` after increment 6. The assistant writes KQL or XQL; a person reviews and saves it as a tool
+   (decision 17), and the tool runs it read-only against the security platform's API with a row cap and a timeout.
+   It reuses increment 6's draft, review, save and registry path, and the Defender catalog check in
+   `app/detection/kql_schema.py`. Built and tested against a fake API until the enterprise supplies tenant access
+   and credentials; it gives the worker its first outbound route to a non-feed host.
+8. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
    with secrets named by a developer. It would cover the VirusTotal case from increment 1's trial, and it gives the
    worker an outbound route, so it needs its own decision and `check-portability`.
 
@@ -234,3 +259,13 @@ Definitions for the report, agreed with decision 10:
 - **Not done yet:** saving draft #6 in the editor (a person's step: opening it there should show the "switches it on"
   warning, and since 07:00 has passed it runs on the worker's next pass), then reading its first run and comparing
   it with the hand count for the same window. The request page and the warning have not been checked in a browser.
+
+## Increment 6 notes
+
+- **6.1, the interpreter** (2026-12-06). `validate_data_query` and `run_data_query` in
+  `api/app/workflows/data_queries.py`; the `articles` dataset in `datasets.py`. Choices the plan left open: inputs
+  are a JSON Schema in the skill subset and a filter may reference only a required input (`$input.<name>`); the
+  document is parsed strictly, so what a person reviews is exactly what runs; a date-time without an offset is UTC;
+  `truncated` means the platform cap cut the result, never the query's own `limit`; `read_only` refuses a session
+  that already has an open transaction, because PostgreSQL lets a transaction turn read-only after it has written.
+  Tests: `api/tests/test_data_queries.py`.

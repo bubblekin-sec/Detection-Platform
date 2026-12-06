@@ -1,0 +1,278 @@
+"""Data queries: structured, read-only queries over the allowlisted datasets in app/workflows/datasets.py.
+
+A query is a JSON document (docs/plans/assistant-authoring.md, increment 6): a dataset, an input schema in the skill
+schema subset, filters, then either selected fields or grouping with aggregates, an order and a limit. It is compiled
+here with SQLAlchemy from the dataset's fields only, so no model writes SQL and nothing outside a dataset can be named.
+It runs in a read-only transaction with a statement timeout, and returns at most DATA_QUERY_MAX_ROWS rows.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import ColumnElement, Interval, bindparam, distinct, func, select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.workflows.datasets import DATASETS, Dataset, FieldType
+from workflow_engine import Invalid, ToolError
+from workflow_engine.schemas import check_schema, model_from_schema
+from workflow_engine.validation import pydantic_errors
+
+NAME_PATTERN = r"^[a-z][a-z0-9_]{2,62}$"  # a tool name, as request_tool checks it
+MAX_WITHIN_HOURS = 24 * 366
+_COMPARISONS = {"eq", "ne", "lt", "lte", "gt", "gte"}
+_NUMERIC = {"integer", "number"}
+# Which input types may feed a field of each type.
+_INPUT_FITS: dict[FieldType, set[str]] = {
+    "integer": {"integer"}, "number": {"integer", "number"}, "string": {"string"}, "boolean": {"boolean"},
+    "datetime": {"string"},
+}
+
+
+class _Strict(BaseModel):
+    # strict: the document a person reviews means exactly what runs ("10" is not a number, "false" not a boolean)
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Filter(_Strict):
+    field: str
+    op: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "is_null", "within_hours"]
+    value: Any = None  # a literal, or "$input.<name>" for a required input
+
+
+class Aggregate(_Strict):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")
+    fn: Literal["count", "count_distinct", "sum", "avg", "min", "max"]
+    field: str | None = None  # count alone counts rows
+
+
+class Order(_Strict):
+    field: str
+    desc: bool = False
+
+
+class DataQuery(_Strict):
+    name: str = Field(pattern=NAME_PATTERN)
+    description: str = Field(min_length=1, max_length=2000)
+    dataset: str
+    input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+    where: list[Filter] = Field(default_factory=list, max_length=20)
+    select: list[str] = Field(default_factory=list, max_length=50)
+    group_by: list[str] = Field(default_factory=list, max_length=5)
+    aggregates: list[Aggregate] = Field(default_factory=list, max_length=20)
+    order_by: list[Order] = Field(default_factory=list, max_length=5)
+    limit: int | None = Field(None, ge=1)  # at most DATA_QUERY_MAX_ROWS apply whatever this says
+
+
+def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) -> DataQuery:
+    """The parsed query, or Invalid listing every problem as "path: message"."""
+    try:
+        query = DataQuery.model_validate(document)
+    except ValidationError as error:
+        raise Invalid(pydantic_errors(error)) from None
+    dataset = datasets.get(query.dataset)
+    if dataset is None:
+        raise Invalid([f"dataset: no dataset '{query.dataset}'; available: {', '.join(sorted(datasets))}"])
+    errors = check_schema(query.input_schema, "input_schema")
+    inputs = None if errors else _required_inputs(query.input_schema)  # None: references can't be checked
+
+    def known(name: str, path: str) -> bool:
+        if name in dataset.fields:
+            return True
+        errors.append(f"{path}: no field '{name}' in dataset '{dataset.name}'; available: {', '.join(dataset.fields)}")
+        return False
+
+    for index, item in enumerate(query.where):
+        if known(item.field, f"where.{index}.field"):
+            errors.extend(_filter_problems(item, dataset.fields[item.field].type, inputs, f"where.{index}.value"))
+    if query.select and (query.group_by or query.aggregates):
+        errors.append("select: give either select, or group_by and aggregates, not both")
+    elif not (query.select or query.group_by or query.aggregates):
+        errors.append("select: give select, or group_by and aggregates")
+    for index, name in enumerate(query.select):
+        known(name, f"select.{index}")
+    for index, name in enumerate(query.group_by):
+        known(name, f"group_by.{index}")
+    seen = set(query.group_by)
+    for index, aggregate in enumerate(query.aggregates):
+        path = f"aggregates.{index}"
+        if aggregate.name in seen:
+            errors.append(f"{path}.name: '{aggregate.name}' is already a column of the result")
+        seen.add(aggregate.name)
+        if aggregate.field is None:
+            if aggregate.fn != "count":
+                errors.append(f"{path}.field: {aggregate.fn} needs a field")
+        elif known(aggregate.field, f"{path}.field") and aggregate.fn in {"sum", "avg"} \
+                and dataset.fields[aggregate.field].type not in _NUMERIC:
+            errors.append(f"{path}.field: {aggregate.fn} needs a numeric field; '{aggregate.field}' is "
+                          f"{dataset.fields[aggregate.field].type}")
+    for index, order in enumerate(query.order_by):
+        if query.select:
+            known(order.field, f"order_by.{index}.field")
+        elif order.field not in seen:
+            errors.append(f"order_by.{index}.field: '{order.field}' is neither a grouped field nor an aggregate")
+    if errors:
+        raise Invalid(errors)
+    return query
+
+
+def _required_inputs(schema: dict[str, Any]) -> dict[str, str]:
+    required = set(schema.get("required", []))
+    return {name: node["type"] for name, node in schema.get("properties", {}).items() if name in required}
+
+
+def _filter_problems(item: Filter, kind: FieldType, inputs: dict[str, str] | None, path: str) -> list[str]:
+    if item.op == "is_null":
+        return [] if isinstance(item.value, bool) else [f"{path}: is_null takes true or false"]
+    if item.op == "within_hours" and kind != "datetime":
+        return [f"{path}: within_hours applies to a datetime field only"]
+    if _is_reference(item.value):
+        if item.op == "in":
+            return [f"{path}: in takes a list of values, not an input"]
+        if inputs is None:
+            return []
+        name = item.value.removeprefix("$input.")
+        if name not in inputs:
+            return [f"{path}: {item.value} is not a required input"]
+        wanted = _NUMERIC if item.op == "within_hours" else _INPUT_FITS[kind]
+        return [] if inputs[name] in wanted else [f"{path}: input '{name}' is {inputs[name]}; this needs "
+                                                  f"{' or '.join(sorted(wanted))}"]
+    if item.op == "within_hours":
+        ok = _is_number(item.value) and 0 < item.value <= MAX_WITHIN_HOURS
+        return [] if ok else [f"{path}: within_hours takes a number of hours from 0 to {MAX_WITHIN_HOURS}"]
+    if item.op == "in":
+        if not isinstance(item.value, list) or not 1 <= len(item.value) <= 100:
+            return [f"{path}: in takes a list of 1 to 100 values"]
+        return [problem for value in item.value for problem in _literal_problems(value, kind, path)][:1]
+    return _literal_problems(item.value, kind, path)
+
+
+def _is_reference(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("$input.")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _literal_problems(value: Any, kind: FieldType, path: str) -> list[str]:
+    fits = {
+        "integer": isinstance(value, int) and not isinstance(value, bool),
+        "number": _is_number(value),
+        "string": isinstance(value, str),
+        "boolean": isinstance(value, bool),
+        "datetime": isinstance(value, str) and _parse_datetime(value) is not None,
+    }[kind]
+    wanted = {"integer": "an integer", "number": "a number", "string": "a string", "boolean": "true or false",
+              "datetime": "an ISO 8601 date-time"}[kind]
+    return [] if fits else [f"{path}: needs {wanted} value"]
+
+
+def _parse_datetime(value: str) -> datetime | None:
+    """An ISO 8601 date-time; without an offset it is UTC, whatever the database session's time zone."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], settings: Settings,
+                   datasets: dict[str, Dataset] = DATASETS) -> dict[str, Any]:
+    """Rows of a validated query, as JSON-ready dicts. Raises ToolError for bad input or a query that ran too long.
+
+    `truncated` means DATA_QUERY_MAX_ROWS cut the result; a query's own smaller `limit` never sets it. Without
+    `order_by`, which rows a cut keeps is up to the database. `session` must not be in a transaction yet (read_only).
+    """
+    try:
+        values = model_from_schema(query.input_schema, f"{query.name}_input").model_validate(given)
+    except ValidationError as error:
+        raise ToolError("; ".join(pydantic_errors(error))) from None
+    values = values.model_dump(by_alias=True)
+    dataset = datasets[query.dataset]
+    source = dataset.source()
+    columns = {name: item.column(source) for name, item in dataset.fields.items()}
+    if query.select:
+        labelled = {name: columns[name].label(name) for name in query.select}
+        statement = select(*labelled.values()).select_from(source)
+    else:
+        labelled = {name: columns[name].label(name) for name in query.group_by}
+        for aggregate in query.aggregates:
+            labelled[aggregate.name] = _aggregate(aggregate, columns).label(aggregate.name)
+        statement = select(*labelled.values()).select_from(source).group_by(*(columns[g] for g in query.group_by))
+    for item in query.where:
+        statement = statement.where(_condition(item, columns[item.field], dataset.fields[item.field].type, values))
+    for order in query.order_by:
+        target = labelled.get(order.field) if order.field in labelled else columns[order.field]
+        statement = statement.order_by(target.desc() if order.desc else target)
+    cap = settings.data_query_max_rows
+    fetch = query.limit if query.limit is not None and query.limit <= cap else cap + 1
+    with read_only(session, settings.data_query_timeout_seconds):
+        try:
+            rows = session.execute(statement.limit(fetch)).mappings().all()
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) == "57014":  # query_canceled: the statement timeout
+                raise ToolError(f"{query.name} ran longer than {settings.data_query_timeout_seconds:g} s; "
+                                "narrow the window or filters") from None
+            raise
+    return {"query": query.name, "rows": [{key: _json(value) for key, value in row.items()} for row in rows[:cap]],
+            "row_count": min(len(rows), cap), "truncated": len(rows) > cap}
+
+
+def _aggregate(aggregate: Aggregate, columns: dict[str, ColumnElement]) -> ColumnElement:
+    if aggregate.field is None:
+        return func.count()
+    column = columns[aggregate.field]
+    return {"count": func.count(column), "count_distinct": func.count(distinct(column)), "sum": func.sum(column),
+            "avg": func.avg(column), "min": func.min(column), "max": func.max(column)}[aggregate.fn]
+
+
+def _condition(item: Filter, column: ColumnElement, kind: FieldType, values: dict[str, Any]) -> ColumnElement:
+    value = item.value
+    if _is_reference(value):
+        value = values[value.removeprefix("$input.")]
+    if item.op == "is_null":
+        return column.is_(None) if value else column.is_not(None)
+    if item.op == "within_hours":
+        if not 0 < value <= MAX_WITHIN_HOURS:  # an input's schema may leave it unbounded
+            raise ToolError(f"{item.field}: within_hours takes a number of hours from 0 to {MAX_WITHIN_HOURS}")
+        return column > func.now() - bindparam(None, timedelta(hours=value), type_=Interval)
+    if kind == "datetime":
+        parsed = [_parse_datetime(v) for v in (value if isinstance(value, list) else [value])]
+        if None in parsed:
+            raise ToolError(f"{item.field}: needs an ISO 8601 date-time")
+        value = parsed if isinstance(value, list) else parsed[0]
+    if item.op == "in":
+        return column.in_(value)
+    return {"eq": column.__eq__, "ne": column.__ne__, "lt": column.__lt__, "lte": column.__le__,
+            "gt": column.__gt__, "gte": column.__ge__}[item.op](value)
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    return value
+
+
+@contextmanager
+def read_only(session: Session, timeout_seconds: float) -> Iterator[None]:
+    """A read-only transaction with a statement timeout, always rolled back.
+
+    PostgreSQL lets a transaction turn read-only after it has written, so an open transaction is refused here rather
+    than silently rolled back with the caller's work in it.
+    """
+    if session.in_transaction():
+        raise RuntimeError("read_only needs a session with no open transaction")
+    try:
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        session.execute(select(func.set_config("statement_timeout", str(max(1, round(timeout_seconds * 1000))), True)))
+        yield
+    finally:
+        session.rollback()

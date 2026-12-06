@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # The library assistant (the seeded `assistant` workflow, run by a worker): at most this many messages a day, each
     # bounded by that workflow's token budget. 0 turns it off.
     assistant_max_messages_per_day: int = Field(default=20, ge=0)
+    # Data queries (app/workflows/data_queries.py): the most rows one returns, and how long its statement may run.
+    data_query_max_rows: int = Field(default=200, ge=1, le=10_000)
+    data_query_timeout_seconds: float = Field(default=5, gt=0, le=60)
     # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
     # deferred and never retried. 0 turns triggers off.
     workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)
