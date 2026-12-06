@@ -1,12 +1,12 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 
-import { describeError, listDefinitions, type DefinitionKind, type DefinitionSummary } from '../api'
+import { describeError, listDataQueries, listDefinitions, type DataQuerySummary, type DefinitionKind, type DefinitionSummary } from '../api'
 import { formatDate } from '../format'
-import { definitionHref, followLink } from '../routes'
+import { dataQueryHref, definitionHref, followLink } from '../routes'
 import { TIER_TEXT } from './definitions'
 
 /**
- * The team's library of skills and workflows (`/library?q=`): one table per kind, since what tells entries apart
+ * The team's library of skills, workflows and data queries (`/library?q=`): one table per kind, since what tells entries apart
  * differs by kind. Each name opens its latest version.
  */
 export function LibraryPage({
@@ -19,13 +19,13 @@ export function LibraryPage({
   onNavigate: (href: string) => void
 }) {
   const query = new URLSearchParams(search).get('q') ?? ''
-  const [lists, setLists] = useState<{ workflow: DefinitionSummary[]; skill: DefinitionSummary[] } | null>(null)
+  const [lists, setLists] = useState<{ workflow: DefinitionSummary[]; skill: DefinitionSummary[]; query: DataQuerySummary[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let current = true
-    Promise.all([listDefinitions('workflow'), listDefinitions('skill')])
-      .then(([workflow, skill]) => current && setLists({ workflow, skill }))
+    Promise.all([listDefinitions('workflow'), listDefinitions('skill'), listDataQueries()])
+      .then(([workflow, skill, query]) => current && setLists({ workflow, skill, query }))
       .catch((failure) => current && setError(`Could not load the library: ${describeError(failure)}`))
     return () => {
       current = false
@@ -41,6 +41,10 @@ export function LibraryPage({
     !needle || [entry.name, entry.slug, entry.description].some((text) => text.toLowerCase().includes(needle))
   const workflows = lists?.workflow.filter(matches) ?? []
   const skills = lists?.skill.filter(matches) ?? []
+  const queries =
+    lists?.query.filter((entry) => !needle || [entry.name, entry.description, entry.dataset].some((text) => text.toLowerCase().includes(needle))) ?? []
+  const total = lists ? lists.workflow.length + lists.skill.length + lists.query.length : 0
+  const shown = workflows.length + skills.length + queries.length
   const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
 
   return (
@@ -48,7 +52,7 @@ export function LibraryPage({
       <div className="page-header page-header-row">
         <div>
           <h1>Library</h1>
-          <p className="muted">The team's skills and workflows. Every save is a new version; earlier ones stay viewable and runnable.</p>
+          <p className="muted">The team's skills, workflows and data queries. Every save is a new version; earlier ones stay viewable and runnable.</p>
         </div>
         <div className="library-actions">
           <a className="button secondary" href="/library/assistant" onClick={(event) => go(event, '/library/assistant')}>
@@ -60,6 +64,9 @@ export function LibraryPage({
           <a className="button secondary" href="/library/new/skill" onClick={(event) => go(event, '/library/new/skill')}>
             New skill
           </a>
+          <a className="button secondary" href="/library/new/data-query" onClick={(event) => go(event, '/library/new/data-query')}>
+            New data query
+          </a>
         </div>
       </div>
       <div className="field library-filter">
@@ -68,7 +75,7 @@ export function LibraryPage({
           id="library-filter"
           type="search"
           value={query}
-          placeholder="Name, slug or description"
+          placeholder="Name, slug, description or dataset"
           onChange={(event) => filter(event.target.value)}
         />
       </div>
@@ -78,12 +85,12 @@ export function LibraryPage({
         </p>
       )}
       {!lists && !error && <p className="muted">Loading library…</p>}
-      {lists && lists.workflow.length + lists.skill.length === 0 && (
+      {lists && total === 0 && (
         <p className="panel">
           No skills or workflows yet. <code>uv run python -m app.cli seed-workflows</code> adds the built-in ones.
         </p>
       )}
-      {lists && lists.workflow.length + lists.skill.length > 0 && workflows.length + skills.length === 0 && (
+      {lists && total > 0 && shown === 0 && (
         <p className="panel">
           Nothing matches “{query}”.{' '}
           <button type="button" className="link-button" onClick={() => filter('')}>
@@ -95,6 +102,7 @@ export function LibraryPage({
         <DefinitionTable kind="workflow" title={`Workflows (${workflows.length})`} entries={workflows} onOpen={go} />
       )}
       {skills.length > 0 && <DefinitionTable kind="skill" title={`Skills (${skills.length})`} entries={skills} onOpen={go} />}
+      {queries.length > 0 && <QueryTable entries={queries} onOpen={go} />}
     </section>
   )
 }
@@ -178,6 +186,56 @@ function DefinitionTable({
                       </td>
                     </>
                   )}
+                  <td>v{entry.latest_version}</td>
+                  <td className="small">
+                    {formatDate(entry.updated_at)} · {entry.author}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/** Saved data queries: read-only queries over the platform's datasets, each a tool under its name. */
+function QueryTable({
+  entries,
+  onOpen,
+}: {
+  entries: DataQuerySummary[]
+  onOpen: (event: MouseEvent<HTMLAnchorElement>, href: string) => void
+}) {
+  return (
+    <section className="library-section" aria-labelledby="library-data-queries">
+      <h2 id="library-data-queries">Data queries ({entries.length})</h2>
+      <div className="table-wrap">
+        <table className="library-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Dataset</th>
+              <th scope="col">Latest</th>
+              <th scope="col">Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry) => {
+              const href = dataQueryHref(entry.name)
+              return (
+                <tr key={entry.name}>
+                  <th scope="row" className="library-name">
+                    <a href={href} onClick={(event) => onOpen(event, href)}>
+                      <code>{entry.name}</code>
+                    </a>
+                    {entry.hidden_by_built_in_tool && <span className="warning">Hidden by a built-in tool</span>}
+                    {entry.description && <span className="library-description muted">{entry.description}</span>}
+                  </th>
+                  <td className="library-optional">
+                    <code>{entry.dataset}</code>
+                  </td>
                   <td>v{entry.latest_version}</td>
                   <td className="small">
                     {formatDate(entry.updated_at)} · {entry.author}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { listTools, type DefinitionKind, type ToolInfo } from '../api'
 import { formatNumber } from '../format'
+import { dataQueryHref } from '../routes'
 import { TIER_TEXT, triggerText, type SkillDoc, type TriggerDoc, type WorkflowDoc } from './definitions'
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
@@ -178,6 +179,13 @@ function SkillApproval({ document, instructions, replaces }: { document: SkillDo
                       {tool ? (
                         <>
                           <span>{tool.description}</span>
+                          {tool.data_query_version != null && (
+                            <span className="muted">
+                              {' '}
+                              Saved data query, version {tool.data_query_version}:{' '}
+                              <a href={dataQueryHref(name)} target="_blank" rel="noreferrer">what it reads and returns</a> (opens in a new tab).
+                            </span>
+                          )}
                           {!tool.for_agents && <span className="warning"> Not available to agents: saving will be refused.</span>}
                         </>
                       ) : tools ? (

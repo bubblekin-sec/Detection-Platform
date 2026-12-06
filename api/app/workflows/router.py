@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from app.workflows.assistant_cap import check_assistant_cap
+from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
     Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_skill, validate_workflow,
 )
@@ -230,6 +231,19 @@ def _skill_summaries(session: Session) -> list[DefinitionSummary]:
     return summaries
 
 
+def tool_callers(session: Session, tool: str) -> tuple[list[str], list[str]]:
+    """The workflows whose latest version has a tool step naming `tool`, and the skills whose latest version lists it
+    in allowed_tools: who gets a saved data query's next version from their next call. A latest version that no longer
+    parses is left out, as the library's lists leave out its details. Parses the library on every call: fine at its
+    size; index tool use if it grows."""
+    workflows = [slug for slug, version in _latest_versions(session, "workflow")
+                 if (workflow := _parsed(WorkflowDefinition, version))
+                 and any(step.type == "tool" and step.tool == tool for step in workflow.all_steps())]
+    skills = [slug for slug, version in _latest_versions(session, "skill")
+              if (skill := _parsed(SkillDefinition, version)) and tool in (skill.allowed_tools or [])]
+    return workflows, skills
+
+
 def _versions(session: Session, kind: str, slug: str) -> list[VersionSummary]:
     versions = definition_versions(session, kind, slug)
     if not versions:
@@ -294,12 +308,20 @@ def skill_schema() -> Response:
     return Response(content=json_schema("skill"), media_type="application/schema+json")
 
 
+class ToolOut(ToolInfo):
+    data_query_version: int | None = None  # a saved data query's latest version; null for a tool built in
+
+
 @router.get("/api/tools")
-def list_tools(request: Request) -> list[ToolInfo]:
+def list_tools(request: Request, session: SessionDep) -> list[ToolOut]:
     """Every tool a workflow step can name, by name, with its input and output JSON Schemas (the editor's palette)."""
-    return [ToolInfo(name=tool.name, description=tool.description, for_agents=tool.for_agents,
-                     input_schema=tool.input_schema(), output_schema=tool.output_schema())
-            for tool in request.app.state.workflow_registry]
+    registry = request.app.state.workflow_registry
+    built_in = registry.code_tool_names()
+    saved = {version.name: version.version for version in latest_queries(session)}
+    return [ToolOut(name=tool.name, description=tool.description, for_agents=tool.for_agents,
+                    input_schema=tool.input_schema(), output_schema=tool.output_schema(),
+                    data_query_version=None if tool.name in built_in else saved.get(tool.name))
+            for tool in registry]
 
 
 @router.get("/api/workflows")

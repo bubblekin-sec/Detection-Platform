@@ -49,10 +49,8 @@ def query_versions(session: Session, name: str) -> list[DataQueryVersion]:
                                 .order_by(DataQueryVersion.version.desc())))
 
 
-def save_data_query(session: Session, document: Any, author: str, now: datetime,
-                    taken: set[str]) -> tuple[DataQueryVersion, bool]:
-    """Validate and store the next version, or return the latest when the document is identical. `taken` holds the
-    code tools' names. Raises Invalid, or VersionConflict when someone saved the same query at the same moment."""
+def check_data_query(session: Session, document: Any, taken: set[str]) -> DataQuery:
+    """Every check saving makes, without saving: the parsed query, or Invalid. `taken` holds the code tools' names."""
     query = validate_data_query(document)
     if query.name in taken:
         raise Invalid([f"name: '{query.name}' is the name of a tool built into the platform; choose another"])
@@ -62,6 +60,14 @@ def save_data_query(session: Session, document: Any, author: str, now: datetime,
         output_model(query)
     except Exception as error:
         raise Invalid([f"select: the result could not be turned into a model ({type(error).__name__})"]) from None
+    return query
+
+
+def save_data_query(session: Session, document: Any, author: str, now: datetime,
+                    taken: set[str]) -> tuple[DataQueryVersion, bool]:
+    """Validate and store the next version, or return the latest when the document is identical. `taken` holds the
+    code tools' names. Raises Invalid, or VersionConflict when someone saved the same query at the same moment."""
+    query = check_data_query(session, document, taken)
     stored = query.model_dump(mode="json")
     latest = latest_query(session, query.name)
     # compared as parsed, so an older document without a key added since (such as profile) still matches

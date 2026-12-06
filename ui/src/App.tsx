@@ -15,6 +15,8 @@ import { ToolRequestPage } from './workflows/ToolRequestPage'
 import { DefinitionEditor } from './workflows/DefinitionEditor'
 import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
 import { LibraryPage } from './workflows/LibraryPage'
+import { DataQueryEditor } from './workflows/DataQueryEditor'
+import { DataQueryPage } from './workflows/DataQueryPage'
 
 interface Location {
   path: string
@@ -64,7 +66,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -233,6 +235,29 @@ export function App() {
             }}
             onCancel={navigate}
             onRedirect={(href) => navigate(href, { replace: true })}
+          />
+        )}
+        {page.page === 'data-query' && (
+          <DataQueryPage
+            key={`${page.name}/${page.version}`}
+            name={page.name}
+            version={page.version}
+            search={location.search}
+            notice={notice?.notice}
+            onNavigate={navigate}
+          />
+        )}
+        {(page.page === 'data-query-edit' || page.page === 'data-query-new') && (
+          <DataQueryEditor
+            key={location.path + location.search}
+            name={page.page === 'data-query-edit' ? page.name : null}
+            from={Number(new URLSearchParams(location.search).get('from')) || null}
+            onSaved={(href, saved) => {
+              setNotice({ path: href, notice: saved })
+              navigate(href)
+            }}
+            onCancel={navigate}
+            onNavigate={navigate}
           />
         )}
         {page.page === 'not-found' && (

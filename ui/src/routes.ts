@@ -15,6 +15,9 @@ export type Route =
   | { page: 'definition-new'; kind: DefinitionKind } // ?draft=<id>
   | { page: 'assistant' }
   | { page: 'tool-request'; id: number } // a draft of kind tool_request
+  | { page: 'data-query'; name: string; version: number | null } // ?view=overview|json|history
+  | { page: 'data-query-edit'; name: string } // ?from=<version>
+  | { page: 'data-query-new' }
   | { page: 'not-found' }
 
 const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }
@@ -22,6 +25,12 @@ const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: '
 /** A library page: the latest version (or `version`), with its view (`?view=`). */
 export function definitionHref(kind: DefinitionKind, slug: string, options: { version?: number | null; view?: string } = {}) {
   const base = `/library/${kind}s/${slug}${options.version ? `/versions/${options.version}` : ''}`
+  return options.view ? `${base}?view=${options.view}` : base
+}
+
+/** A saved data query's page: the latest version (or `version`), with its view (`?view=`). */
+export function dataQueryHref(name: string, options: { version?: number | null; view?: string } = {}) {
+  const base = `/library/data-queries/${name}${options.version ? `/versions/${options.version}` : ''}`
   return options.view ? `${base}?view=${options.view}` : base
 }
 
@@ -43,6 +52,13 @@ export function route(path: string): Route {
   if (path === '/library/assistant') return { page: 'assistant' }
   const toolRequest = /^\/library\/tool-requests\/(\d+)$/.exec(path)
   if (toolRequest) return { page: 'tool-request', id: Number(toolRequest[1]) }
+  if (path === '/library/new/data-query') return { page: 'data-query-new' }
+  const query = /^\/library\/data-queries\/([a-z][a-z0-9_]{2,62})(?:\/versions\/(\d+)|\/(edit))?$/.exec(path)
+  if (query) {
+    const [, name, version, edit] = query
+    if (edit) return { page: 'data-query-edit', name }
+    return { page: 'data-query', name, version: version ? Number(version) : null }
+  }
   // "new" has its own segment: a definition may be called "new"
   const created = /^\/library\/new\/(workflow|skill)$/.exec(path)
   if (created) return { page: 'definition-new', kind: created[1] as DefinitionKind }

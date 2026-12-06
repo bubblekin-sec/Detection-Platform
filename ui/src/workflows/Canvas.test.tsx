@@ -20,7 +20,7 @@ const version = (number: number): DefinitionVersion => ({
 })
 
 const tool = (name: string, input: ToolInfo['input_schema'], output: Record<string, unknown> = { type: 'object', properties: {} }): ToolInfo => ({
-  name, description: `The ${name} tool.`, for_agents: false, input_schema: input, output_schema: output,
+  name, description: `The ${name} tool.`, for_agents: false, input_schema: input, output_schema: output, data_query_version: null,
 })
 const TOOLS: ToolInfo[] = [
   tool('catalog_candidates', { properties: { techniques: { type: 'array' }, text: { type: 'string' } }, required: ['techniques'] },

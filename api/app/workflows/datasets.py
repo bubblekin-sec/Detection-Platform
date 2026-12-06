@@ -56,6 +56,7 @@ class Dataset:
     description: str
     source: Callable[[], FromClause]  # built afresh for each query
     fields: dict[str, DatasetField] = field(default_factory=dict)
+    row: str = "row"  # what one row is, singular, for the explanation a person reviews ("article")
 
 
 def _score(scope: Scope) -> ColumnElement:
@@ -76,6 +77,7 @@ def _runs(scope: Scope):
 
 ARTICLES = Dataset(
     name="articles",
+    row="article",
     description=("Ingested articles, one row each, with their source. Article text is not included. Name a profile "
                  "to use the fields relative to its latest version (priority, extraction, runs)."),
     source=lambda: join(Article, Source, Source.id == Article.source_id),
@@ -121,6 +123,7 @@ def _tokens(column) -> Callable[[Scope], ColumnElement]:
 
 PIPELINE_RUNS = Dataset(
     name="pipeline_runs",
+    row="pipeline run",
     description="Detection pipeline runs, one row each, with the article's source and the profile version it ran.",
     source=lambda: (join(PipelineRun, ProfileVersion, ProfileVersion.id == PipelineRun.profile_version_id)
                     .join(Profile, Profile.id == ProfileVersion.profile_id)
@@ -155,6 +158,7 @@ PIPELINE_RUNS = Dataset(
 
 DETECTION_RULES = Dataset(
     name="detection_rules",
+    row="detection rule",
     description=("Detection rules, one row each, with the article and source they came from. Rule bodies, "
                  "rationales and reviewer notes are not included."),
     source=lambda: (join(DetectionRule, Article, Article.id == DetectionRule.article_id)

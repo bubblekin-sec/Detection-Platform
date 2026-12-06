@@ -15,7 +15,7 @@ import { definitionHref, setLeaveGuard } from '../routes'
 import { DraftApproval } from './DraftApproval'
 import { GraphBoundary } from './GraphBoundary'
 import { canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
-import { lineColumn, lineSpan, locate, scanJson } from './jsonLocate'
+import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 import { WorkflowCanvas, type CanvasProblem } from './WorkflowCanvas'
 
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
@@ -71,16 +71,6 @@ function viewHref(view: EditorView): string {
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
-}
-
-/** Selects the line holding `offset` in a text area and scrolls it into view. */
-function selectLine(element: HTMLTextAreaElement, offset: number) {
-  const { start, end } = lineSpan(element.value, offset)
-  element.focus()
-  element.setSelectionRange(start, end)
-  // Bring the line into view: browsers scroll to the caret only on some selection changes.
-  const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 18
-  element.scrollTop = Math.max(0, (lineColumn(element.value, offset).line - 3) * lineHeight)
 }
 
 /** A skill's instructions are edited in their own box, not in the JSON: problems with them point there. */

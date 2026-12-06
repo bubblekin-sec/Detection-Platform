@@ -4,8 +4,8 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
-2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools) and 6.4 (profile fields, `pipeline_runs`
-and `detection_rules`) are built, see their notes.
+2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
+and `detection_rules`) and 6.5 (the library's data query pages and editor) are built, see their notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -321,6 +321,27 @@ Definitions for the report, agreed with decision 10:
   From review: saving a query that names a profile that doesn't exist is refused (it would fail on every run), and
   a test proves the reader role can't read the columns no dataset offers (profile definitions, stage outputs and
   prompts, run errors, rule bodies, rationales, reviewer notes and behaviours), so a table-wide grant can't slip in.
+- **6.5, data queries in the library** (2026-12-06), from a `ui-designer` brief. `POST
+  /api/data-queries/{name}/validate` runs every save check (`check_data_query`, which `save_data_query` now calls)
+  and returns an explanation written by `app/workflows/query_explain.py`: the dataset, each field read (untrusted,
+  profile-relative, returned or only filtered on), the filters in words, inputs, the row shape and columns, order,
+  limit, row cap, timeout, role, the profile version and threshold it would read, the latest version, and its callers
+  (`tool_callers` in `router.py`: workflows whose latest version has a tool step naming it, skills listing it).
+  `GET /api/tools` gains `data_query_version` (the 6.3 leftover); the skill approval panel says when an allowed
+  tool is a saved query and links to it. UI: a third library table, `DataQueryPage` (Overview from the validate
+  route, JSON, History; a query hidden by a built-in tool says so and offers no Edit) and `DataQueryEditor` (JSON
+  beside "What saving approves", checked 400 ms after typing stops; an answer is shown only for the text it was
+  for; live problems don't move focus, a refused save does; 409 keeps the edit). The problem list is not shared
+  with `DefinitionEditor`: that one is keyed to workflow steps. Deferred: a "Try it" run (decision 15 says no
+  preview yet), and opening `data_query` drafts with `?draft=` (6.6).
+  From review: the row limit's sentence is written by the server and says a query's own limit never sets
+  `truncated`; an untrusted field only counted (`count`, `count_distinct`) is not "returned", while `min`/`max` of
+  it is; grouped order words follow the result column's type; live problems sit in the explanation column so the
+  JSON never moves while typing (a refused save still puts them above it and moves focus); an intervening save is
+  reported; the explanation lists fields through the compiler's own `fields_used`, and the threshold through
+  `priority_threshold`. Left: `GET /api/tools` reads the saved queries twice (a save between the reads can pair a
+  schema with the next version number; cosmetic); no UI test pins a late answer, Try again or the leave guard; no
+  browser check was run.
   From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
   aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
   stored document as parsed, so a 6.3 document without `profile` still matches an identical save.

@@ -146,7 +146,7 @@ def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) 
 
 
 def _profile_problems(query: DataQuery, dataset: Dataset) -> list[str]:
-    used = [name for name in _fields_used(query) if name in dataset.fields and dataset.fields[name].profile]
+    used = [name for name in fields_used(query) if name in dataset.fields and dataset.fields[name].profile]
     if used and query.profile is None:
         return [f"profile: {', '.join(dict.fromkeys(used))} depend on a profile; name it (for example 'detection')"]
     if query.profile is not None and not used:
@@ -154,7 +154,9 @@ def _profile_problems(query: DataQuery, dataset: Dataset) -> list[str]:
     return []
 
 
-def _fields_used(query: DataQuery) -> list[str]:
+def fields_used(query: DataQuery) -> list[str]:
+    """Every dataset field the query reads, in document order with repeats: what it compiles, and what its
+    explanation lists (app/workflows/query_explain.py)."""
     # grouped, an order field is a group_by field (already listed) or an aggregate's name, never a dataset field
     return [*(item.field for item in query.where), *query.select, *query.group_by,
             *(aggregate.field for aggregate in query.aggregates if aggregate.field),
@@ -262,7 +264,7 @@ def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], se
     profile = resolve_profile(session, query.profile) if query.profile else None
     scope = Scope(dataset.source(), profile)
     source = scope.source
-    columns = {name: dataset.fields[name].column(scope) for name in dict.fromkeys(_fields_used(query))
+    columns = {name: dataset.fields[name].column(scope) for name in dict.fromkeys(fields_used(query))
                if name in dataset.fields}  # only those used: a profile field needs the profile
     if query.select:
         labelled = {name: columns[name].label(name) for name in query.select}
@@ -294,6 +296,11 @@ def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], se
     return result
 
 
+def priority_threshold(definition: dict[str, Any]) -> float | None:
+    """A profile version's priority threshold, as queries use it and their explanation reports it."""
+    return (definition.get("priority") or {}).get("threshold")
+
+
 def resolve_profile(session: Session, slug: str) -> ProfileScope:
     """The named profile's latest version, read as the app's own role in a transaction of its own: the reader role
     is never granted profile definitions. Leaves the session with no open transaction, as read_only needs."""
@@ -304,7 +311,7 @@ def resolve_profile(session: Session, slug: str) -> ProfileScope:
         if version is None:
             raise ToolError(f"No profile '{slug}'.")
         return ProfileScope(slug=slug, profile_id=version.profile_id, version=version.version, version_id=version.id,
-                            threshold=(version.definition.get("priority") or {}).get("threshold"))
+                            threshold=priority_threshold(version.definition))
     finally:
         session.rollback()
 

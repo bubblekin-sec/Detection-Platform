@@ -29,3 +29,9 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   input, with its requirement and type; Source (grouped: run input, this item, earlier steps, a fixed value, as
   text), Field with each output field's type, the resulting value shown as code, and messages under it as
   "Problem:" (the API) or "Check:" (the browser's own wiring checks).
+- **Explanation beside the source** (`ui/src/workflows/DataQueryEditor.tsx`, `QueryExplanation.tsx`,
+  `.has-explanation`, `.query-approval`): for a document a model may have written, the platform's plain-language
+  account (from a validate route, never re-derived in the UI) sits in a column beside the JSON from 1000px, first
+  above it when narrower. It is re-checked after typing stops and is only shown for the text it was written from
+  ("Checking…" otherwise). Facts come in a fixed order in a `.draft-approval-facts` list; risk is tagged in words
+  ("Untrusted…", "Relative to profile…"), never colour alone. Live problems never move focus; a refused save does.

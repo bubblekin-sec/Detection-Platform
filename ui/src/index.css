@@ -2004,7 +2004,8 @@ table.wiring td {
   gap: 12px 16px;
 }
 
-.problems h2 {
+.problems h2,
+.problems h3 {
   font-size: 1rem;
   margin: 0 0 8px;
   color: var(--danger);
@@ -2075,6 +2076,37 @@ table.wiring td {
   }
   .editor-preview {
     display: block;
+  }
+}
+
+/* A data query's explanation sits beside its JSON from 1000px; narrower, it comes first, above the JSON. */
+.query-approval {
+  margin-bottom: 0;
+}
+
+.query-untrusted-summary {
+  margin: 0 0 4px;
+}
+
+@media (min-width: 1000px) {
+  .definition-editor.has-explanation .editor-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+    align-items: start;
+  }
+  .definition-editor.has-explanation .query-approval {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .definition-editor.has-explanation .editor-fields {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .definition-editor.has-explanation .draft-approval-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .definition-editor.has-explanation .draft-approval-facts dd {
+    margin-bottom: 8px;
   }
 }
 

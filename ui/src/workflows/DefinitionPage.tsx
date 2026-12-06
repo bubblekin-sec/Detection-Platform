@@ -404,7 +404,7 @@ function StepPanel({
   )
 }
 
-function JsonView({ document }: { document: Record<string, unknown> }) {
+export function JsonView({ document }: { document: Record<string, unknown> }) {
   const text = JSON.stringify(document, null, 2)
   const [copied, setCopied] = useState(false)
   return (
@@ -478,7 +478,7 @@ function RunsView({ slug, onOpenRun }: { slug: string; onOpenRun: (id: number) =
   )
 }
 
-function HistoryView({
+export function HistoryView({
   versions,
   current,
   href,

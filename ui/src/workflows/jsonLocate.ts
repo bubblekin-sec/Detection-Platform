@@ -148,3 +148,13 @@ export function lineSpan(text: string, offset: number): { start: number; end: nu
   const next = text.indexOf('\n', offset)
   return { start, end: next === -1 ? text.length : next }
 }
+
+/** Selects the line holding `offset` in a text area and scrolls it into view. */
+export function selectLine(element: HTMLTextAreaElement, offset: number) {
+  const { start, end } = lineSpan(element.value, offset)
+  element.focus()
+  element.setSelectionRange(start, end)
+  // Bring the line into view: browsers scroll to the caret only on some selection changes.
+  const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 18
+  element.scrollTop = Math.max(0, (lineColumn(element.value, offset).line - 3) * lineHeight)
+}

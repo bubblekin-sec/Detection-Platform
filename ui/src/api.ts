@@ -456,6 +456,7 @@ export interface ToolInfo {
   for_agents: boolean // an agent skill may list it in allowed_tools
   input_schema: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] }
   output_schema: Record<string, unknown>
+  data_query_version: number | null // a saved data query's latest version; null for a tool built into the platform
 }
 export const listTools = () => request<ToolInfo[]>('GET', '/api/tools')
 export const listDefinitionVersions = (kind: DefinitionKind, slug: string) =>
@@ -475,6 +476,63 @@ export async function saveDefinition(kind: DefinitionKind, slug: string, documen
 /** Validate a workflow exactly as saving it would, without saving: resolves when valid, 422 with the problems otherwise. */
 export const checkWorkflow = (slug: string, document: Record<string, unknown>) =>
   request<{ errors: string[] }>('POST', `/api/workflows/${encodeURIComponent(slug)}/validate`, document)
+
+// Saved data queries (assistant authoring 6.3–6.5): read-only queries over allowlisted datasets, each a tool once saved.
+
+export interface DataQuerySummary {
+  name: string
+  hidden_by_built_in_tool: boolean // a built-in tool took the name after it was saved: callers get that tool
+  description: string
+  dataset: string
+  latest_version: number
+  author: string
+  updated_at: string
+}
+
+export interface DataQueryVersion {
+  name: string
+  hidden_by_built_in_tool: boolean
+  version: number
+  author: string
+  created_at: string
+  document: Record<string, unknown>
+}
+
+/** What a query reads, returns and may do, written by the platform from the checked document. */
+export interface DataQueryExplanation {
+  dataset: { name: string; description: string }
+  reads: { field: string; type: string; description: string; untrusted: boolean; profile: boolean; returned: boolean }[]
+  profile: { slug: string; version: number; priority_threshold: number | null } | null
+  filters: string[]
+  input_schema: Record<string, unknown>
+  shape: string
+  columns: { name: string; type: string; nullable: boolean; source: string }[]
+  order: string | null
+  limit: number | null
+  rows: string // how many rows it returns, and when the result says `truncated`
+  no_filters: string | null // what having no filters means for this query; null when it has filters
+  row_cap: number
+  timeout_seconds: number
+  role: string
+  latest_version: number | null // null for a new query
+  used_by: { workflows: string[]; skills: string[] }
+}
+
+const dataQueryPath = (name: string) => `/api/data-queries/${encodeURIComponent(name)}`
+export const listDataQueries = () => request<DataQuerySummary[]>('GET', '/api/data-queries')
+/** The latest version, or `version`. */
+export const getDataQuery = (name: string, version?: number) =>
+  request<DataQueryVersion>('GET', `${dataQueryPath(name)}${version === undefined ? '' : `/versions/${version}`}`)
+export const listDataQueryVersions = (name: string) => request<VersionSummary[]>('GET', `${dataQueryPath(name)}/versions`)
+/** Check exactly as saving would, without saving: the explanation when valid, 422 with the problems otherwise. */
+export const checkDataQuery = (name: string, document: Record<string, unknown>) =>
+  request<{ errors: string[]; explanation: DataQueryExplanation }>('POST', `${dataQueryPath(name)}/validate`, document)
+/** Save as the next version; `created` is false when identical to the latest (nothing saved). */
+export async function saveDataQuery(name: string, document: Record<string, unknown>) {
+  const { status, payload } = await send<DataQueryVersion>('PUT', dataQueryPath(name), document)
+  return { saved: payload, created: status === 201 }
+}
+
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)
 
