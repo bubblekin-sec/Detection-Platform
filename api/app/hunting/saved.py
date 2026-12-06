@@ -7,6 +7,7 @@ offered to agents (decision 21): a workflow's fixed step is the only caller.
 """
 
 import json
+import logging
 import math
 from datetime import datetime
 from typing import Any, Literal
@@ -17,12 +18,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.hunting.client import HuntingClient, HuntingError
+from app.hunting.calls import CallLog
+from app.hunting.client import HuntingClient, HuntingError, HuntingResult
 from app.hunting.document import NO_INPUTS, CheckedHuntingQuery, HuntingQuery, check_hunting_query
 from app.models import DataQueryVersion, HuntingQueryVersion
 from app.text import without_invisible
 from workflow_engine import Invalid, Tool, ToolContext, ToolError, VersionConflict
 from workflow_engine.schemas import model_from_schema
+
+log = logging.getLogger(__name__)
 
 MAX_CELL_CHARS = 2000
 MAX_COLUMNS = 50
@@ -122,16 +126,34 @@ class HuntingOutput(BaseModel):
     untrusted: Literal[True] = True  # tenant data: any string in it may have been written by an attacker
 
 
-def hunting_tool(version: HuntingQueryVersion, client: HuntingClient, settings: Settings) -> Tool:
+def hunting_tool(version: HuntingQueryVersion, client: HuntingClient, settings: Settings,
+                 calls: CallLog | None = None) -> Tool:
     """The saved version as a tool. Raises Invalid when the stored document doesn't pass today's checks and this
-    process's lookback cap: a version saved under looser checks or a longer cap is not sent until saved again."""
+    process's lookback cap: a version saved under looser checks or a longer cap is not sent until saved again.
+    With `calls` (a configured platform), each call is recorded and counted against HUNTING_MAX_CALLS_PER_DAY."""
     query = check_hunting_query(version.document, max_lookback_hours=settings.hunting_max_lookback_hours).query
     limit, sent, number = row_limit(query, settings), text_sent(query, settings), version.version
 
-    def run(given: BaseModel, context: ToolContext) -> BaseModel:
+    def send(context: ToolContext) -> HuntingResult:
+        if calls is None:
+            return client.run(sent, lookback_hours=query.lookback_hours, timeout_seconds=settings.hunting_timeout_seconds)
+        call = calls.start(platform=query.platform, query_name=query.name, query_version=number,
+                           run_id=context.run_id, step_id=context.step_id)
         try:
             result = client.run(sent, lookback_hours=query.lookback_hours,
                                 timeout_seconds=settings.hunting_timeout_seconds)
+        except HuntingError as error:
+            _finish(calls, call, error=_text(str(error)), sent=error.sent)
+            raise
+        except Exception as error:
+            _finish(calls, call, error=f"internal error ({type(error).__name__})")
+            raise
+        _finish(calls, call, row_count=len(result.rows))
+        return result
+
+    def run(given: BaseModel, context: ToolContext) -> BaseModel:
+        try:
+            result = send(context)
         except HuntingError as error:  # may echo tenant text: cleaned and cut like any returned string
             raise ToolError(_text(str(error))[:MAX_ERROR_CHARS]) from None
         rows, spent = [], 0
@@ -152,6 +174,15 @@ def hunting_tool(version: HuntingQueryVersion, client: HuntingClient, settings: 
     return Tool(name=query.name, description=query.description,
                 input_model=model_from_schema(NO_INPUTS, f"{query.name}_input"), output_model=HuntingOutput,
                 run=run, for_agents=False)
+
+
+def _finish(calls: CallLog, call: int, **outcome: Any) -> None:
+    """Record how a call ended. If that fails, the row stays `running` (still counted) and the step keeps the
+    platform's answer or error: losing the record must not lose the result, or make a re-run send the query again."""
+    try:
+        calls.finish(call, **outcome)
+    except Exception:
+        log.exception("Could not record how hunting call %s ended; it stays 'running'", call)
 
 
 def refused_hunting_tool(version: HuntingQueryVersion, reason: str) -> Tool:

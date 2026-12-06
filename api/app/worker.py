@@ -21,7 +21,7 @@ from app.db import make_engine, make_session_factory
 from app.llm.factory import LLMNotConfigured, build_llm_client
 from app.pipeline.run import process_next_run
 from app.pipeline.workers import BEAT_INTERVAL, beat, forget, register
-from app.hunting.factory import build_hunting_clients
+from app.hunting.factory import HuntingNotConfigured, build_hunting_clients
 from app.workflows import build_registry, runner_settings
 from app.workflows.model import LLMModelClient
 from app.workflows.triggers import fire_schedules
@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     except LLMNotConfigured as error:
         print(f"Worker cannot start: {error}", file=sys.stderr)
         return 2
+    try:
+        hunting = build_hunting_clients(settings)
+    except HuntingNotConfigured as error:
+        print(f"Worker cannot start: {error}", file=sys.stderr)
+        return 2
     # Azure stops revisions with SIGTERM: turn it into KeyboardInterrupt so an in-flight run is marked failed.
     signal.signal(signal.SIGTERM, _raise_interrupt)
 
@@ -62,10 +67,11 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     beating = threading.Thread(target=_beat_until, args=(stop, session_factory, worker_id, llm.provider), daemon=True)
     beating.start()
-    registry = build_registry(session_factory, settings, hunting=build_hunting_clients(settings))
+    registry = build_registry(session_factory, settings, hunting=hunting)
     workflow_runner = runner_settings(settings, session_factory)
     workflow_model = LLMModelClient(llm, settings)
-    log.info("Worker started (provider=%s, relevance=%s)", llm.provider, settings.relevance_model)
+    log.info("Worker started (provider=%s, relevance=%s, hunting=%s)", llm.provider, settings.relevance_model,
+             ",".join(sorted(hunting)) or "off")
     try:
         while True:
             # Scheduled workflows first, so a run that falls due is claimed in the same pass.

@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.hunting.calls import CallLog
 from app.hunting.client import DisabledHuntingClient, HuntingClient
 from app.hunting.saved import hunting_tool, latest_hunting_queries, latest_hunting_query, refused_hunting_tool
 from app.models import DataQueryVersion, HuntingQueryVersion
@@ -124,6 +125,7 @@ class SavedQueryRegistry(ToolRegistry):
         self._session_factory = session_factory
         self._settings = settings
         self._hunting = dict(hunting or {})
+        self._calls = CallLog(session_factory, settings)  # used only with a configured platform's client
         self._built: dict[tuple, Tool | None] = {}  # by table and version: versions never change
 
     def code_tool_names(self) -> set[str]:
@@ -158,7 +160,10 @@ class SavedQueryRegistry(ToolRegistry):
     def _build_hunting(self, version: HuntingQueryVersion) -> Tool:
         platform = version.document.get("platform", "") if isinstance(version.document, dict) else ""
         try:
-            return hunting_tool(version, self._hunting.get(platform) or DisabledHuntingClient(platform), self._settings)
+            client = self._hunting.get(platform)
+            if client is None:  # nothing is sent, so nothing is recorded or counted
+                return hunting_tool(version, DisabledHuntingClient(platform), self._settings)
+            return hunting_tool(version, client, self._settings, self._calls)
         except Exception as error:  # the checks or the lookback cap tightened under it: not sent until saved again
             log.warning("Saved hunting query %s v%s is refused by today's checks: %s", version.name, version.version,
                         error)

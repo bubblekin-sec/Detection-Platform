@@ -68,6 +68,16 @@ class Settings(BaseSettings):
     hunting_max_rows: int = Field(default=200, ge=1, le=10_000)
     hunting_timeout_seconds: float = Field(default=60, gt=0, le=600)
     hunting_max_lookback_hours: int = Field(default=720, ge=1, le=8760)
+    # Calls sent to every security platform together per UTC day, counted from hunting_query_calls. 0 sends none.
+    hunting_max_calls_per_day: int = Field(default=50, ge=0)
+    # Defender XDR through Microsoft Graph (app/hunting/defender.py), with an app registration's client credentials
+    # (application permission ThreatHunting.Read.All). Off unless all three are set; the worker refuses to start with
+    # only some. The URLs are origins; locally they point at the fake security API (api/stand_ins/).
+    hunting_defender_tenant_id: str | None = None
+    hunting_defender_client_id: str | None = None
+    hunting_defender_client_secret: SecretStr | None = None
+    hunting_defender_graph_url: str = "https://graph.microsoft.com"
+    hunting_defender_login_url: str = "https://login.microsoftonline.com"
     # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
     # deferred and never retried. 0 turns triggers off.
     workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)

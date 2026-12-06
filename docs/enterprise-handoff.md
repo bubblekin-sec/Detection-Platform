@@ -36,7 +36,10 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `AUTO_QUEUE_MAX_PER_DAY` | 25 | The daily cap on automatically queued runs (0 turns automatic runs off). |
 | `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` | 10 | Runs a workflow's trigger (new article, schedule) may queue a day, per workflow (0 turns triggers off). |
 | `DATA_QUERY_MAX_ROWS`, `DATA_QUERY_TIMEOUT_SECONDS` | 200, 5 | The most rows one data query returns and its statement timeout (worker and api alike). |
-| `HUNTING_MAX_ROWS`, `HUNTING_TIMEOUT_SECONDS`, `HUNTING_MAX_LOOKBACK_HOURS` | 200, 60, 720 | The most rows one saved hunting query returns, how long the security platform may take, and the longest lookback a query may ask for. Give the api and the worker the same values: the api checks and explains a save with its own (the row cap is part of the text a reviewer approves), and the worker applies its own when it builds the tool, so a saved query over the worker's lookback cap is not sent until it is saved again. Keep the timeout below `RUN_STALE_AFTER_SECONDS`. |
+| `HUNTING_MAX_ROWS`, `HUNTING_TIMEOUT_SECONDS`, `HUNTING_MAX_LOOKBACK_HOURS` | 200, 60, 720 | The most rows one saved hunting query returns, how long the security platform may take, and the longest lookback a query may ask for. Give the api and the worker the same values: the api checks and explains a save with its own (the row cap is part of the text a reviewer approves), and the worker applies its own when it builds the tool, so a saved query over the worker's lookback cap is not sent until it is saved again. Keep the timeout below `RUN_STALE_AFTER_SECONDS`, and twice the timeout for hunting: each wait for the platform is bounded by what remains of it, so a slow answer can take up to about twice as long. |
+| `HUNTING_MAX_CALLS_PER_DAY` | 50 | Hunting queries sent to all security platforms together per UTC day, counted in `hunting_query_calls` (0 sends none). A call the platform throttled or refused counts; one whose sign-in failed doesn't (`not_sent`). Give the api the same value: "What saving approves" quotes it. |
+| `HUNTING_DEFENDER_TENANT_ID`, `HUNTING_DEFENDER_CLIENT_ID`, `HUNTING_DEFENDER_CLIENT_SECRET` (worker only) | unset (hunting off) | An Entra app registration with the `ThreatHunting.Read.All` application permission and admin consent; the secret as a Container Apps secret reference. All three or none: the worker refuses to start with some. Managed identity is the preference and is not built (it would replace the client-credentials token request in `app/hunting/defender.py`). |
+| `HUNTING_DEFENDER_GRAPH_URL`, `HUNTING_DEFENDER_LOGIN_URL` (worker only) | `https://graph.microsoft.com`, `https://login.microsoftonline.com` | Leave them, or the sovereign cloud's hosts. Origins only; http only to this machine or a single-label service name (the fake security API in local work). The worker's egress must allow both hosts. |
 | `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
@@ -78,10 +81,16 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
 - Scheduled feed fetching (a Container Apps Job running `cli fetch --all-active` would do it).
 - KQL syntax validation against a live Defender tenant.
 - Connecting hunting queries to a tenant. Saved hunting queries (`api/app/hunting/`, `hunting_query_versions`,
-  `/api/hunting-queries`) are checked, saved, explained and served to workflows as tools, but
-  `app/hunting/factory.py` `build_hunting_clients` returns no client, so a step that calls one fails with "Hunting is
-  not configured". Everything is built against test data (assistant authoring decision 19); the tenant connection,
-  its identity and its permission are made here. Before any client is configured, put
+  `/api/hunting-queries`) are checked, saved, explained and served to workflows as tools, and the worker's Defender
+  XDR client (`app/hunting/defender.py`, Graph `runHuntingQuery` with client credentials) is built and tested only
+  against the fake security API in `api/stand_ins/` (assistant authoring decision 19); with no `HUNTING_DEFENDER_*`
+  settings a step that calls one fails with "Hunting is not configured". Every call is recorded in
+  `hunting_query_calls`. To check on the tenant (decision 30), none of which the fake can show: the request shape
+  (`{"Query", "Timespan": "PT24H"}`; Microsoft's examples show both column casings in `results`), the error bodies
+  and `Retry-After` on 429, whether the app's quota is the per-tenant 45 calls a minute and 15-minute CPU cycle the
+  older API documents, how long Graph lets a query run (the older API stops at three minutes, above the
+  60-second default `HUNTING_TIMEOUT_SECONDS`), and whether `workspaceId` must be sent where Sentinel is
+  connected. Before any client is configured, put
   `PUT /api/hunting-queries/{name}` behind sign-in with its own role: that save is the approval that lets a workflow
   run the text against the tenant, and no route is authenticated yet. Run the corpus in
   `api/tests/fixtures/hunting/` on the tenant first: every `accepted/` query should parse there, and the lexical

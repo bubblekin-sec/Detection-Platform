@@ -51,8 +51,17 @@ def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, l
         timeout_seconds=settings.hunting_timeout_seconds,
         notices=[
             f"Runs against the live {name} tenant each time a workflow step calls it, and uses its query quota.",
+            _cap_notice(settings.hunting_max_calls_per_day),
             "Every string it returns is tenant data that an attacker may have written (a file name, a command line, "
             "an email subject). Results are marked untrusted; a later step's model reads them as data.",
             "These checks read names in the text; they don't parse it. Read the query itself before saving.",
         ],
         agents_can_call=False, latest_version=latest_version, used_by=used_by)
+
+
+def _cap_notice(limit: int) -> str:
+    if limit == 0:
+        return ("Hunting is turned off on this platform (HUNTING_MAX_CALLS_PER_DAY=0): a step that calls this fails "
+                "without sending anything.")
+    return (f"Every call is recorded, and at most {limit:,} hunting calls a day are sent across all saved hunting "
+            "queries (HUNTING_MAX_CALLS_PER_DAY); a step past that fails without sending.")

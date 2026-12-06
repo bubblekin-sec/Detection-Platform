@@ -493,4 +493,42 @@ Definitions for the report, agreed with decision 10:
   wins in the registry (pinned by a test; an advisory lock on the name in both saves would close it); a hunting
   query hidden that way still reports `hidden_by_built_in_tool: false`; a result row that is not an object is an
   internal error, so 7.3's client must keep to `HuntingResult`; no UI (7.8).
+- **7.3, the Defender client, the fake security API, the factory, the call log and cap** (2026-12-06).
+  `app/hunting/defender.py` (`DefenderClient`): Entra client credentials (`{login}/{tenant}/oauth2/v2.0/token`,
+  scope `{graph}/.default`, the token cached until two minutes before it expires and dropped on a 401), then
+  `POST {graph}/v1.0/security/runHuntingQuery` with `{"Query", "Timespan": "PT{lookback_hours}H"}` (the shape on
+  Microsoft Learn, read on 2026-12-06); the answer's `schema` and `results` become `HuntingResult`, and a row or
+  column that is not an object is a `HuntingError` (closing 7.2's "internal error" gap). Each wait (sign-in, query,
+  each read) is bounded by what remains of one deadline, which is checked again after each chunk, so a slow answer
+  can take up to about twice `HUNTING_TIMEOUT_SECONDS`; the body is capped at 32 MB and decoded once, redirects are never followed, and errors name the status, Graph's
+  `error.code: message` (400) or Entra's `error` and AADSTS codes, never a credential, a description or a body.
+  `factory.py` builds it when all of `HUNTING_DEFENDER_TENANT_ID`, `_CLIENT_ID` and `_CLIENT_SECRET` are set; some
+  of them is `HuntingNotConfigured`, and the worker exits 2 saying which are missing. `HUNTING_DEFENDER_GRAPH_URL`
+  and `_LOGIN_URL` must be origins, https unless loopback or a single-label name (a compose or Container Apps
+  service); the tenant id must look like a GUID or a domain, because it becomes a path segment.
+  `app/hunting/calls.py` (`CallLog`) and migration 0022 (`hunting_query_calls`): a call is recorded `running`
+  before it is sent and finished `succeeded` (with the platform's row count) or `failed` (with the cleaned error);
+  `HUNTING_MAX_CALLS_PER_DAY` (default 50, 0 sends none) counts every call since midnight UTC except `refused`
+  ones, under `pg_advisory_xact_lock`, so two workers can't both take the last call; a refused call is recorded
+  and never sent. Only a configured platform's calls are recorded: without a client nothing is sent. "What saving
+  approves" quotes the cap. The fake security API (`api/stand_ins/security_api.py`, run with uvicorn on 8100)
+  speaks both endpoints over synthetic `AlertInfo` and `DeviceProcessEvents` rows dated relative to now: it answers
+  with the rows of the table the last statement starts with, inside the Timespan, cut by the final `| take`, and
+  fails on `// fake: throttle` (429) and `// fake: refuse` (400). Tests drive the client through
+  `httpx.MockTransport` and, end to end through the worker, through the fake in process; the fake was also run
+  with uvicorn and queried over HTTP through the factory-built client.
+  `check-portability`: the client is configured at the worker's entry point and refuses a half configuration at
+  startup; the secret is a `SecretStr` and a Container Apps secret reference in the enterprise; egress must allow
+  the two Microsoft hosts; managed identity is the preference (decision 24) and is a second token function, not
+  built; the call log is Postgres-only (the advisory lock), which is fine for a host table.
+  From review: a gzip-compressed answer was decoded twice and failed every call ("Could not reach ... DecodingError"),
+  which Graph or a proxy would have shown on the first tenant call; the body is now parsed from the bytes httpx
+  already decoded. A failed sign-in is `HuntingError(sent=False)`, recorded `not_sent` and not counted, so a wrong
+  secret doesn't use up the day; a throttled or refused query still counts. A 401 says the token was refused and the
+  next call signs in again (403 keeps the permission advice). If recording a call's outcome fails, the step keeps the
+  platform's answer or error and the row stays `running`. A cap of 0 is explained as hunting off. New tests: a gzip
+  answer, a body cut off at the deadline, two threads racing for the last call (it fails without the lock), midnight
+  UTC with a non-UTC clock, an internal failure, and a call log that can't be written.
+  Left: the fake isn't in compose (7.4 brings the emulator profile and puts the fake in front of it); nothing
+  shows the call log (7.8); calls are never pruned; the tenant-only checks are listed in the handoff.
 

@@ -13,7 +13,12 @@ _SHORT_NAMES = {"defender": "Defender XDR", "xsiam": "XSIAM"}
 
 class HuntingError(Exception):
     """A failure the person running the workflow should read (throttled, refused, timed out). Its message becomes
-    the step's error, so it never holds a credential or a response body."""
+    the step's error, so it never holds a credential or a response body. `sent=False` when the query never reached
+    the platform (signing in failed): such a call is recorded `not_sent` and doesn't count against the day's cap."""
+
+    def __init__(self, message: str, *, sent: bool = True):
+        super().__init__(message)
+        self.sent = sent
 
 
 @dataclass(frozen=True)

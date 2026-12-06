@@ -271,6 +271,34 @@ class HuntingQueryVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+HUNTING_CALL_STATUSES = ("running", "succeeded", "failed", "not_sent", "refused")
+
+
+class HuntingQueryCall(Base):
+    """One hunting query a workflow step asked a security platform to run (app/hunting/calls.py): the audit trail,
+    and what HUNTING_MAX_CALLS_PER_DAY counts (assistant authoring decision 26). `refused` (the cap) and `not_sent`
+    (signing in failed) never reached the platform and don't count; `running` is one whose worker stopped before it
+    answered, and still counts."""
+
+    __tablename__ = "hunting_query_calls"
+    __table_args__ = (
+        CheckConstraint(f"status IN {HUNTING_CALL_STATUSES}", name="ck_hunting_query_calls_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(20))
+    query_name: Mapped[str] = mapped_column(String(63))
+    query_version: Mapped[int] = mapped_column(Integer)
+    # The workflow run and step that called it; no foreign key, so the trail outlives a deleted run.
+    run_id: Mapped[int | None] = mapped_column(Integer)
+    step_id: Mapped[str | None] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    row_count: Mapped[int | None] = mapped_column(Integer)  # rows the platform returned, before the tool's caps
+    error: Mapped[str | None] = mapped_column(Text)
+
+
 class DataQueryVersion(Base):
     """A saved data query (app/workflows/saved_queries.py), served as a tool under its name. Versions never change;
     the latest one is the tool. Host-side on purpose (assistant authoring decision 13): not an engine definition."""
