@@ -244,6 +244,18 @@ def test_a_query_runs_as_the_reader_role_which_cannot_read_article_text(db_sessi
             db_session.execute(text("select config from sources"))
 
 
+@pytest.mark.parametrize("table, column", [
+    ("profile_versions", "definition"), ("stage_results", "output"), ("stage_results", "compiled_prompt"),
+    ("pipeline_runs", "error"), ("detection_rules", "sigma_yaml"),
+    ("detection_rules", "rationale"), ("detection_rules", "reviewer_note"), ("detection_rules", "behaviour"),
+])
+def test_the_reader_role_cannot_read_what_no_dataset_offers(db_session, table, column):
+    # migration 0020 grants columns, never whole tables: prompts, model output and rule bodies stay unreadable
+    with pytest.raises(DBAPIError, match="permission denied"):
+        with read_only(db_session, timeout_seconds=5):
+            db_session.execute(text(f"select {column} from {table}"))
+
+
 def test_a_missing_reader_role_is_a_tool_error_not_a_fallback(db_session):
     with pytest.raises(ToolError, match="role 'no_such_reader' .* migrations"):
         with read_only(db_session, timeout_seconds=5, role="no_such_reader"):

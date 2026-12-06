@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.models import DataQueryVersion
+from app.profiles.seed import latest_version
 from app.workflows.data_queries import DataQuery, column_types, run_data_query, validate_data_query
 from workflow_engine import Invalid, Tool, ToolContext, ToolRegistry, VersionConflict
 from workflow_engine.schemas import model_from_schema
@@ -55,6 +56,8 @@ def save_data_query(session: Session, document: Any, author: str, now: datetime,
     query = validate_data_query(document)
     if query.name in taken:
         raise Invalid([f"name: '{query.name}' is the name of a tool built into the platform; choose another"])
+    if query.profile is not None and latest_version(session, query.profile) is None:  # else it fails on every run
+        raise Invalid([f"profile: no profile '{query.profile}'"])
     try:  # as validate_skill does: a schema that passes the checks but still can't become a model
         output_model(query)
     except Exception as error:

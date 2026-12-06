@@ -318,6 +318,9 @@ Definitions for the report, agreed with decision 10:
   Checked against `article_stats` on its mixed-window fixture (`tests/test_article_stats.py`): two queries, all
   articles and the high-priority ones by source, give its per-source numbers. `article_stats` stays code (decision
   15): its "not run" is a difference of two counts, which a query can't compute.
+  From review: saving a query that names a profile that doesn't exist is refused (it would fail on every run), and
+  a test proves the reader role can't read the columns no dataset offers (profile definitions, stage outputs and
+  prompts, run errors, rule bodies, rationales, reviewer notes and behaviours), so a table-wide grant can't slip in.
   From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
   aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
   stored document as parsed, so a 6.3 document without `profile` still matches an identical save.

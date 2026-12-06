@@ -195,6 +195,14 @@ def test_a_saved_query_with_profile_fields_reports_the_profile_version_it_read(d
     assert "profile" in tool.output_model.model_fields  # a workflow may refer to it
 
 
+def test_a_query_naming_a_profile_that_does_not_exist_is_refused(db_client, db_session):
+    refused = db_client.put("/api/data-queries/scored_counts", json={
+        "description": "Scored articles.", "dataset": "articles", "profile": "detecton",
+        "group_by": ["scored"], "aggregates": [{"name": "n", "fn": "count"}]})
+    assert (refused.status_code, refused.json()["detail"]["errors"]) == (422, ["profile: no profile 'detecton'"])
+    assert db_client.get("/api/data-queries/scored_counts").status_code == 404
+
+
 def test_a_document_saved_before_a_key_was_added_still_matches_an_identical_save(db_client, db_session):
     stored = validate_data_query({"name": "recent_articles", **RECENT}).model_dump(mode="json")
     del stored["profile"]  # as 6.3 stored it
