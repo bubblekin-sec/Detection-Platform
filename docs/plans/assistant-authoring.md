@@ -4,7 +4,7 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
-2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter) is built, see its notes.
+2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter) and 6.2 (the reader role) are built, see their notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -269,3 +269,16 @@ Definitions for the report, agreed with decision 10:
   `truncated` means the platform cap cut the result, never the query's own `limit`; `read_only` refuses a session
   that already has an open transaction, because PostgreSQL lets a transaction turn read-only after it has written.
   Tests: `api/tests/test_data_queries.py`.
+- **6.2, the reader role** (2026-12-06). Migration 0018 creates `data_query_reader` if missing (roles are
+  cluster-wide; a downgrade revokes the grants and keeps the role), grants it `USAGE` on the tables' schema and
+  `SELECT` on the `articles` and `sources` columns the dataset names, and makes the migrating user a member.
+  `read_only` switches to it with `set_config('role', ...)`, the bound form of `SET LOCAL ROLE`; a missing or
+  ungranted role is a `ToolError`, never a fallback to the app's own role. `USAGE` is granted on the schema
+  `articles` lives in: a fresh PostgreSQL 17 leaves it to PUBLIC, but the long-lived compose volume did not.
+  A test selects every field of every dataset as the role, so a field added without its grant fails.
+  Portability: the migrate user needs `CREATEROLE` on Azure Database for PostgreSQL, and a deployment whose api or
+  worker connect as another user must grant the role to that user (handoff, `DATABASE_URL` row).
+  Checked (2026-12-06) on a scratch PostgreSQL 17 as a `CREATEROLE` user that is not a superuser, as on Azure: the
+  migration ran on two databases (the second only notices the existing grant); creating the role gave that user
+  ADMIN without SET, and the migration's own grant added SET, so its queries ran as the role and were refused
+  `content_text`; another login with table access but no grant got the `ToolError`. Not checked on Azure itself.

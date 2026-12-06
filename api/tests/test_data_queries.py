@@ -7,7 +7,7 @@ from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.models import Article, Source
-from app.workflows.data_queries import read_only, run_data_query, validate_data_query
+from app.workflows.data_queries import READER_ROLE, read_only, run_data_query, validate_data_query
 from app.workflows.datasets import DATASETS, Dataset, DatasetField
 from workflow_engine import Invalid, ToolError
 
@@ -228,3 +228,34 @@ def test_read_only_refuses_a_session_with_an_open_transaction(db_session):
             pass
     db_session.commit()
     assert db_session.scalar(select(func.count()).select_from(Source)) == 1  # the caller's work survived
+
+
+def test_a_query_runs_as_the_reader_role_which_cannot_read_article_text(db_session):
+    with read_only(db_session, timeout_seconds=5):
+        assert db_session.scalar(text("select current_user")) == READER_ROLE
+        db_session.execute(text("select id, title, url, word_count, fetched_at, published_at, source_id from articles"))
+        db_session.execute(text("select id, slug, name from sources"))
+    with pytest.raises(DBAPIError, match="permission denied"):
+        with read_only(db_session, timeout_seconds=5):
+            db_session.execute(text("select content_text from articles"))
+    with pytest.raises(DBAPIError, match="permission denied"):
+        with read_only(db_session, timeout_seconds=5):
+            db_session.execute(text("select config from sources"))
+
+
+def test_a_missing_reader_role_is_a_tool_error_not_a_fallback(db_session):
+    with pytest.raises(ToolError, match="role 'no_such_reader' .* migrations"):
+        with read_only(db_session, timeout_seconds=5, role="no_such_reader"):
+            pass
+    assert db_session.scalar(text("select current_user")) != "no_such_reader"
+
+
+@pytest.mark.parametrize("name", sorted(DATASETS))
+def test_every_dataset_field_is_readable_as_the_reader_role(db_session, test_settings, name):
+    """Ties the grants in migration 0018 (and later ones) to the fields datasets.py offers."""
+    _article(db_session, _source(db_session, "one"), 1, 10, hours_ago=1)
+    db_session.commit()
+    query = validate_data_query({"name": "every_field", "description": "x", "dataset": name,
+                                 "select": list(DATASETS[name].fields)})
+
+    assert run_data_query(db_session, query, {}, test_settings)["row_count"] == 1

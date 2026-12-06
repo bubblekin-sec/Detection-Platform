@@ -25,6 +25,8 @@ from workflow_engine.validation import pydantic_errors
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]{2,62}$"  # a tool name, as request_tool checks it
 MAX_WITHIN_HOURS = 24 * 366
+# Created by migration 0018 with SELECT on the datasets' columns only; queries run as it (read_only).
+READER_ROLE = "data_query_reader"
 _COMPARISONS = {"eq", "ne", "lt", "lte", "gt", "gte"}
 _NUMERIC = {"integer", "number"}
 # Which input types may feed a field of each type.
@@ -262,8 +264,8 @@ def _json(value: Any) -> Any:
 
 
 @contextmanager
-def read_only(session: Session, timeout_seconds: float) -> Iterator[None]:
-    """A read-only transaction with a statement timeout, always rolled back.
+def read_only(session: Session, timeout_seconds: float, role: str = READER_ROLE) -> Iterator[None]:
+    """A read-only transaction as `role`, with a statement timeout, always rolled back.
 
     PostgreSQL lets a transaction turn read-only after it has written, so an open transaction is refused here rather
     than silently rolled back with the caller's work in it.
@@ -273,6 +275,13 @@ def read_only(session: Session, timeout_seconds: float) -> Iterator[None]:
     try:
         session.execute(text("SET TRANSACTION READ ONLY"))
         session.execute(select(func.set_config("statement_timeout", str(max(1, round(timeout_seconds * 1000))), True)))
+        try:
+            session.execute(select(func.set_config("role", role, True)))  # SET LOCAL ROLE, with the name bound
+        except DBAPIError as error:  # never fall back to the app's own role
+            if getattr(error.orig, "sqlstate", None) not in {"22023", "42501"}:  # missing, not granted
+                raise
+            raise ToolError(f"Data queries can't run as the role '{role}' ({error.orig}); run the migrations, and "
+                            f"grant it to the database user if the app connects as a different user.") from None
         yield
     finally:
         session.rollback()

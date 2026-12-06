@@ -24,7 +24,7 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 
 | Setting | Local default | Enterprise value |
 | --- | --- | --- |
-| `DATABASE_URL` | compose Postgres on 127.0.0.1 | Azure Database for PostgreSQL (version 17), `sslmode=require`, as a secret reference. |
+| `DATABASE_URL` | compose Postgres on 127.0.0.1 | Azure Database for PostgreSQL (version 17), `sslmode=require`, as a secret reference. The migrate job's user needs `CREATEROLE` (the server admin has it): migration 0018 creates the `NOLOGIN` role `data_query_reader` and makes that user a member. If the api or worker connect as a different user, also run `GRANT data_query_reader TO <that user>`, or data queries fail with a message saying so. |
 | `LLM_PROVIDER` (worker only) | `anthropic` | `openai` for Azure AI Foundry or another OpenAI-compatible endpoint (`app/llm/openai_client.py`); `offline` runs without a model. |
 | `ANTHROPIC_API_KEY` (worker only) | `api/.env` | Key Vault or Container Apps secret reference, when the provider is `anthropic`. |
 | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_REASONING_EFFORT` (worker only) | unset | With `LLM_PROVIDER=openai`: the endpoint's v1 base URL (for Foundry, `https://<resource>.openai.azure.com/openai/v1/`), the key as a secret reference, and `false` if the deployments reject `reasoning_effort`. API keys only: Entra ID (managed identity) authentication is not built. |
@@ -35,6 +35,7 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `API_UPSTREAM` (ui) | `http://api:8000` in compose | The api app's internal https FQDN. |
 | `AUTO_QUEUE_MAX_PER_DAY` | 25 | The daily cap on automatically queued runs (0 turns automatic runs off). |
 | `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` | 10 | Runs a workflow's trigger (new article, schedule) may queue a day, per workflow (0 turns triggers off). |
+| `DATA_QUERY_MAX_ROWS`, `DATA_QUERY_TIMEOUT_SECONDS` | 200, 5 | The most rows one data query returns and its statement timeout (worker and api alike). |
 | `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
