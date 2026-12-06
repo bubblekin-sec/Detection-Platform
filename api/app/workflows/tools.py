@@ -3,12 +3,11 @@
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.dashboard.metrics import passed_stage, profile_runs
-from app.models import Article, ArticleScore, Source, StageResult
-from app.pipeline.run import ACTIVE_STATUSES
+from app.dashboard.metrics import finished_runs, passed_stage, profile_runs
+from app.models import Article, ArticleScore, Source
 from app.profiles.compile import MAX_ARTICLE_CHARS
 from app.profiles.seed import latest_version
 from workflow_engine import ToolContext, ToolError, ToolRegistry
@@ -75,9 +74,6 @@ def article_stats(session: Session, given: ArticleStatsIn) -> ArticleStats:
         raise ToolError(f"Profile '{given.profile}' version {version.version} has no priority threshold.")
     start = now - timedelta(hours=given.hours)
     runs = profile_runs(version)
-    # a run that ended after at least one stage; one cancelled before a worker took it ends with none
-    finished = select(runs.c.article_id).where(runs.c.status.not_in(ACTIVE_STATUSES),
-                                               exists().where(StageResult.run_id == runs.c.id))
     high = ArticleScore.score >= threshold
 
     def count(condition) -> object:
@@ -86,7 +82,7 @@ def article_stats(session: Session, given: ArticleStatsIn) -> ArticleStats:
     rows = session.execute(
         select(Source.slug, Source.name, func.count(Article.id), func.count(ArticleScore.article_id), count(high),
                count(and_(high, Article.id.in_(passed_stage(runs, "extraction")))),
-               count(and_(high, Article.id.not_in(finished))))
+               count(and_(high, Article.id.not_in(finished_runs(runs)))))
         .join(Source, Source.id == Article.source_id)
         .outerjoin(ArticleScore, and_(ArticleScore.article_id == Article.id, ArticleScore.profile_version_id == version.id))
         .where(Article.fetched_at > start, Article.fetched_at <= now)

@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.models import Article, Source
+from app.models import Article, ArticleScore, DetectionRule, PipelineRun, Source, StageResult
+from app.profiles.seed import latest_version, seed_profiles
 from app.workflows.data_queries import READER_ROLE, read_only, run_data_query, validate_data_query
 from app.workflows.datasets import DATASETS, Dataset, DatasetField
 from workflow_engine import Invalid, ToolError
@@ -107,8 +108,8 @@ def test_input_is_validated_against_the_input_schema(db_session, test_settings):
 def test_a_query_that_runs_too_long_is_stopped(db_session, test_settings):
     slow = Dataset(name="slow", description="Test only.",
                    source=lambda: select(literal_column("1").label("one"), func.pg_sleep(1).label("slept")).subquery(),
-                   fields={"one": DatasetField(lambda s: s.c.one, "integer", "One."),
-                           "slept": DatasetField(lambda s: s.c.slept, "string", "Sleeps.")})
+                   fields={"one": DatasetField(lambda s: s.source.c.one, "integer", "One."),
+                           "slept": DatasetField(lambda s: s.source.c.slept, "string", "Sleeps.")})
     datasets = {**DATASETS, "slow": slow}
     query = validate_data_query({"name": "slow_one", "description": "x", "dataset": "slow", "select": ["one", "slept"]},
                                 datasets)
@@ -250,12 +251,109 @@ def test_a_missing_reader_role_is_a_tool_error_not_a_fallback(db_session):
     assert db_session.scalar(text("select current_user")) != "no_such_reader"
 
 
+def _one_of_everything(db_session):
+    """An article with a score, a finished run with two stages, and a rule: a row in every dataset."""
+    seed_profiles(db_session)
+    version = latest_version(db_session, "detection")
+    _article(db_session, _source(db_session, "one"), 1, 10, hours_ago=1)
+    article = db_session.scalars(select(Article)).one()
+    db_session.add(ArticleScore(article_id=article.id, profile_version_id=version.id, score=90.0, breakdown={},
+                                scorer="test"))
+    run = PipelineRun(article_id=article.id, profile_version_id=version.id, status="succeeded", trigger="auto")
+    db_session.add(run)
+    db_session.flush()
+    now = datetime.now(UTC)
+    for stage, tokens in (("relevance", 100), ("extraction", 250)):
+        db_session.add(StageResult(run_id=run.id, stage=stage, status="passed", output={}, model="m",
+                                   input_tokens=tokens, output_tokens=tokens // 10, started_at=now, finished_at=now))
+    db_session.add(DetectionRule(id="00000000-0000-4000-8000-000000000001", run_id=run.id, article_id=article.id,
+                                 group_key={}, observable_ids=[], title="Rule", level="high", sigma_yaml="title: x",
+                                 sigma_hash="h", status="approved"))
+    db_session.commit()
+    return article, version
+
+
 @pytest.mark.parametrize("name", sorted(DATASETS))
 def test_every_dataset_field_is_readable_as_the_reader_role(db_session, test_settings, name):
-    """Ties the grants in migration 0018 (and later ones) to the fields datasets.py offers."""
-    _article(db_session, _source(db_session, "one"), 1, 10, hours_ago=1)
-    db_session.commit()
-    query = validate_data_query({"name": "every_field", "description": "x", "dataset": name,
-                                 "select": list(DATASETS[name].fields)})
+    """Ties the grants in migrations 0018 and 0020 to the fields datasets.py offers."""
+    _one_of_everything(db_session)
+    fields = DATASETS[name].fields
+    query = validate_data_query({"name": "every_field", "description": "x", "dataset": name, "select": list(fields),
+                                 **({"profile": "detection"} if any(f.profile for f in fields.values()) else {})})
 
     assert run_data_query(db_session, query, {}, test_settings)["row_count"] == 1
+
+
+def test_profile_fields_group_and_report_the_version_they_used(db_session, test_settings):
+    article, version = _one_of_everything(db_session)
+    _article(db_session, db_session.get(Source, article.source_id), 2, 10, hours_ago=1)  # unscored, never run
+    db_session.commit()
+
+    result = _rows(db_session, test_settings, {
+        "profile": "detection", "group_by": ["high_priority", "extracted", "finished_run"],
+        "aggregates": [{"name": "n", "fn": "count"}, {"name": "best", "fn": "max", "field": "priority_score"}],
+        "order_by": [{"field": "n"}, {"field": "high_priority"}]})
+
+    assert result["profile"] == {"slug": "detection", "version": version.version,
+                                 "priority_threshold": version.definition["priority"]["threshold"]}
+    assert sorted(result["rows"], key=lambda row: row["extracted"]) == [
+        {"high_priority": None, "extracted": False, "finished_run": False, "n": 1, "best": None},
+        {"high_priority": True, "extracted": True, "finished_run": True, "n": 1, "best": 90.0},
+    ]
+
+
+def test_a_run_reports_its_stages_and_tokens_and_a_rule_its_origin(db_session, test_settings):
+    _one_of_everything(db_session)
+
+    runs = run_data_query(db_session, validate_data_query({
+        "name": "runs_q", "description": "x", "dataset": "pipeline_runs",
+        "select": ["profile", "trigger", "relevance_status", "extraction_status", "rule_generation_status",
+                   "input_tokens", "output_tokens"]}), {}, test_settings)
+    rules = run_data_query(db_session, validate_data_query({
+        "name": "rules_q", "description": "x", "dataset": "detection_rules", "group_by": ["origin", "status"],
+        "aggregates": [{"name": "n", "fn": "count"}]}), {}, test_settings)
+
+    assert runs["rows"] == [{"profile": "detection", "trigger": "auto", "relevance_status": "passed",
+                             "extraction_status": "passed", "rule_generation_status": None,
+                             "input_tokens": 350, "output_tokens": 35}]
+    assert "profile" not in runs
+    assert rules["rows"] == [{"origin": "pipeline", "status": "approved", "n": 1}]
+
+
+def test_an_unknown_profile_is_a_tool_error_and_leaves_no_transaction_open(db_session, test_settings):
+    with pytest.raises(ToolError, match="No profile 'nope'"):
+        _rows(db_session, test_settings, {"profile": "nope", "select": ["scored"]})
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.parametrize(("change", "error"), [
+    ({"select": ["title", "high_priority"]},
+     "profile: high_priority depend on a profile; name it (for example 'detection')"),
+    ({"profile": "detection", "select": ["title"]},
+     "profile: no field of this query depends on a profile; leave profile out"),
+    ({"aggregates": [{"name": "n", "fn": "count_true", "field": "word_count"}]},
+     "aggregates.0.field: count_true needs a boolean field; 'word_count' is integer"),
+    ({"profile": "detection", "group_by": ["source"], "aggregates": [{"name": "m", "fn": "max", "field": "scored"}]},
+     "aggregates.0.field: max doesn't apply to a boolean field; use count_true"),
+])
+def test_profile_and_count_true_validation(change, error):
+    with pytest.raises(Invalid) as caught:
+        validate_data_query({"name": "q_test", "description": "x", "dataset": "articles", **change})
+    assert error in caught.value.errors
+
+
+def test_an_aggregate_named_like_a_profile_field_needs_no_profile(db_session, test_settings):
+    result = _rows(db_session, test_settings, {"group_by": ["source"], "aggregates": [{"name": "scored", "fn": "count"}],
+                                               "order_by": [{"field": "scored", "desc": True}]})
+    assert result["rows"] == [] and "profile" not in result
+
+
+def test_high_priority_needs_a_threshold_but_other_profile_fields_do_not(db_session, test_settings):
+    _one_of_everything(db_session)
+    version = latest_version(db_session, "detection")
+    version.definition = {**version.definition, "priority": {**version.definition["priority"], "threshold": None}}
+    db_session.commit()
+
+    assert _rows(db_session, test_settings, {"profile": "detection", "select": ["scored"]})["rows"] == [{"scored": True}]
+    with pytest.raises(ToolError, match="has no priority threshold"):
+        _rows(db_session, test_settings, {"profile": "detection", "select": ["high_priority"]})

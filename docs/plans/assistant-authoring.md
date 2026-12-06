@@ -4,7 +4,8 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
-2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role) and 6.3 (saved queries as tools) are built, see their notes.
+2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools) and 6.4 (profile fields, `pipeline_runs`
+and `detection_rules`) are built, see their notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -302,6 +303,21 @@ Definitions for the report, agreed with decision 10:
   pooled connection per request for the registry's lookup (fine at this load; memoise the saved list per
   validation if it grows). Follow-up: `export-workflows` does not export data queries, so a library rebuilt from
   `workflows/` would name unknown tools.
-- **Forward note for 6.4** (from the 6.2 review): profile-relative fields need the threshold from
-  `profile_versions.definition`, a JSON column. Granting the reader that column exposes the whole profile
-  definition; use a narrow view or derived column instead.
+- **6.4, profile fields and more datasets** (2026-12-06). A query document gains an optional `profile` (a slug):
+  required when it uses a field marked `profile`, refused when it uses none, so the reviewed document says which
+  profile its numbers are relative to. On `articles`: `priority_score` and `high_priority` (null when unscored:
+  neither high nor low), `scored`, `extracted` and `finished_run`. The threshold question from the 6.2 review is
+  settled without a view: `run_data_query` looks up the latest version and threshold as the app's own role, in a
+  transaction it then rolls back, and binds them into the query; the reader is never granted a profile definition.
+  The result (and a saved query's output model) gains `profile: {slug, version, priority_threshold}`. `extracted`
+  and `finished_run` reuse `passed_stage` and the new `finished_runs` in `app/dashboard/metrics.py`, which
+  `article_stats` now uses too. A new aggregate, `count_true` (boolean fields), lets one query count several flags.
+  `pipeline_runs`: profile, version, status, trigger, times, each stage's status, and token totals; no errors,
+  outputs or prompts. `detection_rules`: origin, title and level (both `untrusted`: model-written from the
+  article), status, review time, duplicate flag; no Sigma, rationale or notes. Migration 0020 grants the columns.
+  Checked against `article_stats` on its mixed-window fixture (`tests/test_article_stats.py`): two queries, all
+  articles and the high-priority ones by source, give its per-source numbers. `article_stats` stays code (decision
+  15): its "not run" is a difference of two counts, which a query can't compute.
+  From review: `min` and `max` are refused on boolean fields (PostgreSQL has neither; `count_true` instead); an
+  aggregate named like a profile field and ordered by is not a use of that field; and a save is compared with the
+  stored document as parsed, so a 6.3 document without `profile` still matches an identical save.

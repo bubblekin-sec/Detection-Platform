@@ -4,6 +4,9 @@ A query is a JSON document (docs/plans/assistant-authoring.md, increment 6): a d
 schema subset, filters, then either selected fields or grouping with aggregates, an order and a limit. It is compiled
 here with SQLAlchemy from the dataset's fields only, so no model writes SQL and nothing outside a dataset can be named.
 It runs in a read-only transaction with a statement timeout, and returns at most DATA_QUERY_MAX_ROWS rows.
+
+A query that uses a profile-relative field names the profile (`profile`); the platform looks up its latest version
+as the app's own role before switching to the reader role, and the result records the version and threshold used.
 """
 
 from collections.abc import Iterator
@@ -18,7 +21,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.workflows.datasets import DATASETS, Dataset, FieldType
+from app.profiles.seed import latest_version
+from app.workflows.datasets import DATASETS, Dataset, FieldType, ProfileScope, Scope
 from workflow_engine import Invalid, ToolError
 from workflow_engine.schemas import check_schema, model_from_schema
 from workflow_engine.validation import pydantic_errors
@@ -54,7 +58,7 @@ class Filter(_Strict):
 
 class Aggregate(_Strict):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")
-    fn: Literal["count", "count_distinct", "sum", "avg", "min", "max"]
+    fn: Literal["count", "count_distinct", "count_true", "sum", "avg", "min", "max"]
     field: str | None = None  # count alone counts rows
 
 
@@ -67,6 +71,7 @@ class DataQuery(_Strict):
     name: str = Field(pattern=NAME_PATTERN)
     description: str = Field(min_length=1, max_length=2000)
     dataset: str
+    profile: str | None = Field(None, min_length=1, max_length=100)  # whose latest version profile fields use
     input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
     where: list[Filter] = Field(default_factory=list, max_length=20)
     select: list[str] = Field(default_factory=list, max_length=50)
@@ -116,15 +121,20 @@ def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) 
         if aggregate.field is None:
             if aggregate.fn != "count":
                 errors.append(f"{path}.field: {aggregate.fn} needs a field")
-        elif known(aggregate.field, f"{path}.field") and aggregate.fn in {"sum", "avg"} \
-                and dataset.fields[aggregate.field].type not in _NUMERIC:
-            errors.append(f"{path}.field: {aggregate.fn} needs a numeric field; '{aggregate.field}' is "
-                          f"{dataset.fields[aggregate.field].type}")
+        elif known(aggregate.field, f"{path}.field"):
+            kind = dataset.fields[aggregate.field].type
+            if aggregate.fn in {"sum", "avg"} and kind not in _NUMERIC:
+                errors.append(f"{path}.field: {aggregate.fn} needs a numeric field; '{aggregate.field}' is {kind}")
+            elif aggregate.fn == "count_true" and kind != "boolean":
+                errors.append(f"{path}.field: count_true needs a boolean field; '{aggregate.field}' is {kind}")
+            elif aggregate.fn in {"min", "max"} and kind == "boolean":  # PostgreSQL has neither for boolean
+                errors.append(f"{path}.field: {aggregate.fn} doesn't apply to a boolean field; use count_true")
     for index, order in enumerate(query.order_by):
         if query.select:
             known(order.field, f"order_by.{index}.field")
         elif order.field not in seen:
             errors.append(f"order_by.{index}.field: '{order.field}' is neither a grouped field nor an aggregate")
+    errors.extend(_profile_problems(query, dataset))
     if not errors:
         try:  # the input model is built when the query runs; fail on save instead
             model_from_schema(query.input_schema, f"{query.name}_input")
@@ -135,13 +145,31 @@ def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) 
     return query
 
 
+def _profile_problems(query: DataQuery, dataset: Dataset) -> list[str]:
+    used = [name for name in _fields_used(query) if name in dataset.fields and dataset.fields[name].profile]
+    if used and query.profile is None:
+        return [f"profile: {', '.join(dict.fromkeys(used))} depend on a profile; name it (for example 'detection')"]
+    if query.profile is not None and not used:
+        return ["profile: no field of this query depends on a profile; leave profile out"]
+    return []
+
+
+def _fields_used(query: DataQuery) -> list[str]:
+    # grouped, an order field is a group_by field (already listed) or an aggregate's name, never a dataset field
+    return [*(item.field for item in query.where), *query.select, *query.group_by,
+            *(aggregate.field for aggregate in query.aggregates if aggregate.field),
+            *(order.field for order in query.order_by if query.select)]
+
+
 def column_types(query: DataQuery, datasets: dict[str, Dataset] = DATASETS) -> dict[str, tuple[FieldType, bool]]:
     """Each column of a validated query's rows, in order, with its type and whether it may be null."""
     dataset = datasets[query.dataset]
-    source = dataset.source()
+    scope = Scope(dataset.source())
 
     def field(name: str) -> tuple[FieldType, bool]:
-        expression = dataset.fields[name].column(source)
+        if dataset.fields[name].nullable is not None:  # computed: never built here, as it may need a profile
+            return dataset.fields[name].type, dataset.fields[name].nullable
+        expression = dataset.fields[name].column(scope)
         column = getattr(expression, "expression", expression)  # an ORM attribute's Column
         return dataset.fields[name].type, getattr(column, "nullable", True)
 
@@ -149,7 +177,7 @@ def column_types(query: DataQuery, datasets: dict[str, Dataset] = DATASETS) -> d
         return {name: field(name) for name in query.select}
     types = {name: field(name) for name in query.group_by}
     for aggregate in query.aggregates:
-        if aggregate.fn in {"count", "count_distinct"}:
+        if aggregate.fn in {"count", "count_distinct", "count_true"}:
             types[aggregate.name] = ("integer", False)
         else:  # null over no rows, or only null values
             types[aggregate.name] = (_AGGREGATE_TYPES.get(aggregate.fn) or field(aggregate.field)[0], True)
@@ -223,6 +251,7 @@ def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], se
 
     `truncated` means DATA_QUERY_MAX_ROWS cut the result; a query's own smaller `limit` never sets it. Without
     `order_by`, which rows a cut keeps is up to the database. `session` must not be in a transaction yet (read_only).
+    A query that names a profile also returns `profile`: the slug, version and priority threshold its fields used.
     """
     try:
         values = model_from_schema(query.input_schema, f"{query.name}_input").model_validate(given)
@@ -230,8 +259,11 @@ def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], se
         raise ToolError("; ".join(pydantic_errors(error))) from None
     values = values.model_dump(by_alias=True)
     dataset = datasets[query.dataset]
-    source = dataset.source()
-    columns = {name: item.column(source) for name, item in dataset.fields.items()}
+    profile = resolve_profile(session, query.profile) if query.profile else None
+    scope = Scope(dataset.source(), profile)
+    source = scope.source
+    columns = {name: dataset.fields[name].column(scope) for name in dict.fromkeys(_fields_used(query))
+               if name in dataset.fields}  # only those used: a profile field needs the profile
     if query.select:
         labelled = {name: columns[name].label(name) for name in query.select}
         statement = select(*labelled.values()).select_from(source)
@@ -255,14 +287,34 @@ def run_data_query(session: Session, query: DataQuery, given: dict[str, Any], se
                 raise ToolError(f"{query.name} ran longer than {settings.data_query_timeout_seconds:g} s; "
                                 "narrow the window or filters") from None
             raise
-    return {"query": query.name, "rows": [{key: _json(value) for key, value in row.items()} for row in rows[:cap]],
-            "row_count": min(len(rows), cap), "truncated": len(rows) > cap}
+    result = {"query": query.name, "rows": [{key: _json(value) for key, value in row.items()} for row in rows[:cap]],
+              "row_count": min(len(rows), cap), "truncated": len(rows) > cap}
+    if profile is not None:
+        result["profile"] = {"slug": profile.slug, "version": profile.version, "priority_threshold": profile.threshold}
+    return result
+
+
+def resolve_profile(session: Session, slug: str) -> ProfileScope:
+    """The named profile's latest version, read as the app's own role in a transaction of its own: the reader role
+    is never granted profile definitions. Leaves the session with no open transaction, as read_only needs."""
+    if session.in_transaction():
+        raise RuntimeError("run_data_query needs a session with no open transaction")
+    try:
+        version = latest_version(session, slug)
+        if version is None:
+            raise ToolError(f"No profile '{slug}'.")
+        return ProfileScope(slug=slug, profile_id=version.profile_id, version=version.version, version_id=version.id,
+                            threshold=(version.definition.get("priority") or {}).get("threshold"))
+    finally:
+        session.rollback()
 
 
 def _aggregate(aggregate: Aggregate, columns: dict[str, ColumnElement]) -> ColumnElement:
     if aggregate.field is None:
         return func.count()
     column = columns[aggregate.field]
+    if aggregate.fn == "count_true":
+        return func.count().filter(column.is_(True))
     return {"count": func.count(column), "count_distinct": func.count(distinct(column)), "sum": func.sum(column),
             "avg": func.avg(column), "min": func.min(column), "max": func.max(column)}[aggregate.fn]
 

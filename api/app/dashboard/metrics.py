@@ -10,6 +10,7 @@ from app.models import Article, ArticleScore, DetectionRule, PipelineRun, Profil
 from app.pipeline.priority import BANDS
 from app.pipeline.priority import band as band_of
 from app.pipeline.status import latest_run
+from app.pipeline.run import ACTIVE_STATUSES
 
 
 def profile_runs(version: ProfileVersion):
@@ -30,6 +31,14 @@ def passed_stage(runs, stage: str):
         .where(StageResult.stage == stage, StageResult.status == "passed")
         .distinct()
     )
+
+
+def finished_runs(runs):
+    """Article ids with at least one of `runs` that ended after a stage ran; one cancelled before a worker took it
+    ended with none, and a queued or running one hasn't ended."""
+    # EXISTS over one column, not SELECT *: the data query reader role may read only some of stage_results
+    return select(runs.c.article_id).where(runs.c.status.not_in(ACTIVE_STATUSES),
+                                          select(StageResult.id).where(StageResult.run_id == runs.c.id).exists())
 
 
 def funnel(session: Session, version: ProfileVersion) -> dict:

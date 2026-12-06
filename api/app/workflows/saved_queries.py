@@ -61,7 +61,8 @@ def save_data_query(session: Session, document: Any, author: str, now: datetime,
         raise Invalid([f"select: the result could not be turned into a model ({type(error).__name__})"]) from None
     stored = query.model_dump(mode="json")
     latest = latest_query(session, query.name)
-    if latest is not None and latest.document == stored:
+    # compared as parsed, so an older document without a key added since (such as profile) still matches
+    if latest is not None and validate_data_query(latest.document).model_dump(mode="json") == stored:
         return latest, False
     version = DataQueryVersion(name=query.name, version=(latest.version + 1) if latest else 1, document=stored,
                                author=author, created_at=now)
@@ -81,8 +82,17 @@ def output_model(query: DataQuery) -> type[BaseModel]:
     row = create_model(f"{query.name}_row", __config__=ConfigDict(extra="forbid"),
                        **{name: ((_PYTHON_TYPES[kind] | None, None) if nullable else (_PYTHON_TYPES[kind], ...))
                           for name, (kind, nullable) in column_types(query).items()})
+    extra = {"profile": (ProfileUsed, ...)} if query.profile else {}
     return create_model(f"{query.name}_output", __config__=ConfigDict(extra="forbid"), query=(str, ...),
-                        version=(int, ...), rows=(list[row], ...), row_count=(int, ...), truncated=(bool, ...))
+                        version=(int, ...), rows=(list[row], ...), row_count=(int, ...), truncated=(bool, ...),
+                        **extra)
+
+
+class ProfileUsed(BaseModel):
+    """The profile version a query's profile-relative fields were read under when it ran."""
+    slug: str
+    version: int
+    priority_threshold: float | None
 
 
 class SavedQueryRegistry(ToolRegistry):

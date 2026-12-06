@@ -1,8 +1,14 @@
 """Saved data queries (app/workflows/saved_queries.py): saved through the API, served as tools to workflows."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy.orm import sessionmaker
 
+from app.models import DataQueryVersion
+from app.profiles.seed import latest_version, seed_profiles
 from app.workflows import build_registry
+from app.workflows.data_queries import validate_data_query
+from workflow_engine import ToolContext
 from tests.test_workflows_api import article, run_worker_once  # noqa: F401 (article is a fixture)
 
 RECENT = {
@@ -97,7 +103,7 @@ def test_an_invalid_query_is_refused_with_every_problem(db_client, db_session):
     assert refused.json()["detail"]["errors"] == ["limit: Input should be greater than or equal to 1"]
     refused = db_client.put("/api/data-queries/recent_articles", json={
         **RECENT, "select": ["content_text", "title"], "order_by": [{"field": "body"}]})
-    fields = "id, title, url, source, source_name, published_at, fetched_at, word_count"
+    fields = "id, title, url, source, source_name, published_at, fetched_at, word_count, priority_score, scored, high_priority, extracted, finished_run"
     assert refused.json()["detail"]["errors"] == [
         f"select.0: no field 'content_text' in dataset 'articles'; available: {fields}",
         f"order_by.0.field: no field 'body' in dataset 'articles'; available: {fields}"]
@@ -171,3 +177,31 @@ def test_a_saved_query_that_can_no_longer_be_served_never_breaks_the_tool_list(d
     tools = [tool["name"] for tool in db_client.get("/api/tools").json()]
     assert "get_article" in tools and "recent_articles" not in tools
     assert "can't be served" in caplog.text
+
+
+def test_a_saved_query_with_profile_fields_reports_the_profile_version_it_read(db_client, db_session, test_settings):
+    seed_profiles(db_session)
+    version = latest_version(db_session, "detection")
+    saved = db_client.put("/api/data-queries/priority_counts", json={
+        "description": "Articles by whether they are high priority.", "dataset": "articles", "profile": "detection",
+        "group_by": ["high_priority"], "aggregates": [{"name": "n", "fn": "count"}]})
+    assert saved.status_code == 201, saved.json()
+    tool = build_registry(sessionmaker(db_session.get_bind()), test_settings).get("priority_counts")
+
+    output = tool.run(tool.input_model.model_validate({}), ToolContext(run_id=1, step_id="q")).model_dump()
+
+    assert output["profile"] == {"slug": "detection", "version": version.version,
+                                 "priority_threshold": version.definition["priority"]["threshold"]}
+    assert "profile" in tool.output_model.model_fields  # a workflow may refer to it
+
+
+def test_a_document_saved_before_a_key_was_added_still_matches_an_identical_save(db_client, db_session):
+    stored = validate_data_query({"name": "recent_articles", **RECENT}).model_dump(mode="json")
+    del stored["profile"]  # as 6.3 stored it
+    db_session.add(DataQueryVersion(name="recent_articles", version=1, document=stored, author="local",
+                                    created_at=datetime.now(UTC)))
+    db_session.commit()
+
+    again = db_client.put("/api/data-queries/recent_articles", json=RECENT)
+
+    assert (again.status_code, again.json()["version"]) == (200, 1)
