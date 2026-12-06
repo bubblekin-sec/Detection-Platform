@@ -153,7 +153,7 @@ Definitions for the report, agreed with decision 10:
    here runs against test data we create (decision 19); it gives the worker its first outbound route to a non-feed
    host. A saved hunting query is a document: `name`, `description`, `platform`, `query`, `lookback_hours`
    (required, sent as an API parameter), `input_schema`, optional `limit`. The text sent is the reviewed body plus
-   `| take N+1`; the output is `{query, version, platform, columns, rows, row_count, truncated, lookback_hours,
+   `| take N+1`; the output is `{query, version, platform, columns, rows, row_count, truncated, columns_truncated, lookback_hours,
    untrusted: true}`, with rows untyped. No engine change.
    1. *Document, static checks, corpus.* `app/hunting/document.py` and `kql_check.py`: strict parsing; a size cap;
       no dot commands; a denylist of constructs that reach outward or hide what is read (`externaldata`,
@@ -452,3 +452,45 @@ Definitions for the report, agreed with decision 10:
   will meet most, and an allowlist can follow; a column `FileProfile` adds (`GlobalPrevalence`) is reported as
   unknown, a warning for a person; no syntax is checked until the emulator (7.4); the typed catalog is left to 7.4,
   its first user. For 7.2: the row cap goes on a new line, or a query ending in a comment swallows it.
+- **7.2, saved hunting queries are tools, on a fake client** (2026-12-06). Migration 0021 (`hunting_query_versions`),
+  `app/hunting/saved.py` (check, save, and `hunting_tool`, the only code that hands query text to a client),
+  `client.py` (`HuntingClient`, `HuntingResult`, `HuntingError`, and the disabled client used wherever none is
+  configured), `factory.py` (`build_hunting_clients`, which returns none until 7.3), `explain.py` and `router.py`
+  (`/api/hunting-queries`, mirroring the data query routes, with `/validate`). `SavedQueryRegistry` serves them after
+  the data queries, and `build_registry(hunting=...)` takes the clients; only the worker passes any, so the API's
+  registry lists and validates hunting tools and fails if one is run. The tool is `for_agents=False`: the engine
+  already refuses it in a skill's `allowed_tools`. Its input is the empty object and its output
+  `{query, version, platform, lookback_hours, columns, rows, row_count, truncated, untrusted: true}`; the text sent is
+  the saved text, right-trimmed, then `| take N+1` on a new line, where N is the query's `limit` or
+  `HUNTING_MAX_ROWS` if smaller, and `truncated` is true whenever more than N came back (unlike a data query, whose
+  own limit never sets it). Returned strings lose control and invisible characters and are cut to 2,000 characters;
+  nested values become their JSON text. Rows are untyped, so a workflow's reference to a row column passes the save
+  check and is only resolved when it runs (a test pins that the save is accepted). Names are one namespace across
+  code tools, data queries and hunting queries, checked on both saves; the pattern moved to `app/tool_names.py` so
+  `app/hunting` need not import `app.workflows`. Settings `HUNTING_MAX_ROWS`, `HUNTING_TIMEOUT_SECONDS` and
+  `HUNTING_MAX_LOOKBACK_HOURS` arrived here, ahead of 7.3, because the tool and the explanation need them.
+  `GET /api/tools` gained `hunting_query_version`. No engine change.
+  From review: a stored version becomes a tool only if it passes today's checks and this process's lookback cap
+  (as a data query is re-validated), so tightening either stops older versions being sent until they are saved
+  again; one result is bounded in total (50 columns a row, 1,000,000 characters of names and text, `truncated`
+  when rows are dropped for it); lone surrogates are stripped and a non-finite number becomes null, because JSONB
+  refuses both and the failure would have ended the run as an internal error; only nested values are JSON-encoded;
+  column names that become equal once cleaned stay apart; a platform error is cleaned and cut to 500 characters
+  before it becomes the step's error; an identical save is compared as parsed. Verified sound by the reviewer:
+  the only `client.run(` is the saved tool's closure, the tool ignores its input and a step that passes one is
+  refused on save, and the engine refuses a tool that is not `for_agents` at skill save, in the agent's tool list
+  and at call time.
+  From the second review: `columns_truncated` says when columns past the 50th were left out (`truncated` is about
+  rows only), and "What saving approves" states every bound (rows, columns, characters a cell and in all); a stored
+  version that today's checks or this process's lookback cap refuse is served as a tool that fails with the reason
+  and "save it again", not dropped, so a workflow names the cause rather than an unknown tool (the API lists it
+  too); half a surrogate pair anywhere in a hunting or data query document is a 422 naming the field, not a 500
+  (`app/text.py` now owns the invisible-character categories for the check and the cleaning); `fork` and `facet`
+  are refused, because they return several result tables and the row cap bounds one; a test walks the imports of
+  `document.py` and `saved.py` to keep them off `app.workflows`; the 0021 downgrade was run once by hand.
+  Left: nothing records a call or caps calls a day (7.3); the two saves check each other's names without a shared
+  constraint, so two saves of one new name at the same moment, one of each kind, both succeed and the data query
+  wins in the registry (pinned by a test; an advisory lock on the name in both saves would close it); a hunting
+  query hidden that way still reports `hidden_by_built_in_tool: false`; a result row that is not an object is an
+  internal error, so 7.3's client must keep to `HuntingResult`; no UI (7.8).
+

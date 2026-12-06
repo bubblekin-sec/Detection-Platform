@@ -4,12 +4,14 @@ The engine itself is `workflow_engine/` and knows nothing about this app. Everyt
 (the enterprise platform) writes its own version of; see docs/enterprise-handoff.md ("Porting the workflow engine").
 """
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import literal, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.hunting.client import HuntingClient
 from app.pipeline.workers import live_worker
 from app.workflows.query_drafts import register_query_draft_tools
 from app.workflows.saved_queries import SavedQueryRegistry
@@ -26,10 +28,13 @@ LOCAL_IDENTITY = "local"
 
 def build_registry(
     session_factory: sessionmaker[Session], settings: Settings, sink: DraftSink | None = None,
+    hunting: Mapping[str, HuntingClient] | None = None,
 ) -> SavedQueryRegistry:
     """This app's tools plus the engine's built-in and assistant ones, with the catalog from WORKFLOW_CATALOG_PATH.
-    Drafted rules go to `sink`, by default the review queue. Saved data queries are tools too (saved_queries.py)."""
-    registry = SavedQueryRegistry(session_factory, settings)
+    Drafted rules go to `sink`, by default the review queue. Saved data queries are tools too (saved_queries.py), and so are
+    saved hunting queries, which can reach a security platform only through the clients in `hunting`: the worker
+    passes app.hunting.factory.build_hunting_clients(settings); nothing else passes any."""
+    registry = SavedQueryRegistry(session_factory, settings, hunting)
     register_tools(registry, session_factory)
     attack = default_catalog()
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)

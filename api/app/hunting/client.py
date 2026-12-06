@@ -1,0 +1,37 @@
+"""What running a hunting query needs from a security platform, and the client used when none is configured.
+
+One client per platform, built only by app/hunting/factory.py and only for the worker. The API's registry holds
+none, so no route can send a query.
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+PLATFORM_NAMES = {"defender": "Microsoft Defender XDR", "xsiam": "Cortex XSIAM"}
+_SHORT_NAMES = {"defender": "Defender XDR", "xsiam": "XSIAM"}
+
+
+class HuntingError(Exception):
+    """A failure the person running the workflow should read (throttled, refused, timed out). Its message becomes
+    the step's error, so it never holds a credential or a response body."""
+
+
+@dataclass(frozen=True)
+class HuntingResult:
+    columns: list[dict[str, str]] = field(default_factory=list)  # {"name", "type"}, as the platform reports them
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+
+class HuntingClient(Protocol):
+    def run(self, query: str, *, lookback_hours: int, timeout_seconds: float) -> HuntingResult:
+        """Run the query text as given over the last `lookback_hours`. Raises HuntingError."""
+        ...
+
+
+class DisabledHuntingClient:
+    def __init__(self, platform: str):
+        self._platform = _SHORT_NAMES.get(platform, platform)
+
+    def run(self, query: str, *, lookback_hours: int, timeout_seconds: float) -> HuntingResult:
+        raise HuntingError(f"Hunting is not configured for {self._platform} here; nothing was sent. "
+                           "A worker with the platform's settings runs hunting queries.")

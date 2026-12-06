@@ -22,12 +22,13 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.profiles.seed import latest_version
+from app.text import lone_surrogates
+from app.tool_names import NAME_PATTERN
 from app.workflows.datasets import DATASETS, Dataset, FieldType, ProfileScope, Scope
 from workflow_engine import Invalid, ToolError
 from workflow_engine.schemas import check_schema, model_from_schema
 from workflow_engine.validation import pydantic_errors
 
-NAME_PATTERN = r"^[a-z][a-z0-9_]{2,62}$"  # a tool name, as request_tool checks it
 MAX_WITHIN_HOURS = 24 * 366
 # Created by migration 0018 with SELECT on the datasets' columns only; queries run as it (read_only).
 READER_ROLE = "data_query_reader"
@@ -83,6 +84,8 @@ class DataQuery(_Strict):
 
 def validate_data_query(document: Any, datasets: dict[str, Dataset] = DATASETS) -> DataQuery:
     """The parsed query, or Invalid listing every problem as "path: message"."""
+    if surrogates := lone_surrogates(document):
+        raise Invalid(surrogates)
     try:
         query = DataQuery.model_validate(document)
     except ValidationError as error:

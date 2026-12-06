@@ -1,0 +1,3 @@
+// refused: 'facet' is not allowed
+DeviceProcessEvents
+| facet by FileName, DeviceName

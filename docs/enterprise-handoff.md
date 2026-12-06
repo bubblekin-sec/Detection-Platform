@@ -36,6 +36,7 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `AUTO_QUEUE_MAX_PER_DAY` | 25 | The daily cap on automatically queued runs (0 turns automatic runs off). |
 | `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` | 10 | Runs a workflow's trigger (new article, schedule) may queue a day, per workflow (0 turns triggers off). |
 | `DATA_QUERY_MAX_ROWS`, `DATA_QUERY_TIMEOUT_SECONDS` | 200, 5 | The most rows one data query returns and its statement timeout (worker and api alike). |
+| `HUNTING_MAX_ROWS`, `HUNTING_TIMEOUT_SECONDS`, `HUNTING_MAX_LOOKBACK_HOURS` | 200, 60, 720 | The most rows one saved hunting query returns, how long the security platform may take, and the longest lookback a query may ask for. Give the api and the worker the same values: the api checks and explains a save with its own (the row cap is part of the text a reviewer approves), and the worker applies its own when it builds the tool, so a saved query over the worker's lookback cap is not sent until it is saved again. Keep the timeout below `RUN_STALE_AFTER_SECONDS`. |
 | `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
@@ -76,6 +77,15 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
 - Pushing rules to a repository or SIEM, or opening pull requests.
 - Scheduled feed fetching (a Container Apps Job running `cli fetch --all-active` would do it).
 - KQL syntax validation against a live Defender tenant.
+- Connecting hunting queries to a tenant. Saved hunting queries (`api/app/hunting/`, `hunting_query_versions`,
+  `/api/hunting-queries`) are checked, saved, explained and served to workflows as tools, but
+  `app/hunting/factory.py` `build_hunting_clients` returns no client, so a step that calls one fails with "Hunting is
+  not configured". Everything is built against test data (assistant authoring decision 19); the tenant connection,
+  its identity and its permission are made here. Before any client is configured, put
+  `PUT /api/hunting-queries/{name}` behind sign-in with its own role: that save is the approval that lets a workflow
+  run the text against the tenant, and no route is authenticated yet. Run the corpus in
+  `api/tests/fixtures/hunting/` on the tenant first: every `accepted/` query should parse there, and the lexical
+  checks in `app/hunting/kql_check.py` have never been compared with what Defender itself refuses.
 - A Container Apps–native model provider (e.g. Azure OpenAI) behind `LLMClient`.
 
 ## Porting the workflow engine

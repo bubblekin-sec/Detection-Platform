@@ -157,7 +157,7 @@ def test_a_built_in_tool_that_takes_a_saved_name_wins_and_the_query_says_so(db_c
 
     assert registry.get("recent_articles").description == "Now built in."
     assert [tool.description for tool in registry if tool.name == "recent_articles"] == ["Now built in."]
-    assert "hidden by the built-in tool" in caplog.text
+    assert "is hidden by another tool of the same name" in caplog.text
     assert db_client.get("/api/data-queries").json()[0]["hidden_by_built_in_tool"] is True
     assert db_client.get("/api/data-queries/recent_articles").json()["hidden_by_built_in_tool"] is True
 

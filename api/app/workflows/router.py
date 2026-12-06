@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from app.workflows.assistant_cap import check_assistant_cap
+from app.hunting.saved import latest_hunting_queries
 from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
     Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_skill, validate_workflow,
@@ -309,7 +310,8 @@ def skill_schema() -> Response:
 
 
 class ToolOut(ToolInfo):
-    data_query_version: int | None = None  # a saved data query's latest version; null for a tool built in
+    data_query_version: int | None = None  # a saved data query's latest version; null for any other tool
+    hunting_query_version: int | None = None  # a saved hunting query's latest version; null for any other tool
 
 
 @router.get("/api/tools")
@@ -318,9 +320,11 @@ def list_tools(request: Request, session: SessionDep) -> list[ToolOut]:
     registry = request.app.state.workflow_registry
     built_in = registry.code_tool_names()
     saved = {version.name: version.version for version in latest_queries(session)}
+    hunting = {version.name: version.version for version in latest_hunting_queries(session)}
     return [ToolOut(name=tool.name, description=tool.description, for_agents=tool.for_agents,
                     input_schema=tool.input_schema(), output_schema=tool.output_schema(),
-                    data_query_version=None if tool.name in built_in else saved.get(tool.name))
+                    data_query_version=None if tool.name in built_in else saved.get(tool.name),
+                    hunting_query_version=None if tool.name in built_in or tool.name in saved else hunting.get(tool.name))
             for tool in registry]
 
 

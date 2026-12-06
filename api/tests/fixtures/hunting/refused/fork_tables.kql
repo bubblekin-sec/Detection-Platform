@@ -1,0 +1,3 @@
+// refused: 'fork' is not allowed
+DeviceProcessEvents
+| fork (take 10) (summarize count() by DeviceName)

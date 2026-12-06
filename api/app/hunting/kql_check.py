@@ -14,10 +14,10 @@ name used as a table somewhere other than those positions (`(Name)` alone inside
 """
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 
 from app.detection.kql_schema import TABLES, check_kql, strip
+from app.text import invisible
 
 # Functions Defender XDR advanced hunting provides itself (from the Microsoft Learn pages; not checked on a tenant).
 DEFENDER_FUNCTIONS = frozenset({"FileProfile", "DeviceFromIP", "AssignedIPAddresses", "SeenBy"})
@@ -33,6 +33,8 @@ _DENIED_WORDS = {
     "stored_query_result": _UNSEEN,
     "search": _EVERYTHING,
     "find": _EVERYTHING,
+    "fork": "returns several result tables, and the row cap bounds only one",
+    "facet": "returns several result tables, and the row cap bounds only one",
 }
 _ELSEWHERE = "reaches another cluster, database or workspace"
 _DENIED_CALLS = {
@@ -56,7 +58,6 @@ _CALL = re.compile(r"(?<![\w.$])([A-Z_]\w*)\s*\(")
 _IDENT = re.compile(r"(?<![\w.$])[A-Za-z_]\w*")
 # Lowercase words that can stand where a table name does without being one.
 _NOT_TABLES = frozenset({"true", "false", "null", "print", "range", "union"})
-_INVISIBLE = {"Cc", "Cf", "Zl", "Zp"}  # control and format characters, line and paragraph separators
 
 
 @dataclass
@@ -72,7 +73,7 @@ def check_hunting_kql(kql: str) -> KqlCheck:
 
     The first four refusals return alone: past any of them the text can't be split into strings and code reliably."""
     kql = kql.replace("\r\n", "\n")
-    hidden = sorted({f"U+{ord(char):04X}" for char in kql if char not in "\n\t" and unicodedata.category(char) in _INVISIBLE})
+    hidden = sorted({f"U+{ord(char):04X}" for char in kql if invisible(char)})
     if hidden:
         return KqlCheck(errors=[f"a control or invisible character ({', '.join(hidden)}) is not allowed: "
                                 "it can hide where a line or a comment ends"])

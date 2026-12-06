@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # Data queries (app/workflows/data_queries.py): the most rows one returns, and how long its statement may run.
     data_query_max_rows: int = Field(default=200, ge=1, le=10_000)
     data_query_timeout_seconds: float = Field(default=5, gt=0, le=60)
+    # Hunting queries (app/hunting/): the most rows one returns, how long the platform may take, and the longest
+    # lookback a saved query may ask for.
+    hunting_max_rows: int = Field(default=200, ge=1, le=10_000)
+    hunting_timeout_seconds: float = Field(default=60, gt=0, le=600)
+    hunting_max_lookback_hours: int = Field(default=720, ge=1, le=8760)
     # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
     # deferred and never retried. 0 turns triggers off.
     workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)

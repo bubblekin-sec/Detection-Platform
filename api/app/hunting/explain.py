@@ -1,0 +1,58 @@
+"""What a hunting query sends, reads and may return, as a reviewer reads it before saving (assistant authoring 7.2).
+
+Written from the checked document and the settings, so the editor never re-implements a check.
+"""
+
+from pydantic import BaseModel
+
+from app.config import Settings
+from app.hunting.client import PLATFORM_NAMES
+from app.hunting.document import CheckedHuntingQuery
+from app.hunting.saved import MAX_CELL_CHARS, MAX_COLUMNS, MAX_OUTPUT_CHARS, row_limit, text_sent
+from app.workflows.query_explain import Callers
+
+
+class TableRead(BaseModel):
+    name: str
+    collected: bool  # in the telemetry inventory (TELEMETRY_TABLES)
+
+
+class HuntingExplanation(BaseModel):
+    platform: str
+    platform_name: str
+    sent: str  # the exact text the platform receives: the reviewed query, then the row cap
+    tables: list[TableRead]
+    columns: list[str]  # catalog columns the text names
+    warnings: list[str]
+    lookback_hours: int  # sent as the query's time range; the text needs no time filter of its own
+    limit: int | None  # the query's own
+    row_cap: int  # HUNTING_MAX_ROWS
+    rows: str
+    timeout_seconds: float  # HUNTING_TIMEOUT_SECONDS
+    notices: list[str]  # what running it means, whatever the text says
+    agents_can_call: bool  # always false: a workflow's fixed step is the only caller
+    latest_version: int | None  # null for a new query
+    used_by: Callers
+
+
+def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, latest_version: int | None,
+                          used_by: Callers) -> HuntingExplanation:
+    query = checked.query
+    name = PLATFORM_NAMES[query.platform]
+    return HuntingExplanation(
+        platform=query.platform, platform_name=name, sent=text_sent(query, settings),
+        tables=[TableRead(name=table, collected=table in settings.telemetry_inventory) for table in checked.tables],
+        columns=checked.columns, warnings=checked.warnings, lookback_hours=query.lookback_hours, limit=query.limit,
+        row_cap=settings.hunting_max_rows,
+        rows=(f"Returns at most {row_limit(query, settings):,} rows and the first {MAX_COLUMNS} columns, each text "
+              f"value cut to {MAX_CELL_CHARS:,} characters and {MAX_OUTPUT_CHARS:,} characters in all; the result "
+              "says `truncated` when more rows match and `columns_truncated` when columns were left out. "
+              "Project only the columns a later step needs."),
+        timeout_seconds=settings.hunting_timeout_seconds,
+        notices=[
+            f"Runs against the live {name} tenant each time a workflow step calls it, and uses its query quota.",
+            "Every string it returns is tenant data that an attacker may have written (a file name, a command line, "
+            "an email subject). Results are marked untrusted; a later step's model reads them as data.",
+            "These checks read names in the text; they don't parse it. Read the query itself before saving.",
+        ],
+        agents_can_call=False, latest_version=latest_version, used_by=used_by)

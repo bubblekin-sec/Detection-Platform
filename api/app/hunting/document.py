@@ -10,7 +10,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.hunting.kql_check import check_hunting_kql
-from app.workflows.data_queries import NAME_PATTERN  # a tool name: saved queries of both kinds share the namespace
+from app.text import lone_surrogates
+from app.tool_names import NAME_PATTERN
 from workflow_engine import Invalid
 from workflow_engine.validation import pydantic_errors
 
@@ -53,6 +54,8 @@ def check_hunting_query(
     an error for the assistant (`assistant=True`), which is more likely to have invented it. `collected` is the
     telemetry inventory: a table outside it is a warning.
     """
+    if surrogates := lone_surrogates(document):
+        raise Invalid(surrogates)
     try:
         query = HuntingQuery.model_validate(document)
     except ValidationError as error:

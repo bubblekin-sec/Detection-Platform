@@ -5,11 +5,15 @@ worker each build their tool registry once at start-up; `SavedQueryRegistry` loo
 every `get` and iteration, so a query saved through one process is a tool in the other without a restart. The engine
 reads a registry only through `get` and iteration (workflow_engine/PORTING.md), so it needs no change for this.
 
-Code tools win a name clash, and saving a query under a code tool's name is refused. Runs do not pin a query's
+Saved hunting queries (app/hunting/saved.py) are served the same way, after the data queries. The three kinds share
+one namespace: code tools win a name clash, then data queries, and saving refuses a name another kind holds.
+
+Runs do not pin a query's
 version (assistant authoring decision 15): a step uses the latest version when it runs, and its output records which.
 """
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -19,7 +23,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
-from app.models import DataQueryVersion
+from app.hunting.client import DisabledHuntingClient, HuntingClient
+from app.hunting.saved import hunting_tool, latest_hunting_queries, latest_hunting_query, refused_hunting_tool
+from app.models import DataQueryVersion, HuntingQueryVersion
 from app.profiles.seed import latest_version
 from app.workflows.data_queries import DataQuery, column_types, run_data_query, validate_data_query
 from workflow_engine import Invalid, Tool, ToolContext, ToolRegistry, VersionConflict
@@ -54,6 +60,8 @@ def check_data_query(session: Session, document: Any, taken: set[str]) -> DataQu
     query = validate_data_query(document)
     if query.name in taken:
         raise Invalid([f"name: '{query.name}' is the name of a tool built into the platform; choose another"])
+    if latest_hunting_query(session, query.name) is not None:
+        raise Invalid([f"name: '{query.name}' is a saved hunting query; choose another"])
     if query.profile is not None and latest_version(session, query.profile) is None:  # else it fails on every run
         raise Invalid([f"profile: no profile '{query.profile}'"])
     try:  # as validate_skill does: a schema that passes the checks but still can't become a model
@@ -105,13 +113,18 @@ class ProfileUsed(BaseModel):
 
 
 class SavedQueryRegistry(ToolRegistry):
-    """Code tools, then the latest version of each saved data query."""
+    """Code tools, then the latest version of each saved data query, then of each saved hunting query.
 
-    def __init__(self, session_factory: sessionmaker[Session], settings: Settings):
+    `hunting` holds the platform clients, by platform. Only the worker passes any: everywhere else a hunting tool
+    is listed and validated against, and fails if run, so the API can never send a query."""
+
+    def __init__(self, session_factory: sessionmaker[Session], settings: Settings,
+                 hunting: Mapping[str, HuntingClient] | None = None):
         super().__init__()
         self._session_factory = session_factory
         self._settings = settings
-        self._built: dict[int, Tool | None] = {}  # by version id: versions never change
+        self._hunting = dict(hunting or {})
+        self._built: dict[tuple, Tool | None] = {}  # by table and version: versions never change
 
     def code_tool_names(self) -> set[str]:
         return {tool.name for tool in super().__iter__()}
@@ -121,24 +134,35 @@ class SavedQueryRegistry(ToolRegistry):
         if tool is not None:
             return tool
         with self._session_factory() as session:
-            version = latest_query(session, name)
+            version = latest_query(session, name) or latest_hunting_query(session, name)
         return self._tool(version) if version is not None else None
 
     def __iter__(self):
         tools = {tool.name: tool for tool in super().__iter__()}
         with self._session_factory() as session:
-            saved = latest_queries(session)
+            saved = [*latest_queries(session), *latest_hunting_queries(session)]
         for version in saved:
-            if version.name in tools:  # a code tool took the name after the query was saved
-                log.warning("Saved data query %s is hidden by the built-in tool of the same name", version.name)
+            if version.name in tools:  # a code tool took the name after it was saved, or two saves raced
+                log.warning("Saved query %s (%s) is hidden by another tool of the same name", version.name,
+                            version.__tablename__)
             elif (tool := self._tool(version)) is not None:
                 tools[version.name] = tool
         return iter(sorted(tools.values(), key=lambda tool: tool.name))
 
-    def _tool(self, version: DataQueryVersion) -> Tool | None:
-        if version.id not in self._built:
-            self._built[version.id] = self._build(version)
-        return self._built[version.id]
+    def _tool(self, version: DataQueryVersion | HuntingQueryVersion) -> Tool | None:
+        key = (version.__tablename__, version.id, version.name, version.version)
+        if key not in self._built:
+            self._built[key] = (self._build_hunting if isinstance(version, HuntingQueryVersion) else self._build)(version)
+        return self._built[key]
+
+    def _build_hunting(self, version: HuntingQueryVersion) -> Tool:
+        platform = version.document.get("platform", "") if isinstance(version.document, dict) else ""
+        try:
+            return hunting_tool(version, self._hunting.get(platform) or DisabledHuntingClient(platform), self._settings)
+        except Exception as error:  # the checks or the lookback cap tightened under it: not sent until saved again
+            log.warning("Saved hunting query %s v%s is refused by today's checks: %s", version.name, version.version,
+                        error)
+            return refused_hunting_tool(version, "; ".join(error.errors) if isinstance(error, Invalid) else str(error))
 
     def _build(self, version: DataQueryVersion) -> Tool | None:
         try:

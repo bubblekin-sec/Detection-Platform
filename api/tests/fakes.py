@@ -94,3 +94,17 @@ class ScriptedLLM:
             output = schema.model_validate(output)
         usage = LLMUsage(input_tokens=1200, output_tokens=150, cache_read_tokens=0)
         return LLMResult(output=output, model=model, usage=usage, request_id="req_test")
+
+
+class FakeHuntingClient:
+    """Stands in for a security platform: returns one result (or raises one error) and records what it was sent."""
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        self.calls: list[dict] = []
+
+    def run(self, query, *, lookback_hours, timeout_seconds):
+        self.calls.append({"query": query, "lookback_hours": lookback_hours, "timeout_seconds": timeout_seconds})
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
