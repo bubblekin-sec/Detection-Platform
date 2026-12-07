@@ -52,13 +52,13 @@ class AlertReader(Protocol):
 
 class RuleReader(Protocol):
     def list_detection_rules(self, *, top: int, timeout_seconds: float) -> Page:
-        """At most `top` of the platform's detection rules, most recently changed first, in one request. Raises
-        HuntingError."""
+        """At most `top` of the platform's detection rules, in one request: Defender XDR's custom detection rules
+        most recently changed first, XSIAM's correlation rules in the order it sends them. Raises HuntingError."""
         ...
 
 
-class PlatformClient(HuntingClient, AlertReader, Protocol):
-    """What app/hunting/factory.py builds for a platform. Defender XDR's is also a RuleReader."""
+class PlatformClient(HuntingClient, AlertReader, RuleReader, Protocol):
+    """What app/hunting/factory.py builds for a platform."""
 
 
 class DisabledHuntingClient:

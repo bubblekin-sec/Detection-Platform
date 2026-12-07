@@ -678,4 +678,33 @@ Definitions for the report, agreed with decision 10:
   its own `wall_clock`. Tests added for a reply longer than asked for, `Retry-After`, the lookback cap and the day's
   calls on `xsiam_alerts`, and both platforms configured together. Docs that listed the reads now name
   `xsiam_alerts`.
+- **7.5.5, `xsiam_detection_rules`** (2026-12-07). Palo Alto's reference pages could not be read (the Stoplight
+  pages answer 404, the docs site "Page Not Found"), so the request and the rule properties come from Palo Alto's own
+  XSOAR integration (`demisto/content`, `Packs/CortexXDR/Integrations/CortexXDRIR` at commit 74d3abf, 2026-11-04):
+  `get_correlation_rules` POSTs `{"request_data": {"filters", "search_from", "search_to", "extended_view"}}` to
+  `/public_api/v1/correlations/get` and reads a top-level `objects` (its tests mock `{"objects": [...]}`, and
+  `{"objects": [...], "objects_count": N}` for a delete); `xdr-correlation-rule-list` lists the properties;
+  severities are `SEV_010_INFO` to `SEV_050_CRITICAL`; `mitre_defs` is `{"TA0005 - Defense Evasion": ["T1014 -
+  Rootkit"]}`. XSIAM's rules are read as its correlation rules, its XQL detections and the counterpart of Defender's
+  custom rules; BIOC rules (`/bioc/get`) are left for a later read. `XsiamClient.list_detection_rules` sends one
+  signed POST with no filter and `search_to` one more than the limit (1 to 100, as for alerts: no larger page is
+  documented, so a limit of 100 asks for 100), keeps XSIAM's order (no sort is documented and no property says when a
+  rule changed), reads the rules at the top level or under `reply`, and says `more` when more came back or
+  `objects_count` is larger than the page. The tool (`reads.py`, `for_agents=False`, kind `detection_rules`) takes
+  only `limit` (default 100, cut to `HUNTING_MAX_ROWS`) and returns each rule's id, name, description, `enabled`,
+  severity, execution mode, schedule, search window, action (`ALERTS`, or a write to its dataset), dataset, alert
+  name and category, tactic and technique ids
+  parsed from `mitre_defs` (ASCII only, once each), and its XQL cut at 10,000 characters with `query_truncated`;
+  alert field mappings, lookups and the drilldown query are left out. Both XSIAM reads share the client's `_post` and
+  its failures, which name what was read. `stand_ins/xsiam_rules.py` holds four rules, one disabled, one real-time,
+  with `3003` the rule behind alert x1006; the fake's `correlations/get` takes only the client's body. The XQL in
+  them is not checked: nothing checks XQL until 7.6. With this, 7.5 is built.
+  From review: the client read the rules from `reply.objects`, an inference from the alert endpoint; the
+  integration's tests put `objects` and `objects_count` at the top level, so the client reads them there (and still
+  under `reply`, which costs nothing), and the fake answers top-level. With `search_to` exactly the limit, `truncated`
+  rested on `objects_count` being the tenant's total; the read asks for one more, as Defender's does, and only a
+  limit of 100 still rests on the count. Technique ids were capped before duplicates were dropped, so a technique
+  under several tactics could crowd out the rest; they are deduplicated first. `action` is returned, since a rule
+  that writes to a dataset raises no alert. Tests added for both answer shapes, a longer page with a small count, and
+  the repeated technique.
 

@@ -1,5 +1,6 @@
-"""Reading Cortex XSIAM alerts (assistant authoring increment 7.5.4): the XSIAM client's signed request, its factory
-settings, the fake security API's answer and the `xsiam_alerts` tool. Nothing here reaches the network: the client
+"""Reading Cortex XSIAM alerts and correlation rules (assistant authoring increments 7.5.4 and 7.5.5): the XSIAM
+client's signed requests, its factory settings, the fake security API's answers and the `xsiam_alerts` and
+`xsiam_detection_rules` tools. Nothing here reaches the network: the client
 talks to an httpx.MockTransport or to the fake API in process."""
 
 import hashlib
@@ -308,3 +309,179 @@ def test_the_xsiam_read_follows_the_lookback_cap_and_the_days_calls(db_session, 
     db_session.expire_all()
     call = db_session.scalars(select(HuntingQueryCall)).one()
     assert (call.platform, call.kind, call.status) == ("xsiam", "alerts", "refused")
+
+
+# Correlation rules: the client, the fake and the xsiam_detection_rules tool. Counted by hand from
+# stand_ins/xsiam_rules.py: rules 3001 to 3004 in that order; 3002 disabled; 3003 raises alert x1006.
+
+def _rules_reply(*rules: dict, total: int | None = None) -> httpx.Response:
+    """Top-level, as the XSOAR integration's tests mock correlations/get."""
+    return httpx.Response(200, json={"objects_count": len(rules) if total is None else total, "objects": list(rules)})
+
+
+def test_a_rule_read_is_one_signed_post_with_no_filter_for_one_more_than_asked():
+    client, seen = _client(_rules_reply({"rule_id": 1}), _rules_reply())
+
+    page = client.list_detection_rules(top=40, timeout_seconds=30)
+    client.list_detection_rules(top=100, timeout_seconds=30)
+
+    request, at_most = seen
+    assert (request.method, str(request.url)) == ("POST", "https://api-acme.xdr.example/public_api/v1/correlations/get")
+    nonce, timestamp = request.headers["x-xdr-nonce"], request.headers["x-xdr-timestamp"]
+    assert request.headers["Authorization"] == hashlib.sha256(f"{KEY}{nonce}{timestamp}".encode()).hexdigest()
+    assert json.loads(request.content) == {"request_data": {"filters": [], "search_from": 0, "search_to": 41,
+                                                            "extended_view": False}}
+    assert json.loads(at_most.content)["request_data"]["search_to"] == 100  # the page's limit
+    assert (page.items, page.more) == ([{"rule_id": 1}], False)
+
+
+def test_rules_are_read_at_the_top_level_or_under_reply():
+    rules = [{"rule_id": 1}, {"rule_id": 2}]
+    client, _ = _client(_rules_reply(*rules, total=5),
+                        httpx.Response(200, json={"reply": {"objects_count": 5, "objects": rules}}))
+
+    top_level = client.list_detection_rules(top=10, timeout_seconds=30)
+    wrapped = client.list_detection_rules(top=10, timeout_seconds=30)
+
+    assert top_level == wrapped == Page(items=rules, more=True)
+
+
+def test_rules_keep_xsiams_order_and_more_is_said_from_the_count():
+    client, _ = _client(_rules_reply({"rule_id": 2}, {"rule_id": 1}, total=7),
+                        _rules_reply({"rule_id": 2}, {"rule_id": 1}, {"rule_id": 3}, total=2),
+                        _rules_reply({"rule_id": 2}, total=True))
+
+    counted = client.list_detection_rules(top=2, timeout_seconds=30)
+    longer = client.list_detection_rules(top=2, timeout_seconds=30)
+    odd_count = client.list_detection_rules(top=2, timeout_seconds=30)
+
+    assert ([item["rule_id"] for item in counted.items], counted.more) == ([2, 1], True)
+    assert ([item["rule_id"] for item in longer.items], longer.more) == ([2, 1], True)
+    assert (len(odd_count.items), odd_count.more) == (1, False)
+
+
+@pytest.mark.parametrize("top", [0, 101])
+def test_a_rule_read_outside_the_page_size_is_never_sent(top):
+    client, seen = _client()
+
+    with pytest.raises(ValueError):
+        client.list_detection_rules(top=top, timeout_seconds=30)
+    assert seen == []
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (httpx.Response(403, json={}), "XSIAM refused the API key's access (HTTP 403): its role needs to read correlation "
+                                   "rules."),
+    (httpx.Response(429), "XSIAM is throttling correlation rule reads (HTTP 429); try again later."),
+    (httpx.Response(500, json={"reply": {"err_code": 500, "err_msg": "bad"}}),
+     "XSIAM refused the correlation rule read (HTTP 500): 500: bad."),
+    (httpx.Response(200, json={"reply": {"objects": [1]}}), "XSIAM answered without a list of correlation rules."),
+    (httpx.Response(200, json={"reply": {"err_code": None}}), "XSIAM answered without a list of correlation rules."),
+])
+def test_a_failed_rule_read_says_what_was_read(response, message):
+    client, _ = _client(response)
+
+    with pytest.raises(HuntingError) as raised:
+        client.list_detection_rules(top=10, timeout_seconds=30)
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize(("top", "ids", "more"), [(50, [3001, 3002, 3003, 3004], False), (2, [3001, 3002], True)])
+def test_the_fake_answers_a_rule_read_as_counted_by_hand(monkeypatch, top, ids, more):
+    page = _fake(monkeypatch).list_detection_rules(top=top, timeout_seconds=30)
+
+    assert ([item["rule_id"] for item in page.items], page.more) == (ids, more)
+
+
+def test_the_fake_refuses_a_rule_read_it_does_not_understand_or_did_not_sign(monkeypatch):
+    client = _fake(monkeypatch)
+    fake = TestClient(fake_security_api)
+
+    filtered = fake.post("/public_api/v1/correlations/get", headers=client._headers(), json={"request_data": {
+        "filters": [{"field": "name", "operator": "EQ", "value": "x"}], "search_from": 0, "search_to": 5,
+        "extended_view": False}})
+    with pytest.raises(HuntingError, match="refused the API key .HTTP 401."):
+        _fake(monkeypatch, key="wrong").list_detection_rules(top=5, timeout_seconds=30)
+
+    assert filtered.status_code == 400
+
+
+RULES_WORKFLOW = {"name": "XSIAM rules", "inputs": [], "limits": {"token_budget": 1000},
+                  "steps": [{"id": "rules", "type": "tool", "tool": "xsiam_detection_rules", "input": {"limit": 3}}]}
+
+
+def test_a_workflow_reads_xsiam_rules_from_the_fake_through_the_worker_and_the_call_is_recorded(
+        db_client, db_session, monkeypatch, test_settings):
+    assert db_client.put("/api/workflows/xsiam-rules", json=RULES_WORKFLOW).status_code == 201
+    queued = db_client.post("/api/workflows/xsiam-rules/runs", json={"input": {}})
+    fake = XsiamClient(url="http://security-api:8100", key_id=security_api.XSIAM_KEY_ID, key=security_api.XSIAM_KEY,
+                       http_client=TestClient(fake_security_api))
+    monkeypatch.setattr(worker, "build_hunting_clients", lambda settings: {"xsiam": fake})
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["error"]) == ("succeeded", None)
+    output = run["steps"][0]["output"]
+    assert [(rule["id"], rule["enabled"], rule["severity"]) for rule in output["rules"]] == [
+        ("3001", True, "SEV_030_MEDIUM"), ("3002", False, "SEV_020_LOW"), ("3003", True, "SEV_040_HIGH")]
+    archive, logons = output["rules"][1], output["rules"][2]
+    assert (archive["tactics"], archive["mitre_techniques"]) == (["TA0009", "TA0010"], ["T1560.001", "T1048"])
+    assert (logons["alert_name"], logons["schedule"], logons["search_window"], logons["execution_mode"],
+            logons["action"]) == ("Many failed logons, then a success", "10 minutes", "30 minutes", "SCHEDULED",
+                                  "ALERTS")
+    assert logons["query"].startswith("dataset = xdr_data\n| filter event_type = ENUM.EVENT_LOG")
+    assert (output["platform"], output["rule_count"], output["truncated"], output["untrusted"]) == (
+        "xsiam", 3, True, True)
+    assert "agent_hostname\"" not in str(output) and "alert_fields" not in str(output)  # mappings are left out
+    call = db_session.scalars(select(HuntingQueryCall)).one()
+    assert (call.platform, call.kind, call.query_name, call.query_version, call.request, call.status,
+            call.row_count) == ("xsiam", "detection_rules", "xsiam_detection_rules", None, {"limit": 3},
+                                "succeeded", 3)
+
+
+def test_the_api_lists_the_xsiam_rules_tool_but_cannot_read_rules(db_client, db_session):
+    tools = {tool["name"]: tool for tool in db_client.get("/api/tools").json()}
+    assert tools["xsiam_detection_rules"]["for_agents"] is False
+
+    tool = db_client.app.state.workflow_registry.get("xsiam_detection_rules")
+    with pytest.raises(ToolError, match="Reading detection rules is not configured for XSIAM here; nothing was sent"):
+        tool.run(tool.input_model(), ToolContext(run_id=7, step_id="rules"))
+    assert db_session.scalars(select(HuntingQueryCall)).all() == []
+
+
+def test_xsiam_rules_are_cleaned_and_odd_shapes_read_as_nothing(db_session, test_settings):
+    long_query = "dataset = xdr_data\n" + "x" * 10_000
+    client = FakeHuntingClient(Page(items=[
+        {"rule_id": 9, "name": "Odd\u202e name", "is_enabled": "yes", "xql_query": long_query,
+         "mitre_defs": {"TA0002 - Execution": ["T1059.001 - PowerShell", "T1059.001 - PowerShell", 5, "nonsense"],
+                        "not a tactic": ["T1486 - Data Encrypted for Impact"], "TA0040 - Impact": "T1490"},
+         "alert_fields": {"user": "corp/someone"}},
+        {"mitre_defs": ["TA0001"], "xql_query": {"not": "text"}, "is_enabled": False}]))
+    settings = test_settings.model_copy(update={"hunting_max_rows": 10})
+    tool = build_registry(sessionmaker(db_session.get_bind()), settings,
+                          hunting={"xsiam": client}).get("xsiam_detection_rules")
+
+    output = tool.run(tool.input_model(), ToolContext(run_id=7, step_id="rules")).model_dump()
+
+    first, second = output["rules"]
+    assert (first["id"], first["name"], first["enabled"]) == ("9", "Odd name", None)
+    assert (first["tactics"], first["mitre_techniques"]) == (["TA0002", "TA0040"], ["T1059.001", "T1486"])
+    assert (len(first["query"]), first["query_truncated"]) == (10_000, True)
+    assert (second["id"], second["enabled"], second["tactics"], second["query"], second["query_truncated"]) == (
+        "", False, [], "", False)
+    assert "someone" not in str(output)
+    assert client.calls == [{"rules_top": 10, "timeout_seconds": settings.hunting_timeout_seconds}]
+
+
+def test_a_technique_repeated_under_several_tactics_leaves_room_for_the_rest(db_session, test_settings):
+    client = FakeHuntingClient(Page(items=[{"rule_id": 1, "mitre_defs": {
+        "TA0001 - Initial Access": ["T1078 - Valid Accounts"] * 30,
+        "TA0003 - Persistence": ["T1078 - Valid Accounts"] * 30,
+        "TA0040 - Impact": ["T1486 - Data Encrypted for Impact"]}}]))
+    tool = build_registry(sessionmaker(db_session.get_bind()), test_settings,
+                          hunting={"xsiam": client}).get("xsiam_detection_rules")
+
+    (rule,) = tool.run(tool.input_model(), ToolContext(run_id=7, step_id="rules")).model_dump()["rules"]
+
+    assert rule["mitre_techniques"] == ["T1078", "T1486"]

@@ -3,8 +3,9 @@ synthetic Defender XDR tables in defender_data.py (assistant authoring decision 
 defender_data.NOW (2026-12-01 12:00 UTC), and Graph's alerts_v2 over the synthetic alerts in defender_alerts.py,
 dated from `alerts_clock` (the wall clock unless a test pins it), and Graph's beta detectionRules over the synthetic
 rules in defender_rules.py, all in the shapes app/hunting/defender.py speaks; and Cortex XSIAM's
-get_alerts_multi_events over the synthetic alerts in xsiam_data.py (also dated from `alerts_clock`), signed with an
-advanced API key as app/hunting/xsiam.py signs it.
+get_alerts_multi_events over the synthetic alerts in xsiam_data.py (also dated from `alerts_clock`) and its
+correlations/get over the synthetic rules in xsiam_rules.py, signed with an advanced API key as app/hunting/xsiam.py
+signs it.
 
 Run it from api/ with `uv run uvicorn stand_ins.security_api:app --port 8100`, or in compose with
 `docker compose --profile hunting up -d --wait kusto security-api`, and point the worker at it with the
@@ -26,9 +27,10 @@ alerts_v2 understands only the `$filter` the client builds (a `createdDateTime g
 saying so, so a change to the client's request shows up here. That pins the client's shape, not what Graph accepts.
 More alerts than `$top` add an `@odata.nextLink` (with `$skip`), which the client never follows. detectionRules
 takes `$top` and `$skip` the same way, and only `$orderby=lastModifiedDateTime desc` beside them. The XSIAM
-endpoint checks the key's hash and that its timestamp is within five minutes, and understands only the body the
-client builds (a `creation_time` `gte` filter, an optional `severity` `in` filter, `search_from` 0, `search_to` up to
-100, newest first).
+endpoints check the key's hash and that its timestamp is within five minutes, and understand only the body the
+client builds: for alerts a `creation_time` `gte` filter, an optional `severity` `in` filter, `search_from` 0,
+`search_to` up to 100, newest first; for correlation rules no filter, `search_from` 0, `search_to` up to 100 and
+`extended_view` false.
 Not part of the application or its image.
 """
 
@@ -47,7 +49,7 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data
+from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data, xsiam_rules
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
@@ -237,15 +239,20 @@ def _xsiam_error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"reply": {"err_code": status, "err_msg": message, "err_extra": None}}, status_code=status)
 
 
-@app.post("/public_api/v2/alerts/get_alerts_multi_events")
-def xsiam_alerts(body: dict[str, Any], request: Request) -> JSONResponse:
+def _xsiam_signed(request: Request) -> bool:
     headers = request.headers
     nonce, timestamp = headers.get("x-xdr-nonce", ""), headers.get("x-xdr-timestamp", "")
     expected = hashlib.sha256(f"{XSIAM_KEY}{nonce}{timestamp}".encode()).hexdigest()
-    if (not secrets.compare_digest(headers.get("x-xdr-auth-id", ""), XSIAM_KEY_ID)
-            or not re.fullmatch(r"[A-Za-z0-9]{64}", nonce) or not re.fullmatch(r"[0-9]{1,16}", timestamp)
-            or abs(int(timestamp) / 1000 - wall_clock()) > 300
-            or not secrets.compare_digest(headers.get("Authorization", ""), expected)):
+    return (secrets.compare_digest(headers.get("x-xdr-auth-id", ""), XSIAM_KEY_ID)
+            and re.fullmatch(r"[A-Za-z0-9]{64}", nonce) is not None
+            and re.fullmatch(r"[0-9]{1,16}", timestamp) is not None
+            and abs(int(timestamp) / 1000 - wall_clock()) <= 300
+            and secrets.compare_digest(headers.get("Authorization", ""), expected))
+
+
+@app.post("/public_api/v2/alerts/get_alerts_multi_events")
+def xsiam_alerts(body: dict[str, Any], request: Request) -> JSONResponse:
+    if not _xsiam_signed(request):
         return _xsiam_error(401, "Public API request unauthorized")
     data = body.get("request_data")
     understood = (isinstance(data, dict) and set(data) == {"filters", "search_from", "search_to", "sort"}
@@ -270,3 +277,18 @@ def xsiam_alerts(body: dict[str, Any], request: Request) -> JSONResponse:
               if alert["detection_timestamp"] >= since and alert["severity"] in severities]
     page = chosen[: data["search_to"]]
     return JSONResponse({"reply": {"total_count": len(chosen), "result_count": len(page), "alerts": page}})
+
+
+@app.post("/public_api/v1/correlations/get")
+def xsiam_correlation_rules(body: dict[str, Any], request: Request) -> JSONResponse:
+    if not _xsiam_signed(request):
+        return _xsiam_error(401, "Public API request unauthorized")
+    data = body.get("request_data")
+    if not (set(body) == {"request_data"} and isinstance(data, dict)
+            and set(data) == {"filters", "search_from", "search_to", "extended_view"}
+            and data["filters"] == [] and _integer(data["search_from"]) and data["search_from"] == 0
+            and _integer(data["search_to"]) and 1 <= data["search_to"] <= 100 and data["extended_view"] is False):
+        return _xsiam_error(400, "The fake understands only the request body the client builds.")
+    every = xsiam_rules.rules()
+    # Top-level, as the XSOAR integration's tests mock it; alerts come under `reply`
+    return JSONResponse({"objects_count": len(every), "objects": every[: data["search_to"]]})

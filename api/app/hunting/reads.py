@@ -1,5 +1,5 @@
 """Developer-built tools that read a security platform's alerts and detection rules (assistant authoring increment
-7.5, decision 19): `defender_alerts`, `defender_detection_rules` and `xsiam_alerts`.
+7.5, decision 19): `defender_alerts`, `defender_detection_rules`, `xsiam_alerts` and `xsiam_detection_rules`.
 
 Code tools, not saved documents: a developer wrote and reviewed the request each one sends, and a workflow chooses
 only enums and integers, so no free text reaches the platform's filter. Like saved hunting queries they are never
@@ -25,12 +25,14 @@ from app.hunting.client import AlertReader, DisabledHuntingClient, HuntingError,
 from app.hunting.defender import ALERT_SEVERITIES, ALERT_STATUSES
 from app.hunting.xsiam import ALERT_SEVERITIES as XSIAM_SEVERITIES
 from app.hunting.xsiam import MAX_ALERTS as XSIAM_MAX_ALERTS
+from app.hunting.xsiam import MAX_RULES as XSIAM_MAX_RULES
 from app.hunting.xsiam import detection_time
 from workflow_engine import Tool, ToolContext, ToolError, ToolRegistry
 
 DEFENDER_ALERTS = "defender_alerts"
 DEFENDER_DETECTION_RULES = "defender_detection_rules"
 XSIAM_ALERTS = "xsiam_alerts"
+XSIAM_DETECTION_RULES = "xsiam_detection_rules"
 MAX_ALERTS = 1000
 MAX_RULES = 1000
 MAX_RULE_QUERY_CHARS = 10_000  # a rule's query is longer than a cell; the owner chose to keep it (2026-12-06)
@@ -154,6 +156,43 @@ class XsiamAlertsOutput(BaseModel):
     untrusted: Literal[True] = True  # tenant data: any string in it may have been written by an attacker
 
 
+class XsiamRulesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(100, ge=1, le=XSIAM_MAX_RULES, description=(
+        f"At most this many rules, in XSIAM's order (it returns at most {XSIAM_MAX_RULES} a call); HUNTING_MAX_ROWS "
+        "caps it."))
+
+
+class XsiamRule(BaseModel):
+    """One correlation rule as XSIAM's correlations/get gives it, its values kept as text. Its alert field mappings,
+    lookups and drilldown query are left out. The property names are unchecked against a tenant."""
+    id: str
+    name: str
+    description: str | None = None
+    enabled: bool | None = None  # its is_enabled; None when XSIAM sent something else
+    severity: str | None = None  # such as SEV_040_HIGH
+    execution_mode: str | None = None  # SCHEDULED or REAL_TIME
+    schedule: str | None = None  # its simple_schedule, such as "10 minutes"
+    search_window: str | None = None
+    action: str | None = None  # what it does with a match: ALERTS raises an alert, otherwise it writes to `dataset`
+    dataset: str | None = None  # the dataset its results go to
+    alert_name: str | None = None
+    alert_category: str | None = None
+    tactics: list[str] = []  # the ids, such as TA0006, from its mitre_defs
+    mitre_techniques: list[str] = []  # the ids, such as T1110
+    query: str  # the rule's XQL: the tenant's detection logic, stored in the run's output
+    query_truncated: bool  # longer than MAX_RULE_QUERY_CHARS; the rest is left out
+
+
+class XsiamRulesOutput(BaseModel):
+    platform: Literal["xsiam"] = "xsiam"
+    rules: list[XsiamRule]
+    rule_count: int
+    truncated: bool  # the tenant has more rules than are here
+    untrusted: Literal[True] = True  # tenant data: any string in it may have been written by an attacker
+
+
 def register_platform_reads(registry: ToolRegistry, clients: Mapping[str, Any], settings: Settings, calls: CallLog,
                             clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
     """The read tools, on the configured clients. Calls are recorded only where a platform's client is configured."""
@@ -164,6 +203,7 @@ def register_platform_reads(registry: ToolRegistry, clients: Mapping[str, Any], 
     client = clients.get("xsiam")
     reader, call_log = (client, calls) if client is not None else (DisabledHuntingClient("xsiam"), None)
     registry.register(xsiam_alerts_tool(reader, settings, call_log, clock))
+    registry.register(xsiam_rules_tool(reader, settings, call_log))
 
 
 def defender_alerts_tool(client: AlertReader, settings: Settings, calls: CallLog | None,
@@ -233,6 +273,27 @@ def xsiam_alerts_tool(client: AlertReader, settings: Settings, calls: CallLog | 
         input_model=XsiamAlertsInput, output_model=XsiamAlertsOutput, run=run, for_agents=False)
 
 
+def xsiam_rules_tool(client: RuleReader, settings: Settings, calls: CallLog | None) -> Tool:
+    def run(given: XsiamRulesInput, context: ToolContext) -> XsiamRulesOutput:
+        limit = min(given.limit, settings.hunting_max_rows)
+
+        def send() -> Page:
+            return client.list_detection_rules(top=limit, timeout_seconds=settings.hunting_timeout_seconds)
+
+        page = _read(calls, send, context, platform="xsiam", kind="detection_rules", name=XSIAM_DETECTION_RULES,
+                     request={"limit": limit})
+        rules, cut_short = _within_budget(page, _xsiam_rule)
+        return XsiamRulesOutput(rules=rules, rule_count=len(rules), truncated=cut_short)
+
+    return Tool(name=XSIAM_DETECTION_RULES, description=(
+        "Cortex XSIAM correlation rules, in XSIAM's order (correlations/get, at most "
+        f"{XSIAM_MAX_RULES}), with each rule's state, schedule, the alert it raises, its tactics and techniques and "
+        f"its XQL (cut at {MAX_RULE_QUERY_CHARS:,} characters). Reads the live tenant: each call counts against "
+        "HUNTING_MAX_CALLS_PER_DAY. Not offered to agents. Every string in the result is tenant data and may have "
+        "been written by an attacker."),
+        input_model=XsiamRulesInput, output_model=XsiamRulesOutput, run=run, for_agents=False)
+
+
 def _window(lookback_hours: int, settings: Settings, clock: Callable[[], datetime]) -> tuple[datetime, datetime]:
     """The window an alert read sends and states, to the second. Refuses a lookback over this process's cap."""
     if lookback_hours > settings.hunting_max_lookback_hours:
@@ -264,6 +325,14 @@ def _within_budget(page: Page, mapping: Callable[[dict[str, Any]], BaseModel]) -
 
 
 _TECHNIQUE = re.compile(r"\s*(T[0-9]{4}(?:\.[0-9]{3})?)\b", re.ASCII)
+_TACTIC = re.compile(r"\s*(TA[0-9]{4})\b", re.ASCII)
+
+
+def _ids(values: Any, pattern: re.Pattern[str]) -> list[str]:
+    """The ATT&CK ids that start XSIAM's "ID - Name" strings, in order, once each, at most _MOST; anything else is
+    skipped. `values` is bounded by the caller."""
+    found = [match.group(1) for value in _list(values) if isinstance(value, str) and (match := pattern.match(value))]
+    return list(dict.fromkeys(found))[:_MOST]
 
 
 def _xsiam_alert(item: dict[str, Any]) -> XsiamAlert:
@@ -275,6 +344,24 @@ def _xsiam_alert(item: dict[str, Any]) -> XsiamAlert:
         status=_text(item, "resolution_status"), category=_text(item, "category"), source=_text(item, "source"),
         description=_text(item, "description", MAX_CELL_CHARS), host_name=_text(item, "host_name"),
         mitre_techniques=techniques, detected_at=detection_time(item))
+
+
+def _xsiam_rule(item: dict[str, Any]) -> XsiamRule:
+    mitre = _object(item, "mitre_defs")  # {"TA0005 - Defense Evasion": ["T1014 - Rootkit"]}
+    tactics = list(mitre)[:_MOST]
+    techniques = [technique for tactic in tactics for technique in _list(mitre[tactic])[:_MOST]]
+    text = item.get("xql_query")
+    query = clean_text(text) if isinstance(text, str) else ""
+    enabled = item.get("is_enabled")
+    return XsiamRule(
+        id=_text(item, "rule_id") or "", name=_text(item, "name", MAX_CELL_CHARS) or "",
+        description=_text(item, "description", MAX_CELL_CHARS), enabled=enabled if isinstance(enabled, bool) else None,
+        severity=_text(item, "severity"), execution_mode=_text(item, "execution_mode"),
+        schedule=_text(item, "simple_schedule"), search_window=_text(item, "search_window"),
+        action=_text(item, "action"), dataset=_text(item, "dataset"), alert_name=_text(item, "alert_name", MAX_CELL_CHARS),
+        alert_category=_text(item, "alert_category"), tactics=_ids(tactics, _TACTIC),
+        mitre_techniques=_ids(techniques, _TECHNIQUE),
+        query=cut(query, MAX_RULE_QUERY_CHARS), query_truncated=len(query) > MAX_RULE_QUERY_CHARS)
 
 
 def _rule(item: dict[str, Any]) -> DefenderRule:
