@@ -652,4 +652,30 @@ Definitions for the report, agreed with decision 10:
   it). A rule with no `lastModifiedDateTime` sorted last; it ranks by `createdDateTime`. `cd0001`'s alert title is now
   its alert's. Tests added: exactly 10,000 characters is kept whole, odd shapes, the ranking, and that the fake's rule
   queries pass `check_hunting_kql`. Docs that named only the alert read now name both.
+- **7.5.4, the XSIAM client and `xsiam_alerts`** (2026-12-06). Palo Alto's "make your first API call" page (read
+  2026-12-06) gives the advanced key: a 64-character nonce, the time in whole seconds times 1,000, and
+  `Authorization` the hex SHA-256 of key + nonce + timestamp, with `x-xdr-auth-id`, at `https://api-<fqdn>`. The v2
+  alerts reference page could not be read (moved; search results confirm `POST /public_api/v2/alerts/
+  get_alerts_multi_events`, filters ANDed, `severity` `in`; the legacy v1 page gives `creation_time` `gte`/`lte` and
+  at most 100 a call), so the body and the alert properties are from those and memory, and every one is a
+  tenant-only check in the handoff. `XsiamClient.list_alerts` sends one signed POST (`search_to` = the limit; `more`
+  from `reply.total_count`), sorts newest first by `detection_timestamp`, and refuses a status filter: XSIAM's
+  status values are unknown, so `xsiam_alerts` takes `lookback_hours`, `severity` (informational to critical) and
+  `limit` (1 to 100). Its output keeps `resolution_status` as text, the case, source, host and technique ids (parsed
+  from `mitre_technique_id_and_name`), and leaves out the user. `HUNTING_XSIAM_URL`, `_API_KEY_ID` (letters, digits
+  and dashes: it is a header) and `_API_KEY` are all or none, the URL an origin under the same rule as Graph's.
+  `XsiamClient.run` refuses with `sent=False`, since XQL comes in 7.6. The request code (deadline, size cap, no
+  redirects) moved from `defender.py` to `transport.py` for both clients. The fake checks the key's hash, a
+  timestamp within five minutes and the exact body; `stand_ins/xsiam_data.py` holds six alerts. Portability: a
+  new egress host (the tenant's API origin) and a new secret (the key, a Container Apps secret reference) for the
+  worker only; the worker's clock must be right, since the key's hash includes it. Observed: the factory-built
+  client against the fake over HTTP, and a wrong key's 401 naming the settings, not the key.
+  From review: a huge or non-finite `detection_timestamp` broke the sort with an internal error; such alerts sort
+  last. `\d` matched non-ASCII digits, so a tenant string could pass as a technique id; ids are ASCII only. The read
+  filters on `creation_time` but reported `detection_timestamp` as `created_at`; the field is `detected_at`, and
+  whether the two can differ is a tenant check. The alert tools' window and lookback check are one `_window`. The
+  fake's checks are readable again and refuse a boolean or non-ASCII number; it checks the key's timestamp against
+  its own `wall_clock`. Tests added for a reply longer than asked for, `Retry-After`, the lookback cap and the day's
+  calls on `xsiam_alerts`, and both platforms configured together. Docs that listed the reads now name
+  `xsiam_alerts`.
 

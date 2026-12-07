@@ -57,8 +57,8 @@ class RuleReader(Protocol):
         ...
 
 
-class PlatformClient(HuntingClient, AlertReader, RuleReader, Protocol):
-    """What app/hunting/factory.py builds for a platform."""
+class PlatformClient(HuntingClient, AlertReader, Protocol):
+    """What app/hunting/factory.py builds for a platform. Defender XDR's is also a RuleReader."""
 
 
 class DisabledHuntingClient:

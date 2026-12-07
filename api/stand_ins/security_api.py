@@ -2,7 +2,9 @@
 synthetic Defender XDR tables in defender_data.py (assistant authoring decision 25), whose clock stands still at
 defender_data.NOW (2026-12-01 12:00 UTC), and Graph's alerts_v2 over the synthetic alerts in defender_alerts.py,
 dated from `alerts_clock` (the wall clock unless a test pins it), and Graph's beta detectionRules over the synthetic
-rules in defender_rules.py, all in the shapes app/hunting/defender.py speaks.
+rules in defender_rules.py, all in the shapes app/hunting/defender.py speaks; and Cortex XSIAM's
+get_alerts_multi_events over the synthetic alerts in xsiam_data.py (also dated from `alerts_clock`), signed with an
+advanced API key as app/hunting/xsiam.py signs it.
 
 Run it from api/ with `uv run uvicorn stand_ins.security_api:app --port 8100`, or in compose with
 `docker compose --profile hunting up -d --wait kusto security-api`, and point the worker at it with the
@@ -23,10 +25,14 @@ alerts_v2 understands only the `$filter` the client builds (a `createdDateTime g
 `severity` groups of `eq ... or ...` over the values the client knows), `$top` and `$skip`; anything else is a 400
 saying so, so a change to the client's request shows up here. That pins the client's shape, not what Graph accepts.
 More alerts than `$top` add an `@odata.nextLink` (with `$skip`), which the client never follows. detectionRules
-takes `$top` and `$skip` the same way, and only `$orderby=lastModifiedDateTime desc` beside them.
+takes `$top` and `$skip` the same way, and only `$orderby=lastModifiedDateTime desc` beside them. The XSIAM
+endpoint checks the key's hash and that its timestamp is within five minutes, and understands only the body the
+client builds (a `creation_time` `gte` filter, an optional `severity` `in` filter, `search_from` 0, `search_to` up to
+100, newest first).
 Not part of the application or its image.
 """
 
+import hashlib
 import os
 import re
 import secrets
@@ -41,12 +47,14 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_alerts, defender_data, defender_rules
+from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
 CLIENT_SECRET = os.environ.get("FAKE_SECURITY_CLIENT_SECRET", "local-hunting-secret")
 KUSTO_URL = os.environ.get("FAKE_SECURITY_KUSTO_URL", "")
+XSIAM_KEY_ID = os.environ.get("FAKE_SECURITY_XSIAM_KEY_ID", "7")
+XSIAM_KEY = os.environ.get("FAKE_SECURITY_XSIAM_KEY", "local-xsiam-key")
 TOKEN_SECONDS = 3600
 GRAPH_TYPES = {"datetime": "DateTime", "string": "String", "long": "Int64", "int": "Int32", "bool": "Boolean",
                "boolean": "Boolean", "dynamic": "Object", "real": "Double", "double": "Double", "timespan": "TimeSpan",
@@ -58,6 +66,7 @@ _loaded: set[str] = set()  # emulator URLs the synthetic tables were loaded into
 _load_lock = threading.Lock()
 _emulators: dict[str, Kusto] = {}  # one client per emulator URL
 alerts_clock: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 - a test replaces it
+wall_clock: Callable[[], float] = time.time  # what an XSIAM key's timestamp is checked against; a test replaces it
 
 
 def _signed_in(authorization: str | None) -> bool:
@@ -215,3 +224,49 @@ def _canned(query: str, since: datetime) -> JSONResponse:
 
 def _json_value(value: Any) -> Any:
     return value.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(value, datetime) else value
+
+
+_XSIAM_SEVERITIES = {"informational", "low", "medium", "high", "critical"}
+
+
+def _integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _xsiam_error(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"reply": {"err_code": status, "err_msg": message, "err_extra": None}}, status_code=status)
+
+
+@app.post("/public_api/v2/alerts/get_alerts_multi_events")
+def xsiam_alerts(body: dict[str, Any], request: Request) -> JSONResponse:
+    headers = request.headers
+    nonce, timestamp = headers.get("x-xdr-nonce", ""), headers.get("x-xdr-timestamp", "")
+    expected = hashlib.sha256(f"{XSIAM_KEY}{nonce}{timestamp}".encode()).hexdigest()
+    if (not secrets.compare_digest(headers.get("x-xdr-auth-id", ""), XSIAM_KEY_ID)
+            or not re.fullmatch(r"[A-Za-z0-9]{64}", nonce) or not re.fullmatch(r"[0-9]{1,16}", timestamp)
+            or abs(int(timestamp) / 1000 - wall_clock()) > 300
+            or not secrets.compare_digest(headers.get("Authorization", ""), expected)):
+        return _xsiam_error(401, "Public API request unauthorized")
+    data = body.get("request_data")
+    understood = (isinstance(data, dict) and set(data) == {"filters", "search_from", "search_to", "sort"}
+                  and data["search_from"] == 0 and _integer(data["search_to"]) and 1 <= data["search_to"] <= 100
+                  and data["sort"] == {"field": "creation_time", "keyword": "desc"}
+                  and isinstance(data["filters"], list))
+    filters = data["filters"] if understood else []
+    since = filters[0].get("value") if filters and isinstance(filters[0], dict) else None
+    understood = (understood and 1 <= len(filters) <= 2 and _integer(since)
+                  and filters[0] == {"field": "creation_time", "operator": "gte", "value": since})
+    severities: set[str] = set(_XSIAM_SEVERITIES)
+    if understood and len(filters) == 2:
+        given = filters[1]
+        understood = (isinstance(given, dict) and set(given) == {"field", "operator", "value"}
+                      and given["field"] == "severity" and given["operator"] == "in"
+                      and isinstance(given["value"], list) and bool(given["value"])
+                      and set(given["value"]) <= _XSIAM_SEVERITIES)
+        severities = set(given["value"]) if understood else severities
+    if not understood:
+        return _xsiam_error(400, "The fake understands only the request body the client builds.")
+    chosen = [alert for alert in xsiam_data.alerts(alerts_clock())
+              if alert["detection_timestamp"] >= since and alert["severity"] in severities]
+    page = chosen[: data["search_to"]]
+    return JSONResponse({"reply": {"total_count": len(chosen), "result_count": len(page), "alerts": page}})

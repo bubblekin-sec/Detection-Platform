@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app import worker
 from app.config import Settings
-from app.hunting import defender
+from app.hunting import transport
 from app.hunting.client import HuntingError, HuntingResult
 from app.hunting.defender import DefenderClient
 from app.hunting.factory import HuntingNotConfigured, build_hunting_clients
@@ -160,7 +160,7 @@ def test_a_network_failure_is_a_hunting_error(error, message):
 
 
 def test_an_answer_too_large_is_refused(monkeypatch):
-    monkeypatch.setattr(defender, "MAX_RESPONSE_BYTES", 1000)
+    monkeypatch.setattr(transport, "MAX_RESPONSE_BYTES", 1000)
     handler, _ = _platform(query_responses=[httpx.Response(200, json={
         "schema": [], "results": [{"Text": "x" * 2000}]})])
 

@@ -1,5 +1,5 @@
 """Developer-built tools that read a security platform's alerts and detection rules (assistant authoring increment
-7.5, decision 19).
+7.5, decision 19): `defender_alerts`, `defender_detection_rules` and `xsiam_alerts`.
 
 Code tools, not saved documents: a developer wrote and reviewed the request each one sends, and a workflow chooses
 only enums and integers, so no free text reaches the platform's filter. Like saved hunting queries they are never
@@ -11,6 +11,7 @@ is configured (the API, a worker without the platform's settings) the tool is li
 nothing is recorded. What comes back is tenant data: cleaned, cut short and marked `untrusted`.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -22,10 +23,14 @@ from app.hunting.calls import CallLog, recorded
 from app.hunting.cleaning import MAX_CELL_CHARS, MAX_ERROR_CHARS, MAX_OUTPUT_CHARS, clean_text, cut, size
 from app.hunting.client import AlertReader, DisabledHuntingClient, HuntingError, Page, RuleReader
 from app.hunting.defender import ALERT_SEVERITIES, ALERT_STATUSES
+from app.hunting.xsiam import ALERT_SEVERITIES as XSIAM_SEVERITIES
+from app.hunting.xsiam import MAX_ALERTS as XSIAM_MAX_ALERTS
+from app.hunting.xsiam import detection_time
 from workflow_engine import Tool, ToolContext, ToolError, ToolRegistry
 
 DEFENDER_ALERTS = "defender_alerts"
 DEFENDER_DETECTION_RULES = "defender_detection_rules"
+XSIAM_ALERTS = "xsiam_alerts"
 MAX_ALERTS = 1000
 MAX_RULES = 1000
 MAX_RULE_QUERY_CHARS = 10_000  # a rule's query is longer than a cell; the owner chose to keep it (2026-12-06)
@@ -111,6 +116,44 @@ class DefenderRulesOutput(BaseModel):
     untrusted: Literal[True] = True  # tenant data: any string in it may have been written by an attacker
 
 
+class XsiamAlertsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lookback_hours: int = Field(24, ge=1, le=8760, description=(
+        "Alerts created this many hours before the step runs; at most HUNTING_MAX_LOOKBACK_HOURS."))
+    severity: list[Literal[XSIAM_SEVERITIES]] = Field(default_factory=list, max_length=len(XSIAM_SEVERITIES),
+                                                      description="Only alerts of one of these severities; all when empty.")
+    limit: int = Field(50, ge=1, le=XSIAM_MAX_ALERTS, description=(
+        f"At most this many alerts, newest first (XSIAM returns at most {XSIAM_MAX_ALERTS} a call); HUNTING_MAX_ROWS "
+        "caps it."))
+
+
+class XsiamAlert(BaseModel):
+    """One alert as XSIAM's get_alerts_multi_events gives it, its values kept as text. Its user is left out, as a
+    Defender alert's assignee is. The property names are unchecked against a tenant."""
+    id: str
+    case_id: str | None = None
+    name: str
+    severity: str | None = None
+    status: str | None = None  # XSIAM's resolution_status, such as STATUS_010_NEW
+    category: str | None = None
+    source: str | None = None  # what raised it: XDR Analytics, XDR BIOC, Correlation and so on
+    description: str | None = None
+    host_name: str | None = None
+    mitre_techniques: list[str] = []  # the ids, such as T1003.001
+    detected_at: str | None = None  # its detection_timestamp; the read's window filters on creation_time
+
+
+class XsiamAlertsOutput(BaseModel):
+    platform: Literal["xsiam"] = "xsiam"
+    window_start: str
+    window_end: str
+    alerts: list[XsiamAlert]
+    alert_count: int
+    truncated: bool  # more alerts matched than are here
+    untrusted: Literal[True] = True  # tenant data: any string in it may have been written by an attacker
+
+
 def register_platform_reads(registry: ToolRegistry, clients: Mapping[str, Any], settings: Settings, calls: CallLog,
                             clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
     """The read tools, on the configured clients. Calls are recorded only where a platform's client is configured."""
@@ -118,23 +161,22 @@ def register_platform_reads(registry: ToolRegistry, clients: Mapping[str, Any], 
     reader, call_log = (client, calls) if client is not None else (DisabledHuntingClient("defender"), None)
     registry.register(defender_alerts_tool(reader, settings, call_log, clock))
     registry.register(defender_rules_tool(reader, settings, call_log))
+    client = clients.get("xsiam")
+    reader, call_log = (client, calls) if client is not None else (DisabledHuntingClient("xsiam"), None)
+    registry.register(xsiam_alerts_tool(reader, settings, call_log, clock))
 
 
 def defender_alerts_tool(client: AlertReader, settings: Settings, calls: CallLog | None,
                          clock: Callable[[], datetime]) -> Tool:
     def run(given: DefenderAlertsInput, context: ToolContext) -> DefenderAlertsOutput:
-        if given.lookback_hours > settings.hunting_max_lookback_hours:
-            raise ToolError(f"lookback_hours: at most {settings.hunting_max_lookback_hours} hours here "
-                            "(HUNTING_MAX_LOOKBACK_HOURS); nothing was sent.")
+        start, end = _window(given.lookback_hours, settings, clock)
         limit = min(given.limit, settings.hunting_max_rows)
-        end = clock().replace(microsecond=0)  # the window the output states is the one sent
-        start = end - timedelta(hours=given.lookback_hours)
 
         def send() -> Page:
             return client.list_alerts(created_after=start, statuses=given.status, severities=given.severity, top=limit,
                                       timeout_seconds=settings.hunting_timeout_seconds)
 
-        page = _read(calls, send, context, kind="alerts", name=DEFENDER_ALERTS,
+        page = _read(calls, send, context, platform="defender", kind="alerts", name=DEFENDER_ALERTS,
                      request={**given.model_dump(mode="json"), "limit": limit})
         alerts, cut_short = _within_budget(page, _alert)
         return DefenderAlertsOutput(window_start=_time(start), window_end=_time(end), alerts=alerts,
@@ -154,7 +196,7 @@ def defender_rules_tool(client: RuleReader, settings: Settings, calls: CallLog |
         def send() -> Page:
             return client.list_detection_rules(top=limit, timeout_seconds=settings.hunting_timeout_seconds)
 
-        page = _read(calls, send, context, kind="detection_rules", name=DEFENDER_DETECTION_RULES,
+        page = _read(calls, send, context, platform="defender", kind="detection_rules", name=DEFENDER_DETECTION_RULES,
                      request={"limit": limit})
         rules, cut_short = _within_budget(page, _rule)
         return DefenderRulesOutput(rules=rules, rule_count=len(rules), truncated=cut_short)
@@ -167,10 +209,43 @@ def defender_rules_tool(client: RuleReader, settings: Settings, calls: CallLog |
         input_model=DefenderRulesInput, output_model=DefenderRulesOutput, run=run, for_agents=False)
 
 
-def _read(calls: CallLog | None, send: Callable[[], Page], context: ToolContext, *, kind: str, name: str,
-          request: dict[str, Any]) -> Page:
+def xsiam_alerts_tool(client: AlertReader, settings: Settings, calls: CallLog | None,
+                      clock: Callable[[], datetime]) -> Tool:
+    def run(given: XsiamAlertsInput, context: ToolContext) -> XsiamAlertsOutput:
+        start, end = _window(given.lookback_hours, settings, clock)
+        limit = min(given.limit, settings.hunting_max_rows)
+
+        def send() -> Page:
+            return client.list_alerts(created_after=start, severities=given.severity, top=limit,
+                                      timeout_seconds=settings.hunting_timeout_seconds)
+
+        page = _read(calls, send, context, platform="xsiam", kind="alerts", name=XSIAM_ALERTS,
+                     request={**given.model_dump(mode="json"), "limit": limit})
+        alerts, cut_short = _within_budget(page, _xsiam_alert)
+        return XsiamAlertsOutput(window_start=_time(start), window_end=_time(end), alerts=alerts,
+                                 alert_count=len(alerts), truncated=cut_short)
+
+    return Tool(name=XSIAM_ALERTS, description=(
+        "Cortex XSIAM alerts created in the last `lookback_hours`, of the given severities, newest first "
+        f"(get_alerts_multi_events, at most {XSIAM_MAX_ALERTS}). Reads the live tenant: each call counts against "
+        "HUNTING_MAX_CALLS_PER_DAY. Not offered to agents. Every string in the result is tenant data and may have "
+        "been written by an attacker."),
+        input_model=XsiamAlertsInput, output_model=XsiamAlertsOutput, run=run, for_agents=False)
+
+
+def _window(lookback_hours: int, settings: Settings, clock: Callable[[], datetime]) -> tuple[datetime, datetime]:
+    """The window an alert read sends and states, to the second. Refuses a lookback over this process's cap."""
+    if lookback_hours > settings.hunting_max_lookback_hours:
+        raise ToolError(f"lookback_hours: at most {settings.hunting_max_lookback_hours} hours here "
+                        "(HUNTING_MAX_LOOKBACK_HOURS); nothing was sent.")
+    end = clock().replace(microsecond=0)
+    return end - timedelta(hours=lookback_hours), end
+
+
+def _read(calls: CallLog | None, send: Callable[[], Page], context: ToolContext, *, platform: str, kind: str,
+          name: str, request: dict[str, Any]) -> Page:
     try:
-        return recorded(calls, send, lambda page: len(page.items), context, platform="defender", kind=kind,
+        return recorded(calls, send, lambda page: len(page.items), context, platform=platform, kind=kind,
                         query_name=name, request=request)
     except HuntingError as error:  # may echo tenant text: cleaned and cut like any returned string
         raise ToolError(clean_text(str(error))[:MAX_ERROR_CHARS]) from None
@@ -186,6 +261,20 @@ def _within_budget(page: Page, mapping: Callable[[dict[str, Any]], BaseModel]) -
             break
         items.append(mapped)
     return items, page.more or len(items) < len(page.items)
+
+
+_TECHNIQUE = re.compile(r"\s*(T[0-9]{4}(?:\.[0-9]{3})?)\b", re.ASCII)
+
+
+def _xsiam_alert(item: dict[str, Any]) -> XsiamAlert:
+    techniques = [match.group(1) for value in _list(item.get("mitre_technique_id_and_name"))[:_MOST]
+                  if isinstance(value, str) and (match := _TECHNIQUE.match(value))]
+    return XsiamAlert(
+        id=_text(item, "alert_id") or "", case_id=_text(item, "case_id"),
+        name=_text(item, "name", MAX_CELL_CHARS) or "", severity=_text(item, "severity"),
+        status=_text(item, "resolution_status"), category=_text(item, "category"), source=_text(item, "source"),
+        description=_text(item, "description", MAX_CELL_CHARS), host_name=_text(item, "host_name"),
+        mitre_techniques=techniques, detected_at=detection_time(item))
 
 
 def _rule(item: dict[str, Any]) -> DefenderRule:

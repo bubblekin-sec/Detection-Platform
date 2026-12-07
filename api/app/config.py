@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     hunting_defender_client_secret: SecretStr | None = None
     hunting_defender_graph_url: str = "https://graph.microsoft.com"
     hunting_defender_login_url: str = "https://login.microsoftonline.com"
+    # Cortex XSIAM's public API (app/hunting/xsiam.py), with an advanced API key whose role can read alerts. The URL is
+    # the tenant's API origin (https://api-<tenant FQDN>); off unless all three are set, as for Defender XDR.
+    hunting_xsiam_url: str | None = None
+    hunting_xsiam_api_key_id: str | None = None
+    hunting_xsiam_api_key: SecretStr | None = None
     # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
     # deferred and never retried. 0 turns triggers off.
     workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)

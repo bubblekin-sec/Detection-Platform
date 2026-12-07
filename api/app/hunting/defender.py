@@ -11,7 +11,6 @@ Built only by app/hunting/factory.py, for the worker. Its errors become a step's
 Graph's error code and message, never a credential or a response body.
 """
 
-import json
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -22,8 +21,8 @@ from typing import Any
 import httpx
 
 from app.hunting.client import HuntingError, HuntingResult, Page
+from app.hunting.transport import Answer, send
 
-MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _TOKEN_MARGIN_SECONDS = 120  # get a new token this long before the old one expires
 _NAME = "Defender XDR"
 # The values the alert reads may filter on. Graph also has `unknown` and `unknownFutureValue`, which a filter has no
@@ -90,7 +89,7 @@ class DefenderClient:
                             params={"$orderby": "lastModifiedDateTime desc", "$top": str(top + 1)})
         return _page(answer.json(), top, newest=("lastModifiedDateTime", "createdDateTime"))
 
-    def _call(self, request: _Request, method: str, url: str, timeout_seconds: float, **kwargs: Any) -> "_Answer":
+    def _call(self, request: _Request, method: str, url: str, timeout_seconds: float, **kwargs: Any) -> Answer:
         """The successful answer to one request with the app's token. Raises HuntingError."""
         deadline = self._clock() + timeout_seconds
         token = self._access_token(deadline)
@@ -123,49 +122,8 @@ class DefenderClient:
             self._token = (token, self._clock() + max(float(lifetime) - _TOKEN_MARGIN_SECONDS, 0))
             return token
 
-    def _send(self, method: str, url: str, deadline: float, **kwargs: Any) -> "_Answer":
-        """The answer with its body read (and decoded once, by httpx), within MAX_RESPONSE_BYTES and the deadline.
-
-        httpx bounds each wait (connecting, sending, each read) by what remains of the deadline, and the deadline is
-        checked again after each chunk, so a slow body can take up to about twice the timeout in all."""
-        remaining = deadline - self._clock()
-        if remaining <= 0:
-            raise HuntingError(f"{_NAME} did not answer in time.")
-        try:
-            with self._http.stream(method, url, timeout=httpx.Timeout(remaining), follow_redirects=False,
-                                   **kwargs) as response:
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        raise HuntingError(f"{_NAME} answered with more than {MAX_RESPONSE_BYTES // 2**20} MB; "
-                                           "ask for fewer rows or columns.")
-                    if self._clock() > deadline:
-                        raise HuntingError(f"{_NAME} did not answer in time.")
-                return _Answer(response.status_code, response.headers.get("Retry-After", ""), bytes(body))
-        except httpx.TimeoutException:
-            raise HuntingError(f"{_NAME} did not answer in time.") from None
-        except httpx.HTTPError as error:
-            raise HuntingError(f"Could not reach {_NAME} ({type(error).__name__}).") from None
-
-
-@dataclass(frozen=True)
-class _Answer:
-    status: int
-    retry_after: str
-    body: bytes
-
-    def json(self, *, strict: bool = True) -> dict[str, Any]:
-        """The body as a JSON object; with strict=False, an empty dict when it isn't one."""
-        try:
-            parsed = json.loads(self.body)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict):
-            return parsed
-        if strict:
-            raise HuntingError(f"{_NAME} answered with something other than a JSON object.")
-        return {}
+    def _send(self, method: str, url: str, deadline: float, **kwargs: Any) -> Answer:
+        return send(self._http, self._clock, _NAME, method, url, deadline, **kwargs)
 
 
 def _result(body: dict[str, Any]) -> HuntingResult:
@@ -200,7 +158,7 @@ def _when(value: Any) -> datetime:
     return datetime.min.replace(tzinfo=UTC)
 
 
-def _graph_error(answer: _Answer) -> str:
+def _graph_error(answer: Answer) -> str:
     """Graph's `error.code: error.message`, cut short; empty when the body isn't Graph's error shape."""
     error = answer.json(strict=False).get("error")
     if not isinstance(error, dict):
@@ -209,7 +167,7 @@ def _graph_error(answer: _Answer) -> str:
     return ": ".join(parts)[:400]
 
 
-def _query_failure(answer: _Answer, request: _Request) -> str:
+def _query_failure(answer: Answer, request: _Request) -> str:
     status, detail = answer.status, _graph_error(answer)
     if status == 429:
         wait = answer.retry_after
@@ -227,7 +185,7 @@ def _query_failure(answer: _Answer, request: _Request) -> str:
     return f"{_NAME} answered HTTP {status}{': ' + detail if detail else ''}."
 
 
-def _sign_in_failure(answer: _Answer) -> str:
+def _sign_in_failure(answer: Answer) -> str:
     """The status and Entra's error and AADSTS codes; its description can quote the request, so it is left out."""
     body = answer.json(strict=False)
     error = body.get("error") if isinstance(body.get("error"), str) else None
