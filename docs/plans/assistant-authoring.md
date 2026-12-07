@@ -531,4 +531,48 @@ Definitions for the report, agreed with decision 10:
   UTC with a non-UTC clock, an internal failure, and a call log that can't be written.
   Left: the fake isn't in compose (7.4 brings the emulator profile and puts the fake in front of it); nothing
   shows the call log (7.8); calls are never pruned; the tenant-only checks are listed in the handoff.
+- **7.4, the emulator, synthetic Defender tables, expected results and `seed-demo`** (2026-12-06).
+  The compose profile `hunting` runs the Azure Data Explorer Kusto emulator (`kustainer-linux`, about a 5 GB image
+  rather than the 2 GB planned, idle at about 200 MB of memory, ready in about ten seconds; `ACCEPT_EULA=Y` accepts
+  Microsoft's licence) on 127.0.0.1:8082, and the fake security API on 127.0.0.1:8100, run from the `detection-api`
+  image with `api/stand_ins/` mounted read-only, so the stand-ins never enter an image. `stand_ins/defender_data.py`
+  holds seven synthetic tables (`AlertInfo`, `AlertEvidence`, `DeviceProcessEvents`, `DeviceFileEvents`,
+  `DeviceLogonEvents`, `DeviceNetworkEvents`, `DeviceEvents`) with every catalog column, typed by name (the typed
+  catalog 7.1 deferred; from memory of the schema pages, unchecked), and a clock fixed at 2026-12-01 12:00 UTC,
+  sent as `query_now`, so `ago()` and the Timespan give the same answer on every run. `stand_ins/kusto.py` loads
+  them (`.create table`, `.ingest inline` as CSV) and queries over REST v1, taking the error from `@message`. With
+  `FAKE_SECURITY_KUSTO_URL` the fake loads the tables on first use and applies the Timespan by prefixing
+  `let T = database("NetDefaultDB").T | where Timestamp > datetime(...)` for each table whose rows reach further
+  back (probed first: a `let` shadows a table, but `union withsource=` then names the operand `union_argN`, so a
+  table entirely inside the Timespan is left alone); an emulator error is Graph's 400 with Kusto's message. Without
+  it the fake answers from the same data. `tests/fixtures/hunting/expected/` holds each accepted corpus query's
+  result worked out by hand from the data, and `tests/test_hunting_emulator.py` runs them on the emulator (skipped
+  when it isn't running unless `HUNTING_TEST_KUSTO_URL` is set). Its first run found two things: the corpus query
+  `let_function_with_statements` wasn't valid Kusto (a `(T: (*))` parameter can't name `Timestamp`; it now declares
+  `(T: (Timestamp: datetime))`), which the static checks can't see; and `in` compares an int column with a list of
+  strings by value, which the hand count for `strings_of_every_kind` had first assumed it wouldn't.
+  `defender_function` is skipped there: `FileProfile` is Defender's own. Also checked by hand: the factory-built
+  client against the compose fake over HTTP (the ports query matched its expected rows, a 24-hour lookback bounded
+  `AlertInfo`, an unknown column came back as "refused the query (HTTP 400): ... 'Bogus'").
+  `app/demo.py` (decision 28): builders (`source`, `article`, `pipeline_run`, `rule`) that `test_article_stats.py`
+  now uses too, and `seed_demo`, behind `cli seed-demo`, which replaces two inactive `demo-` sources with nine
+  articles dated relative to now, runs in each state that matters to the counts (a pass after a failure, a failed
+  extraction, cancelled before a worker, never run) and two rules (pending, rejected), scores only its own articles
+  under the latest `detection` version and removes only what hangs off its own marked sources. `tests/test_demo.py` checks
+  `article_stats` over it against a hand count and that a second run replaces only the demo rows.
+  From review (every hand count was confirmed): the demo's runs were `auto` and dated now, using up
+  `AUTO_QUEUE_MAX_PER_DAY`, and one was left `queued`, which a worker would have taken to the model; they are
+  `manual`, dated, and none is queued (article 3 is now never run, which counts the same). Its approved rule would
+  have reached `sync-rules` and the export with an id that changed on every reseed, and its `rundll32.exe` value
+  could make a real rule its duplicate: the rules are pending and rejected, keyed by source and article, and detect
+  a made-up image name. `seed_profiles` runs only when there is no `detection` profile (it could otherwise add a
+  version and unscore every real article). Demo sources are marked `{"demo": true}` and only marked ones are
+  removed. The fake creates every catalog table (empty where there is no synthetic data), loads them again if the
+  emulator lost them, keeps the shadows on the query's first line so error positions match, and keeps one client
+  per emulator. Found while doing that: the catalog's `IdentityInfo` columns still carry the generator's markdown
+  (``Timestamp` [*](#mdi-only)``), which `kql_schema._catalog` doesn't clean; the synthetic schema skips them, and
+  the catalog itself is left for a change of its own, since it moves the pipeline's KQL check.
+  Left: the demo dataset has no workflow runs, coverage drafts or queued runs; the emulator corpus has no refused-by-Defender
+  cases (only a tenant can supply them); the synthetic column types are unchecked; the compose worker needs the
+  `HUNTING_DEFENDER_*` values in `api/.env` to use the fake, which nothing sets for it.
 

@@ -1,0 +1,121 @@
+"""Hunting queries run for real on the Kusto emulator, over the synthetic Defender tables (stand_ins/defender_data.py),
+through the fake security API (assistant authoring 7.4).
+
+Needs the emulator: `docker compose --profile hunting up -d --wait kusto` (repo root). HUNTING_TEST_KUSTO_URL overrides
+its address (default http://127.0.0.1:8082) and makes it required; otherwise these tests are skipped when it isn't
+running. Each accepted corpus query in tests/fixtures/hunting/accepted/ has the result worked out by hand in
+expected/; a difference is a finding about the query, the data or the checks, not something to re-record.
+"""
+
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.hunting.client import HuntingError
+from app.hunting.defender import DefenderClient
+from stand_ins import defender_data, security_api
+from stand_ins.kusto import Kusto, KustoError
+
+HUNTING = Path(__file__).parent / "fixtures" / "hunting"
+CONFIGURED = os.environ.get("HUNTING_TEST_KUSTO_URL")
+URL = CONFIGURED or "http://127.0.0.1:8082"
+
+
+@pytest.fixture(scope="module")
+def kusto() -> Kusto:
+    emulator = Kusto(URL)
+    if not emulator.reachable():
+        message = (f"The Kusto emulator isn't answering at {URL}. Start it with "
+                   "`docker compose --profile hunting up -d --wait kusto`, or set HUNTING_TEST_KUSTO_URL.")
+        if CONFIGURED:
+            pytest.fail(message)
+        pytest.skip(message)
+    security_api._loaded.discard(emulator.url)  # load the tables afresh once per session
+    return emulator
+
+
+def _cases():
+    for path in sorted((HUNTING / "accepted").glob("*.kql")):
+        yield pytest.param(path.read_text(encoding="utf-8"), json.loads(
+            (HUNTING / "expected" / f"{path.stem}.json").read_text(encoding="utf-8")), id=path.stem)
+
+
+def test_every_accepted_query_has_an_expected_result():
+    accepted = {path.stem for path in (HUNTING / "accepted").glob("*.kql")}
+    expected = {path.stem for path in (HUNTING / "expected").glob("*.json")}
+    assert accepted == expected
+
+
+def _since(timespan: str):
+    days = int(timespan.removeprefix("P").removesuffix("D"))
+    return defender_data.NOW - timedelta(days=days)
+
+
+@pytest.mark.parametrize(("kql", "expected"), list(_cases()))
+def test_an_accepted_query_returns_its_hand_counted_result_on_the_emulator(kusto, kql, expected):
+    if "skip" in expected:
+        pytest.skip(expected["skip"])
+
+    columns, rows = security_api.run_on_emulator(kusto, kql, _since(expected["timespan"]))
+
+    names = [column["name"] for column in columns]
+    assert names == expected["columns"]
+    got = [[row[name] for name in names] for row in rows]
+    if expected["ordered"]:
+        assert got == expected["rows"]
+    else:
+        assert sorted(got, key=json.dumps) == sorted(expected["rows"], key=json.dumps)
+
+
+def test_the_timespan_bounds_every_table_the_query_reads(kusto):
+    _, rows = security_api.run_on_emulator(kusto, "AlertInfo\n| summarize Alerts = count() by Severity",
+                                           defender_data.NOW - timedelta(hours=24))
+
+    assert sorted((row["Severity"], row["Alerts"]) for row in rows) == [("High", 2), ("Medium", 1)]
+    _, evidence = security_api.run_on_emulator(  # the joined side is bounded too, not only the first table
+        kusto, "AlertInfo | take 0 | union AlertEvidence | summarize Rows = count()", defender_data.NOW - timedelta(hours=3))
+    assert evidence == [{"Rows": 1}]  # of four evidence rows, only da0001's is under three hours old
+
+
+def test_the_fake_loads_the_tables_again_after_the_emulator_lost_them(kusto):
+    security_api.run_on_emulator(kusto, "AlertInfo | take 1", _since("P30D"))
+    kusto.command(".drop table AlertInfo")  # as a restarted emulator would have nothing
+
+    _, rows = security_api.run_on_emulator(kusto, "AlertInfo | count", _since("P30D"))
+
+    assert rows == [{"Count": 6}]
+
+
+def test_a_catalog_table_without_synthetic_rows_answers_empty(kusto):
+    columns, rows = security_api.run_on_emulator(kusto, "EmailEvents | take 5", _since("P30D"))
+
+    assert rows == [] and {"name": "Timestamp", "type": "datetime"} in columns
+
+
+def test_an_error_keeps_the_query_line_numbers(kusto):
+    with pytest.raises(KustoError, match=r"line:position=3:"):  # the query's own line 3, under the shadows' prefix
+        security_api.run_on_emulator(kusto, "AlertInfo\n| take 1\n| where (", _since("P1D"))
+
+
+def test_a_query_the_emulator_refuses_says_why(kusto):
+    with pytest.raises(KustoError, match="Failed to resolve table or column expression named 'Nope'"):
+        security_api.run_on_emulator(kusto, "Nope | take 1", _since("P30D"))
+
+
+def test_the_text_a_saved_query_sends_runs_through_the_client_and_the_fake(kusto, monkeypatch):
+    monkeypatch.setattr(security_api, "KUSTO_URL", kusto.url)
+    client = DefenderClient(tenant_id="local-tenant", client_id="local-hunting-client",
+                            client_secret="local-hunting-secret", graph_url="http://security-api:8100",
+                            login_url="http://security-api:8100", http_client=TestClient(security_api.app))
+
+    result = client.run("DeviceProcessEvents\n| where FileName =~ \"powershell.exe\" // the last line is a comment\n"
+                        "| take 2", lookback_hours=48, timeout_seconds=60)
+    assert [row["DeviceName"] for row in result.rows] == ["ws-fin-07", "ws-dev-03"] or \
+        sorted(row["DeviceName"] for row in result.rows) == ["ws-dev-03", "ws-fin-07"]
+    assert {"name": "Timestamp", "type": "DateTime"} in result.columns
+    with pytest.raises(HuntingError, match=r"refused the query \(HTTP 400\): BadRequest: .*'Nope'"):
+        client.run("Nope", lookback_hours=1, timeout_seconds=60)

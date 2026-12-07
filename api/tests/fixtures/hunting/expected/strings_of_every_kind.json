@@ -1,0 +1,7 @@
+{
+  "note": "Two public example.net connections; ws-fin-07's has the term evaluate on port 443, and its DeviceEvents row has find = x and Key = y. srv-app-02's is on 8443, but its only DeviceEvents row has find = z and is filtered out before the join. `in` compares the int RemotePort with the strings in the list by value (first predicted as no match; the emulator corrected that).",
+  "timespan": "P30D",
+  "columns": ["Timestamp", "DeviceName", "RemoteUrl"],
+  "ordered": false,
+  "rows": [["2026-12-01T09:00:00Z", "ws-fin-07", "https://example.net/login"]]
+}

@@ -21,6 +21,7 @@ from app.hunting.client import HuntingError, HuntingResult
 from app.hunting.defender import DefenderClient
 from app.hunting.factory import HuntingNotConfigured, build_hunting_clients
 from app.models import HuntingQueryCall
+from stand_ins import security_api
 from stand_ins.security_api import app as fake_security_api
 from tests.fakes import FakeHuntingClient
 from workflow_engine import ToolError
@@ -32,6 +33,12 @@ CONFIGURED = {"hunting_defender_tenant_id": "contoso.onmicrosoft.com", "hunting_
               "hunting_defender_client_secret": SecretStr(SECRET)}
 GRAPH = {"schema": [{"name": "Severity", "type": "String"}, {"name": "Alerts", "type": "Int64"}],
          "results": [{"Severity": "High", "Alerts": 3}]}
+
+
+@pytest.fixture(autouse=True)
+def _canned_fake(monkeypatch):
+    """These tests expect the fake's canned answers, even in a shell where FAKE_SECURITY_KUSTO_URL is set."""
+    monkeypatch.setattr(security_api, "KUSTO_URL", "")
 
 
 class Clock:

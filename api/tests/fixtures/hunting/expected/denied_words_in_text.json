@@ -1,0 +1,7 @@
+{
+  "note": "Only ws-dev-03's cmd.exe line has the term externaldata; none has the second phrase.",
+  "timespan": "P30D",
+  "columns": ["Timestamp", "DeviceName", "ProcessCommandLine"],
+  "ordered": false,
+  "rows": [["2026-12-01T09:00:00Z", "ws-dev-03", "cmd.exe /c echo externaldata is only text here"]]
+}

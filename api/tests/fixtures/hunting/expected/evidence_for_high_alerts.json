@@ -1,0 +1,8 @@
+{
+  "note": "Of the two High alerts only da0002 has File evidence (lsass.dmp); its Machine evidence is not a file. The Timestamp is the alert's.",
+  "timespan": "P30D",
+  "columns": ["Timestamp", "AlertId", "Title", "FileName", "SHA256", "DeviceName"],
+  "ordered": false,
+  "rows": [["2026-12-01T07:00:00Z", "da0002", "Credential dumping from LSASS memory", "lsass.dmp",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ws-fin-07"]]
+}

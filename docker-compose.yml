@@ -48,6 +48,46 @@ services:
       retries: 30
       start_period: 20s
 
+  # Hunting stand-ins (assistant authoring decision 25), opt-in: `docker compose --profile hunting up -d --wait`.
+  # The Kusto emulator (about 5 GB image, Microsoft's licence accepted by ACCEPT_EULA) runs hunting queries over the
+  # synthetic Defender tables, which the fake security API loads on first use. The fake answers Entra sign-in and
+  # Graph runHuntingQuery like Defender XDR; point a worker at it with the HUNTING_DEFENDER_* values in
+  # api/.env.example (http://security-api:8100 from the compose worker, http://127.0.0.1:8100 from `uv run`).
+  # The fake runs the mounted api/stand_ins on the detection-api image's app: `docker compose build api` first, and
+  # again after a change to the Defender catalog.
+  kusto:
+    image: mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+    profiles: [hunting]
+    environment:
+      ACCEPT_EULA: "Y"
+    ports:
+      - "127.0.0.1:${KUSTO_PORT:-8082}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -X POST http://localhost:8080/v1/rest/mgmt -H 'Content-Type: application/json' -d '{\"db\":\"NetDefaultDB\",\"csl\":\".show version\"}' -o /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  security-api:
+    image: detection-api  # built by the api service; the stand-ins are mounted, never copied into the image
+    profiles: [hunting]
+    command: ["uvicorn", "stand_ins.security_api:app", "--host", "0.0.0.0", "--port", "8100"]
+    volumes:
+      - ./api/stand_ins:/app/stand_ins:ro
+    environment:
+      FAKE_SECURITY_KUSTO_URL: http://kusto:8080
+    ports:
+      - "127.0.0.1:${SECURITY_API_PORT:-8100}:8100"
+    depends_on:
+      kusto:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8100), 2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # One-shot: schema and seed data (both seed commands only add what is missing). A Container Apps Job in Azure.
   migrate:
     build: ./api

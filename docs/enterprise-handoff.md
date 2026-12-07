@@ -94,7 +94,12 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
   `PUT /api/hunting-queries/{name}` behind sign-in with its own role: that save is the approval that lets a workflow
   run the text against the tenant, and no route is authenticated yet. Run the corpus in
   `api/tests/fixtures/hunting/` on the tenant first: every `accepted/` query should parse there, and the lexical
-  checks in `app/hunting/kql_check.py` have never been compared with what Defender itself refuses.
+  checks in `app/hunting/kql_check.py` have never been compared with what Defender itself refuses. Locally every
+  accepted query (but one, which calls Defender's own `FileProfile`) runs on the Kusto emulator over synthetic tables
+  and matches a hand-counted result (`tests/test_hunting_emulator.py`), which shows the KQL is valid Kusto and means
+  what it says; it doesn't show Defender's dialect limits, its functions, the real column types (the synthetic
+  tables type columns by name, from memory of the schema pages) or how its Timespan interacts with a query's own
+  time filter.
 - A Container Apps–native model provider (e.g. Azure OpenAI) behind `LLMClient`.
 
 ## Porting the workflow engine

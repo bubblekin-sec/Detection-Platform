@@ -1,0 +1,10 @@
+{
+  "note": "powershell.exe -enc on ws-fin-07 and pwsh -EncodedCommand on ws-hr-11; ws-dev-03's powershell.exe -File is not encoded.",
+  "timespan": "P30D",
+  "columns": ["Timestamp", "DeviceName", "AccountName", "ProcessCommandLine", "InitiatingProcessFileName"],
+  "ordered": false,
+  "rows": [
+    ["2026-12-01T11:00:00Z", "ws-fin-07", "user1", "powershell.exe -enc SQBFAFgA", "explorer.exe"],
+    ["2026-11-29T10:00:00Z", "ws-hr-11", "user2", "pwsh -EncodedCommand ZQBjAGgAbwA=", "cmd.exe"]
+  ]
+}

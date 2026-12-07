@@ -1,0 +1,7 @@
+{
+  "note": "Successful public connections off 80, 443 and 53: port 4444 from two devices (ws-hr-11's private one is left out), 8443 from one; port 22 failed.",
+  "timespan": "P30D",
+  "columns": ["RemotePort", "Connections", "Devices"],
+  "ordered": true,
+  "rows": [[4444, 2, 2], [8443, 1, 1]]
+}

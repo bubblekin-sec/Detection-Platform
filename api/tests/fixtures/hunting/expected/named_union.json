@@ -1,0 +1,7 @@
+{
+  "note": "rundll32.exe: one process on ws-fin-07, and one file over 2 KB on srv-app-02 (ws-fin-07's 1,000-byte file is filtered out). A parenthesised union operand is named union_arg1.",
+  "timespan": "P30D",
+  "columns": ["Source", "DeviceName", "Events"],
+  "ordered": false,
+  "rows": [["DeviceProcessEvents", "ws-fin-07", 1], ["union_arg1", "srv-app-02", 1]]
+}

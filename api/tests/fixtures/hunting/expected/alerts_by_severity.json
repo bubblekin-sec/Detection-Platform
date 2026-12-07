@@ -1,0 +1,7 @@
+{
+  "note": "Every alert is inside 30 days: two High, two Medium, one Low, one Informational. The order of the ties is not fixed.",
+  "timespan": "P30D",
+  "columns": ["Severity", "Alerts"],
+  "ordered": false,
+  "rows": [["High", 2], ["Medium", 2], ["Low", 1], ["Informational", 1]]
+}

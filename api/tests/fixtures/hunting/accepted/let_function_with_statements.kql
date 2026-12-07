@@ -1,6 +1,6 @@
 // tables: DeviceLogonEvents, AlertInfo
 let InHours = (Time: datetime) { let Hour = hourofday(Time); Hour < 6 };
-let Newest = (T: (*)) { T | top 1 by Timestamp desc };
+let Newest = (T: (Timestamp: datetime)) { T | top 1 by Timestamp desc };
 let Alerts = Newest(AlertInfo);
 DeviceLogonEvents
 | where InHours(Timestamp)

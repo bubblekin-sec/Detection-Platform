@@ -1,0 +1,7 @@
+{
+  "note": "Logons before 06:00: ws-fin-07 at 03:10 and 04:00 on 1 December, ws-hr-11 at 02:30 on 30 November; srv-app-02's 09:00 is later.",
+  "timespan": "P30D",
+  "columns": ["DeviceName", "Logons"],
+  "ordered": false,
+  "rows": [["ws-fin-07", 2], ["ws-hr-11", 1]]
+}

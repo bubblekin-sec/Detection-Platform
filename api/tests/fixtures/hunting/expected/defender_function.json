@@ -1,0 +1,3 @@
+{
+  "skip": "FileProfile is a function Defender XDR provides; the emulator has none, so this runs only on a tenant."
+}

@@ -3,12 +3,14 @@
 import argparse
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
 
 from app.config import Settings
 from app.db import make_engine, make_session_factory
+from app.demo import seed_demo
 from app.models import Article, ArticleScore, DetectionRule, PipelineRun, ProfileVersion, Source
 from app.detection.dedup import fingerprint
 from app.pipeline.priority_report import priority_report
@@ -36,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     target = fetch.add_mutually_exclusive_group(required=True)
     target.add_argument("--source", action="append", metavar="SLUG", help="Source slug (repeatable).")
     target.add_argument("--all-active", action="store_true", help="Every active source.")
+    commands.add_parser("seed-demo", help="Replace the synthetic demo dataset (inactive demo- sources, their "
+                        "articles, runs and rules) in this database. Touches nothing else.")
     commands.add_parser("seed-profiles", help="Add built-in profiles that are missing (detection). Never changes existing ones.")
     commands.add_parser("seed-workflows", help="Add built-in workflow skills and workflows that are missing. Never adds versions to existing ones.")
     queue = commands.add_parser(
@@ -98,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Not added (slug used by a user source): {', '.join(result['skipped_user_owned'])}")
             elif args.command == "fetch":
                 exit_code = _fetch(session, settings, args)
+            elif args.command == "seed-demo":
+                summary = seed_demo(session, datetime.now(UTC))
+                print(f"Demo data: {summary.sources} inactive sources, {summary.articles} articles, {summary.runs} "
+                      f"runs, {summary.rules} rules (replaced {summary.removed_articles} demo articles)")
             elif args.command == "seed-profiles":
                 result = seed_profiles(session)
                 print(f"Profiles added: {result['added']}, new versions: {result['upgraded']}, already current: {result['existing']}")

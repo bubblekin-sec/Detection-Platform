@@ -5,7 +5,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.orm import sessionmaker
 
-from app.models import Article, PipelineRun, ProfileVersion, Source, StageResult
+from app import demo
+from app.models import ProfileVersion
 from app.pipeline.scoring import score_articles
 from app.profiles.seed import latest_version, seed_profiles
 from app.workflows import build_registry
@@ -29,33 +30,15 @@ def stats(db_session, test_settings):
 
 
 def _source(db_session, slug, name):
-    source = Source(slug=slug, name=name, url=f"https://{slug}.example.com/", rss_url=f"https://{slug}.example.com/f",
-                    active=True, check_frequency_seconds=3600, config={}, origin="user")
-    db_session.add(source)
-    db_session.flush()
-    return source
+    return demo.source(db_session, slug, name, active=True)
 
 
 def _article(db_session, source, n, text, hours_ago):
-    item = Article(source_id=source.id, url=f"https://{source.slug}.example.com/{n}", title=f"Article {n}",
-                   content_text=text, content_hash=f"h{n}", word_count=50,
-                   fetched_at=datetime.now(UTC) - timedelta(hours=hours_ago))
-    db_session.add(item)
-    db_session.flush()
-    return item
+    return demo.article(db_session, source, n, text, datetime.now(UTC) - timedelta(hours=hours_ago))
 
 
 def _run(db_session, article, version, status, extraction=None, started=True):
-    run = PipelineRun(article_id=article.id, profile_version_id=version.id, status=status, trigger="auto")
-    db_session.add(run)
-    db_session.flush()
-    if not started:  # queued, or cancelled before a worker took it (status failed, no stage results)
-        return
-    now = datetime.now(UTC)
-    db_session.add(StageResult(run_id=run.id, stage="relevance", status="passed", output={}, started_at=now, finished_at=now))
-    if extraction:
-        db_session.add(StageResult(run_id=run.id, stage="extraction", status=extraction, output={}, started_at=now,
-                                   finished_at=now))
+    demo.pipeline_run(db_session, article, version, status, datetime.now(UTC), extraction=extraction, started=started)
 
 
 def test_an_empty_window_counts_nothing_and_has_no_percentage(stats, db_session):
