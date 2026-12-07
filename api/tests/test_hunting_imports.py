@@ -31,6 +31,6 @@ def _reachable(start: str) -> set[str]:
 
 
 def test_the_hunting_documents_and_saved_queries_never_reach_app_workflows():
-    for start in ("app.hunting.document", "app.hunting.saved"):
+    for start in ("app.hunting.document", "app.hunting.saved", "app.hunting.reads"):
         reached = _reachable(start)
         assert not {module for module in reached if module.startswith("app.workflows")}, (start, sorted(reached))

@@ -260,17 +260,17 @@ def test_calls_past_the_days_cap_are_refused_and_recorded_without_being_sent(db_
 
     _run(registry)
     _run(registry)
-    with pytest.raises(ToolError, match="Today's 2 hunting calls are used up"):
+    with pytest.raises(ToolError, match="Today's 2 security platform calls are used up"):
         _run(registry)
-    with pytest.raises(ToolError, match="Today's 2 hunting calls are used up"):
+    with pytest.raises(ToolError, match="Today's 2 security platform calls are used up"):
         _run(registry)  # a refused call doesn't count, but doesn't free one either
 
     assert len(client.calls) == 2
     assert _calls(db_session)[1:] == [
         ("succeeded", 2, None), ("succeeded", 2, None),
-        ("refused", None, "Today's 2 hunting calls are used up (HUNTING_MAX_CALLS_PER_DAY); nothing was sent. "
+        ("refused", None, "Today's 2 security platform calls are used up (HUNTING_MAX_CALLS_PER_DAY); nothing was sent. "
                           "Calls are allowed again after midnight UTC."),
-        ("refused", None, "Today's 2 hunting calls are used up (HUNTING_MAX_CALLS_PER_DAY); nothing was sent. "
+        ("refused", None, "Today's 2 security platform calls are used up (HUNTING_MAX_CALLS_PER_DAY); nothing was sent. "
                           "Calls are allowed again after midnight UTC.")]
 
 
@@ -305,8 +305,9 @@ def test_nothing_is_recorded_where_no_platform_is_configured(db_client, db_sessi
 def test_what_saving_approves_states_the_daily_cap(db_client, db_session):
     checked = db_client.post("/api/hunting-queries/alerts_by_severity/validate", json=ALERTS)
 
-    assert ("Every call is recorded, and at most 50 hunting calls a day are sent across all saved hunting queries "
-            "(HUNTING_MAX_CALLS_PER_DAY); a step past that fails without sending.") in checked.json()["explanation"]["notices"]
+    assert ("Every call is recorded, and at most 50 security platform calls a day are sent across all saved hunting "
+            "queries and platform reads such as defender_alerts (HUNTING_MAX_CALLS_PER_DAY); a step past that fails "
+            "without sending.") in checked.json()["explanation"]["notices"]
 
 
 def test_settings_default_to_hunting_off():
@@ -445,4 +446,5 @@ def test_what_saving_approves_says_hunting_is_off_at_a_cap_of_zero(db_session, t
         test_settings.model_copy(update={"hunting_max_calls_per_day": 0}), latest_version=None,
         used_by=Callers(workflows=[], skills=[]))
 
-    assert explanation.notices[1].startswith("Hunting is turned off on this platform (HUNTING_MAX_CALLS_PER_DAY=0)")
+    assert explanation.notices[1].startswith("Calls to security platforms are turned off on this platform "
+                                             "(HUNTING_MAX_CALLS_PER_DAY=0)")

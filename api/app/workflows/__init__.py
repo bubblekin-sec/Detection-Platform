@@ -11,7 +11,9 @@ from sqlalchemy import literal, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
-from app.hunting.client import HuntingClient
+from app.hunting.calls import CallLog
+from app.hunting.client import PlatformClient
+from app.hunting.reads import register_platform_reads
 from app.pipeline.workers import live_worker
 from app.workflows.query_drafts import register_query_draft_tools
 from app.workflows.saved_queries import SavedQueryRegistry
@@ -28,14 +30,16 @@ LOCAL_IDENTITY = "local"
 
 def build_registry(
     session_factory: sessionmaker[Session], settings: Settings, sink: DraftSink | None = None,
-    hunting: Mapping[str, HuntingClient] | None = None,
+    hunting: Mapping[str, PlatformClient] | None = None,
 ) -> SavedQueryRegistry:
     """This app's tools plus the engine's built-in and assistant ones, with the catalog from WORKFLOW_CATALOG_PATH.
     Drafted rules go to `sink`, by default the review queue. Saved data queries are tools too (saved_queries.py), and so are
-    saved hunting queries, which can reach a security platform only through the clients in `hunting`: the worker
-    passes app.hunting.factory.build_hunting_clients(settings); nothing else passes any."""
+    saved hunting queries; they and the platform read tools (app/hunting/reads.py) can reach a security platform
+    only through the clients in `hunting`: the worker passes app.hunting.factory.build_hunting_clients(settings);
+    nothing else passes any."""
     registry = SavedQueryRegistry(session_factory, settings, hunting)
     register_tools(registry, session_factory)
+    register_platform_reads(registry, hunting or {}, settings, CallLog(session_factory, settings))
     attack = default_catalog()
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)

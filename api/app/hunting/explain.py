@@ -8,7 +8,8 @@ from pydantic import BaseModel
 from app.config import Settings
 from app.hunting.client import PLATFORM_NAMES
 from app.hunting.document import CheckedHuntingQuery
-from app.hunting.saved import MAX_CELL_CHARS, MAX_COLUMNS, MAX_OUTPUT_CHARS, row_limit, text_sent
+from app.hunting.cleaning import MAX_CELL_CHARS, MAX_OUTPUT_CHARS
+from app.hunting.saved import MAX_COLUMNS, row_limit, text_sent
 from app.workflows.query_explain import Callers
 
 
@@ -61,7 +62,8 @@ def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, l
 
 def _cap_notice(limit: int) -> str:
     if limit == 0:
-        return ("Hunting is turned off on this platform (HUNTING_MAX_CALLS_PER_DAY=0): a step that calls this fails "
-                "without sending anything.")
-    return (f"Every call is recorded, and at most {limit:,} hunting calls a day are sent across all saved hunting "
-            "queries (HUNTING_MAX_CALLS_PER_DAY); a step past that fails without sending.")
+        return ("Calls to security platforms are turned off on this platform (HUNTING_MAX_CALLS_PER_DAY=0): a step "
+                "that calls this fails without sending anything.")
+    return (f"Every call is recorded, and at most {limit:,} security platform calls a day are sent across all saved "
+            "hunting queries and platform reads such as defender_alerts (HUNTING_MAX_CALLS_PER_DAY); a step past that "
+            "fails without sending.")

@@ -108,3 +108,10 @@ class FakeHuntingClient:
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
+
+    def list_alerts(self, *, created_after, statuses=(), severities=(), top, timeout_seconds):
+        self.calls.append({"alerts_after": created_after, "statuses": list(statuses), "severities": list(severities),
+                           "top": top, "timeout_seconds": timeout_seconds})
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome

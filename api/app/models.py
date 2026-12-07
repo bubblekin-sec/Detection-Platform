@@ -272,23 +272,32 @@ class HuntingQueryVersion(Base):
 
 
 HUNTING_CALL_STATUSES = ("running", "succeeded", "failed", "not_sent", "refused")
+# A saved hunting query, or one of the platform read tools (app/hunting/reads.py)
+HUNTING_CALL_KINDS = ("hunting_query", "alerts", "detection_rules")
 
 
 class HuntingQueryCall(Base):
-    """One hunting query a workflow step asked a security platform to run (app/hunting/calls.py): the audit trail,
-    and what HUNTING_MAX_CALLS_PER_DAY counts (assistant authoring decision 26). `refused` (the cap) and `not_sent`
-    (signing in failed) never reached the platform and don't count; `running` is one whose worker stopped before it
-    answered, and still counts."""
+    """One call a workflow step made to a security platform (app/hunting/calls.py): a saved hunting query, or a read
+    of its alerts or detection rules. The audit trail, and what HUNTING_MAX_CALLS_PER_DAY counts (assistant authoring
+    decision 26). `refused` (the cap) and `not_sent` (signing in failed) never reached the platform and don't count;
+    `running` is one whose worker stopped before it answered, and still counts."""
 
     __tablename__ = "hunting_query_calls"
     __table_args__ = (
         CheckConstraint(f"status IN {HUNTING_CALL_STATUSES}", name="ck_hunting_query_calls_status"),
+        CheckConstraint(f"kind IN {HUNTING_CALL_KINDS}", name="ck_hunting_query_calls_kind"),
+        CheckConstraint("(kind = 'hunting_query') = (query_version IS NOT NULL)",
+                        name="ck_hunting_query_calls_version"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[str] = mapped_column(String(20))
+    kind: Mapped[str] = mapped_column(String(30), server_default="hunting_query")
+    # The saved query's name and version, or the read tool's name (no version: a code tool)
     query_name: Mapped[str] = mapped_column(String(63))
-    query_version: Mapped[int] = mapped_column(Integer)
+    query_version: Mapped[int | None] = mapped_column(Integer)
+    # A read tool's validated input (enums and integers only), so the trail says what was asked after its run is gone
+    request: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     # The workflow run and step that called it; no foreign key, so the trail outlives a deleted run.
     run_id: Mapped[int | None] = mapped_column(Integer)
     step_id: Mapped[str | None] = mapped_column(String(200))

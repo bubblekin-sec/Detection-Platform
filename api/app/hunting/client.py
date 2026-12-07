@@ -50,6 +50,10 @@ class AlertReader(Protocol):
         ...
 
 
+class PlatformClient(HuntingClient, AlertReader, Protocol):
+    """What app/hunting/factory.py builds for a platform."""
+
+
 class DisabledHuntingClient:
     def __init__(self, platform: str):
         self._platform = _SHORT_NAMES.get(platform, platform)

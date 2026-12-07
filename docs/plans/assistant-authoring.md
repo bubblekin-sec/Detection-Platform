@@ -580,8 +580,10 @@ Definitions for the report, agreed with decision 10:
   against the same `HUNTING_MAX_CALLS_PER_DAY` as hunting queries; inputs are only enums and integers, so no free
   text reaches a platform's filter; outputs are typed, cleaned and marked `untrusted`; no next page is fetched (more
   than the limit sets `truncated`). The owner decided (2026-12-06): the tools are `for_agents=False`, like hunting
-  queries, so an agent can't choose when or how often the tenant is read (a skill step may still be given the
-  results); the rule tools return each rule's query text, cut at 10,000 characters and marked untrusted, because
+  queries, so an agent can't call them: a workflow's wiring, which a person saves, decides when the tenant is read
+  and the daily cap bounds how often (a `for_each` over an agent's output can still let it pick how many reads and
+  their filters, within the input's bounds, as it already can for hunting queries; a skill step may still be given
+  the results); the rule tools return each rule's query text, cut at 10,000 characters and marked untrusted, because
   comparing with what the tenant already detects is why rules are read; Defender's custom detection rules may use
   Graph's beta `/security/rules/detectionRules`, isolated in one client method and listed as a tenant-only check.
   XSIAM's client lands in 7.5 on its synchronous alerts endpoint, so 7.6 adds only XQL. Sub-increments: 7.5.1 the
@@ -611,4 +613,26 @@ Definitions for the report, agreed with decision 10:
   values and refuses with a 400, and its next link (with `$skip`) can be followed. Docs that still described
   hunting only (the module docstring, the settings comment, the compose comment, the command row, the handoff) now
   mention alert reads.
+- **7.5.2, the `defender_alerts` tool, the call kind and registry wiring** (2026-12-06). `app/hunting/reads.py`
+  registers `defender_alerts` as a code tool (`for_agents=False`) in `build_registry`, on the worker's Defender client
+  or, everywhere else, the disabled one. Input: `lookback_hours` (1 to 8760, refused above
+  `HUNTING_MAX_LOOKBACK_HOURS` with nothing sent), `status` and `severity` lists of the client's own values, `limit`
+  (1 to 1000, cut to `HUNTING_MAX_ROWS`). Output: the window sent (to the second), typed alerts with Graph's enum
+  values kept as text, `truncated` and `untrusted`; titles are cut at 2,000 characters, the alert's URL at 400, other strings at 200, lists
+  at 50 items, the whole at 1,000,000 characters; who an alert is assigned to is left out. Migration 0023 adds
+  `kind` (`hunting_query`, `alerts`, `detection_rules`; existing rows are hunting queries) and `request` (the read's
+  input) to `hunting_query_calls` and lets `query_version` be null for anything but a hunting query; its downgrade
+  deletes the reads' rows (run once by hand). `calls.py` `recorded` holds the start-send-finish both kinds of tool
+  use, and `cleaning.py` the cleaning both use, moved out of `saved.py` (`clean_cell` gained a `limit` whose default is the old cut). The cap's messages, and the
+  "What saving approves" notice, now say
+  "security platform calls". Saving a workflow checks a step's input only by JSON type (the engine's rule), so an
+  unknown status fails when the step runs, not when the workflow is saved. No saved query in the local database
+  used the name.
+  From review: "What saving approves" still told a hunting query's reviewer that the day's calls belonged to hunting
+  queries alone; it names the platform reads too, as do the settings rows in the handoff and `api/.env.example`.
+  "An agent can't choose when or how often" overstated `for_agents=False`: a `for_each` over an agent's output can
+  still pick how many reads run and their filters, within the input's bounds and the daily cap, as it can for
+  hunting queries; the docstring and the decision now say so. Tests added for the output budget setting
+  `truncated` and for `reads.py` never reaching `app.workflows`. Left: an unknown enum value in a step's input is
+  still refused only when the step runs (checking literal inputs against a tool's model on save is an engine change).
 

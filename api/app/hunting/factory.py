@@ -5,7 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 from app.config import Settings
-from app.hunting.client import HuntingClient
+from app.hunting.client import PlatformClient
 from app.hunting.defender import DefenderClient
 
 _TENANT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?")  # it becomes a path segment of the sign-in URL
@@ -16,10 +16,10 @@ class HuntingNotConfigured(Exception):
     """Startup error with an actionable, secret-free message."""
 
 
-def build_hunting_clients(settings: Settings) -> dict[str, HuntingClient]:
+def build_hunting_clients(settings: Settings) -> dict[str, PlatformClient]:
     """A client for each platform that is configured, by platform. A platform left out fails each of its steps
     saying hunting is not configured. Raises HuntingNotConfigured when a platform is half configured."""
-    clients: dict[str, HuntingClient] = {}
+    clients: dict[str, PlatformClient] = {}
     given = [name for name in _DEFENDER if getattr(settings, name)]
     if given and len(given) < len(_DEFENDER):
         missing = ", ".join(name.upper() for name in _DEFENDER if name not in given)
