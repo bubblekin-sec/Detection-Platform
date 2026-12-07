@@ -635,4 +635,21 @@ Definitions for the report, agreed with decision 10:
   hunting queries; the docstring and the decision now say so. Tests added for the output budget setting
   `truncated` and for `reads.py` never reaching `app.workflows`. Left: an unknown enum value in a step's input is
   still refused only when the step runs (checking literal inputs against a tool's model on save is an engine change).
+- **7.5.3, `defender_detection_rules`** (2026-12-06). `DefenderClient.list_detection_rules` sends one
+  `GET /beta/security/rules/detectionRules?$orderby=lastModifiedDateTime desc&$top=N+1` (Microsoft Learn's list page,
+  read 2026-12-06: permission `CustomDetection.Read.All`; `$top`, `$skip`, `$filter`, `$orderby` and `$select`
+  documented; no paging shown) and puts the most recently changed first, by creation where a rule was never changed. The tool (`reads.py`, `for_agents=False`, kind `detection_rules`) takes only
+  `limit` (1 to 1000, default 200, cut to `HUNTING_MAX_ROWS`) and returns each rule's id, name, description, status,
+  frequency, alert title and severity, tactics and techniques (from `alertTemplate.tactics`), times, and its KQL cut
+  at 10,000 characters with `query_truncated` (the owner's decision); who created or changed a rule is left out. The
+  two read tools now share `_read` (record, and clean an error) and `_within_budget`. `stand_ins/defender_rules.py`
+  holds four rules over the synthetic tables, covering each status, with `cd0001` the detector of alert da0004; the
+  fake's `detectionRules` takes `$top` and `$skip` only, with the client's `$orderby`.
+  From review: a number or `true` where Graph puts a list of tactics or techniques crashed the step after the call
+  was counted; it is read as no tactics. A `queryText` that isn't text was stored as Python's rendering of it; it is
+  stored as no query. Only `$top` was sent, so with more rules than the limit the tool kept whichever Graph sent
+  while saying "most recently changed first"; it sends the documented `$orderby` (and the fake refuses a read without
+  it). A rule with no `lastModifiedDateTime` sorted last; it ranks by `createdDateTime`. `cd0001`'s alert title is now
+  its alert's. Tests added: exactly 10,000 characters is kept whole, odd shapes, the ranking, and that the fake's rule
+  queries pass `check_hunting_kql`. Docs that named only the alert read now name both.
 

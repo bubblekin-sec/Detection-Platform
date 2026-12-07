@@ -1,5 +1,6 @@
-"""Reading alerts from a security platform (assistant authoring increment 7.5): the Defender XDR client's alerts_v2
-request, the fake security API's answer to it, and the `defender_alerts` tool. Nothing here reaches the network: the
+"""Reading alerts and detection rules from a security platform (assistant authoring increment 7.5): the Defender XDR
+client's alerts_v2 and detectionRules requests, the fake security API's answers, and the `defender_alerts` and
+`defender_detection_rules` tools. Nothing here reaches the network: the
 client talks to an httpx.MockTransport or to the fake API in process."""
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -14,10 +15,11 @@ from sqlalchemy.orm import sessionmaker
 from app import worker
 from app.hunting.client import DisabledHuntingClient, HuntingError, Page
 from app.hunting.defender import DefenderClient
+from app.hunting.kql_check import check_hunting_kql
 from app.hunting.reads import DefenderAlertsInput
 from app.models import HuntingQueryCall
 from app.workflows import build_registry
-from stand_ins import defender_alerts, security_api
+from stand_ins import defender_alerts, defender_rules, security_api
 from stand_ins.security_api import app as fake_security_api
 from tests.fakes import FakeHuntingClient
 from tests.test_hunting_platform import GRAPH, _client, _platform
@@ -287,8 +289,13 @@ def test_the_api_lists_the_tool_but_cannot_read_alerts(db_client, db_session):
     assert set(tools["defender_alerts"]["input_schema"]["properties"]) == {"lookback_hours", "status", "severity",
                                                                           "limit"}
 
+    assert tools["defender_detection_rules"]["for_agents"] is False
+
     with pytest.raises(ToolError, match="Reading alerts is not configured for Defender XDR here; nothing was sent"):
         _read_tool(db_client.app.state.workflow_registry)
+    rules = db_client.app.state.workflow_registry.get("defender_detection_rules")
+    with pytest.raises(ToolError, match="Reading detection rules is not configured for Defender XDR here"):
+        rules.run(rules.input_model(), ToolContext(run_id=7, step_id="rules"))
     assert _recorded(db_session) == []
 
 
@@ -400,3 +407,124 @@ def test_alerts_past_the_output_budget_are_left_out_and_said_to_be(db_session, t
     assert output["truncated"] is True
     call, = _recorded(db_session)
     assert call.row_count == 600  # what the platform returned, before the tool's caps
+
+
+
+# Detection rules (Graph beta detectionRules) and the defender_detection_rules tool
+
+def _rule(rule_id: str, modified: str, **extra) -> dict:
+    return {"id": rule_id, "lastModifiedDateTime": modified, **extra}
+
+
+def test_a_rule_read_is_one_get_on_the_beta_endpoint_with_only_top():
+    handler, seen = _platform(query_responses=[httpx.Response(200, json={"value": [
+        _rule("old", "2026-01-01T00:00:00Z"), _rule("new", "2026-11-01T00:00:00Z"), _rule("mid", "2026-06-01T00:00:00Z")
+    ]})])
+
+    page = _client(handler).list_detection_rules(top=2, timeout_seconds=30)
+
+    read = seen[1]
+    assert (read.method, read.url.path, dict(read.url.params)) == (
+        "GET", "/beta/security/rules/detectionRules", {"$orderby": "lastModifiedDateTime desc", "$top": "3"})
+    assert ([item["id"] for item in page.items], page.more) == (["new", "mid"], True)
+
+
+def test_a_refused_rule_read_names_its_permission():
+    handler, _ = _platform(query_responses=[httpx.Response(403, json={"error": {"code": "Forbidden"}})])
+
+    with pytest.raises(HuntingError, match="needs the CustomDetection.Read.All application permission"):
+        _client(handler).list_detection_rules(top=5, timeout_seconds=30)
+    with pytest.raises(HuntingError, match=r"^Reading detection rules is not configured for Defender XDR here"):
+        DisabledHuntingClient("defender").list_detection_rules(top=5, timeout_seconds=30)
+
+
+def test_the_fake_answers_a_rule_read_as_counted_by_hand(fake):
+    # defender_rules._RULES, by lastModifiedDateTime: cd0004 11-30, cd0002 11-28, cd0001 11-20, cd0003 08-01
+    every = fake.list_detection_rules(top=10, timeout_seconds=30)
+    two = fake.list_detection_rules(top=2, timeout_seconds=30)
+
+    assert ([item["id"] for item in every.items], every.more) == (["cd0004", "cd0002", "cd0001", "cd0003"], False)
+    assert ([item["id"] for item in two.items], two.more) == (["cd0004", "cd0002"], True)
+
+
+RULES_WORKFLOW = {"name": "Tenant rules", "inputs": [], "limits": {"token_budget": 1000},
+                  "steps": [{"id": "rules", "type": "tool", "tool": "defender_detection_rules", "input": {"limit": 3}}]}
+
+
+def test_a_workflow_reads_rules_from_the_fake_through_the_worker_and_the_call_is_recorded(
+        db_client, db_session, monkeypatch, test_settings):
+    assert db_client.put("/api/workflows/tenant-rules", json=RULES_WORKFLOW).status_code == 201
+    queued = db_client.post("/api/workflows/tenant-rules/runs", json={"input": {}})
+    fake = DefenderClient(tenant_id="local-tenant", client_id=security_api.CLIENT_ID,
+                          client_secret=security_api.CLIENT_SECRET, graph_url="http://security-api:8100",
+                          login_url="http://security-api:8100", http_client=TestClient(fake_security_api))
+    monkeypatch.setattr(worker, "build_hunting_clients", lambda settings: {"defender": fake})
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["error"]) == ("succeeded", None)
+    output = run["steps"][0]["output"]
+    assert [(rule["id"], rule["status"], rule["severity"]) for rule in output["rules"]] == [
+        ("cd0004", "autoDisabled", "low"), ("cd0002", "enabled", "high"), ("cd0001", "enabled", "medium")]
+    assert (output["rule_count"], output["truncated"], output["untrusted"]) == (3, True, True)
+    cd0001 = output["rules"][2]
+    assert (cd0001["tactics"], cd0001["mitre_techniques"], cd0001["frequency"], cd0001["query_truncated"]) == (
+        ["Persistence"], ["T1053.005"], "PT1H", False)
+    assert cd0001["query"].startswith('DeviceProcessEvents\n| where FileName =~ "schtasks.exe"')
+    assert "contoso.invalid" not in str(output)  # who wrote or changed a rule is left out
+    call, = _recorded(db_session)
+    assert (call.kind, call.query_name, call.query_version, call.request, call.status, call.row_count) == (
+        "detection_rules", "defender_detection_rules", None, {"limit": 3}, "succeeded", 3)
+
+
+def test_a_rules_long_query_is_cut_and_said_to_be(db_session, test_settings):
+    long_query = "DeviceProcessEvents\n" + "| where FileName != 'x'\n" * 600
+    client = FakeHuntingClient(Page(items=[
+        {"id": "r1", "displayName": "Long\u202e", "queryCondition": {"queryText": long_query},
+         "detectionAction": {"alertTemplate": {"tactics": [{"tactic": "Execution", "techniques": [
+             {"technique": "T1059"}, "odd", {"technique": None}]}, "not a tactic"]}}},
+        {"id": "r2", "queryCondition": "not an object", "schedule": None},
+        {"id": "r3", "queryCondition": {"queryText": {"x": 1}}, "detectionAction": {"alertTemplate": {"tactics": 3}}},
+        {"id": "r4", "queryCondition": {"queryText": "q" * 10_000},
+         "detectionAction": {"alertTemplate": {"tactics": [{"tactic": "X", "techniques": True}]}}}]))
+    registry = _tools(db_session, test_settings.model_copy(update={"hunting_max_rows": 5}), client)
+    tool = registry.get("defender_detection_rules")
+
+    output = tool.run(tool.input_model(limit=500), ToolContext(run_id=7, step_id="rules")).model_dump()
+
+    first, second, odd, exact = output["rules"]
+    assert (len(long_query), len(first["query"]), first["query_truncated"]) == (14420, 10_000, True)
+    assert first["query"].endswith("…")
+    assert (odd["query"], odd["tactics"], exact["tactics"], exact["mitre_techniques"]) == ("", [], ["X"], [])
+    assert (exact["query"], exact["query_truncated"]) == ("q" * 10_000, False)
+    assert (first["display_name"], first["tactics"], first["mitre_techniques"]) == ("Long", ["Execution"], ["T1059"])
+    assert (second["query"], second["query_truncated"], second["frequency"]) == ("", False, None)
+    assert client.calls == [{"rules_top": 5, "timeout_seconds": test_settings.hunting_timeout_seconds}]
+    assert tool.for_agents is False
+
+
+def test_a_rule_never_changed_is_ranked_by_when_it_was_made():
+    handler, _ = _platform(query_responses=[httpx.Response(200, json={"value": [
+        _rule("edited", "2026-06-01T00:00:00Z", createdDateTime="2026-01-01T00:00:00Z"),
+        {"id": "untouched", "lastModifiedDateTime": None, "createdDateTime": "2026-09-01T00:00:00Z"},
+        {"id": "timeless"}]})])
+
+    page = _client(handler).list_detection_rules(top=5, timeout_seconds=30)
+
+    assert [item["id"] for item in page.items] == ["untouched", "edited", "timeless"]
+
+
+def test_the_fakes_rule_queries_pass_the_hunting_checks():
+    for rule in defender_rules.rules():
+        assert check_hunting_kql(rule["queryCondition"]["queryText"]).errors == [], rule["id"]
+
+
+def test_the_fake_refuses_a_rule_read_without_the_clients_order(fake):
+    fake.list_detection_rules(top=1, timeout_seconds=30)  # signs in
+    signed = {"Authorization": f"Bearer {fake._token[0]}"}
+
+    unordered = TestClient(fake_security_api).get("/beta/security/rules/detectionRules", params={"$top": "5"},
+                                                   headers=signed)
+
+    assert unordered.status_code == 400

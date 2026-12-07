@@ -115,3 +115,9 @@ class FakeHuntingClient:
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
+
+    def list_detection_rules(self, *, top, timeout_seconds):
+        self.calls.append({"rules_top": top, "timeout_seconds": timeout_seconds})
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome

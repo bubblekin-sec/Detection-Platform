@@ -50,7 +50,14 @@ class AlertReader(Protocol):
         ...
 
 
-class PlatformClient(HuntingClient, AlertReader, Protocol):
+class RuleReader(Protocol):
+    def list_detection_rules(self, *, top: int, timeout_seconds: float) -> Page:
+        """At most `top` of the platform's detection rules, most recently changed first, in one request. Raises
+        HuntingError."""
+        ...
+
+
+class PlatformClient(HuntingClient, AlertReader, RuleReader, Protocol):
     """What app/hunting/factory.py builds for a platform."""
 
 
@@ -65,4 +72,8 @@ class DisabledHuntingClient:
     def list_alerts(self, *, created_after: datetime, statuses: Sequence[str] = (), severities: Sequence[str] = (),
                     top: int, timeout_seconds: float) -> Page:
         raise HuntingError(f"Reading alerts is not configured for {self._platform} here; nothing was sent. "
+                           "A worker with the platform's settings reads them.")
+
+    def list_detection_rules(self, *, top: int, timeout_seconds: float) -> Page:
+        raise HuntingError(f"Reading detection rules is not configured for {self._platform} here; nothing was sent. "
                            "A worker with the platform's settings reads them.")

@@ -1,7 +1,8 @@
 """A fake security platform API for local work: Entra's client-credentials sign-in, Graph's runHuntingQuery over the
 synthetic Defender XDR tables in defender_data.py (assistant authoring decision 25), whose clock stands still at
 defender_data.NOW (2026-12-01 12:00 UTC), and Graph's alerts_v2 over the synthetic alerts in defender_alerts.py,
-dated from `alerts_clock` (the wall clock unless a test pins it), all in the shapes app/hunting/defender.py speaks.
+dated from `alerts_clock` (the wall clock unless a test pins it), and Graph's beta detectionRules over the synthetic
+rules in defender_rules.py, all in the shapes app/hunting/defender.py speaks.
 
 Run it from api/ with `uv run uvicorn stand_ins.security_api:app --port 8100`, or in compose with
 `docker compose --profile hunting up -d --wait kusto security-api`, and point the worker at it with the
@@ -21,7 +22,8 @@ Two comments in a query make it fail as Graph does: `// fake: throttle` (HTTP 42
 alerts_v2 understands only the `$filter` the client builds (a `createdDateTime ge` time, then optional `status` and
 `severity` groups of `eq ... or ...` over the values the client knows), `$top` and `$skip`; anything else is a 400
 saying so, so a change to the client's request shows up here. That pins the client's shape, not what Graph accepts.
-More alerts than `$top` add an `@odata.nextLink` (with `$skip`), which the client never follows.
+More alerts than `$top` add an `@odata.nextLink` (with `$skip`), which the client never follows. detectionRules
+takes `$top` and `$skip` the same way, and only `$orderby=lastModifiedDateTime desc` beside them.
 Not part of the application or its image.
 """
 
@@ -39,7 +41,7 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_alerts, defender_data
+from stand_ins import defender_alerts, defender_data, defender_rules
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
@@ -129,10 +131,28 @@ def list_alerts(request: Request, authorization: Annotated[str | None, Header()]
               if datetime.strptime(alert["createdDateTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC) >= since
               and (not statuses or alert["status"] in statuses)
               and (not severities or alert["severity"] in severities)]
-    start, end = int(skip), int(skip) + int(top)
-    body: dict[str, Any] = {"@odata.context": "fake", "value": chosen[start:end]}
-    if len(chosen) > end:
-        body["@odata.nextLink"] = str(request.url.include_query_params(**{"$skip": str(end)}))
+    return _paged(request, chosen, int(top), int(skip))
+
+
+@app.get("/beta/security/rules/detectionRules")
+def list_detection_rules(request: Request, authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+    if not _signed_in(authorization):
+        return _error(401, "InvalidAuthenticationToken", "Access token is empty or invalid.")
+    params = request.query_params
+    unknown = sorted(set(params) - {"$orderby", "$top", "$skip"})
+    top, skip = params.get("$top", ""), params.get("$skip", "0")
+    if (unknown or params.get("$orderby") != "lastModifiedDateTime desc" or not _COUNT.fullmatch(top)
+            or not (skip == "0" or _COUNT.fullmatch(skip))):
+        return _error(400, "BadRequest", "The fake understands only the $orderby, $top and $skip the client sends "
+                                         f"(unknown parameters: {', '.join(unknown) or 'none'}).")
+    newest = sorted(defender_rules.rules(), key=lambda rule: rule["lastModifiedDateTime"], reverse=True)
+    return _paged(request, newest, int(top), int(skip))
+
+
+def _paged(request: Request, items: list[dict[str, Any]], top: int, skip: int) -> JSONResponse:
+    body: dict[str, Any] = {"@odata.context": "fake", "value": items[skip:skip + top]}
+    if len(items) > skip + top:
+        body["@odata.nextLink"] = str(request.url.include_query_params(**{"$skip": str(skip + top)}))
     return JSONResponse(body)
 
 

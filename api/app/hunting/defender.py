@@ -1,5 +1,6 @@
-"""Defender XDR through Microsoft Graph: advanced hunting (`POST /v1.0/security/runHuntingQuery`) and alerts
-(`GET /v1.0/security/alerts_v2`).
+"""Defender XDR through Microsoft Graph: advanced hunting (`POST /v1.0/security/runHuntingQuery`), alerts
+(`GET /v1.0/security/alerts_v2`) and custom detection rules (`GET /beta/security/rules/detectionRules`, a beta API
+the owner accepted on 2026-12-06: Microsoft may change it, and it is the only method here on beta).
 
 Signs in with an app registration's client credentials (assistant authoring decision 24; managed identity is the
 enterprise preference and would be a second way to get the token). One of the two exceptions to "all outbound HTTP
@@ -41,6 +42,7 @@ class _Request:
 
 _HUNTING = _Request("hunting queries", "the query", "ThreatHunting.Read.All")
 _ALERTS = _Request("alert reads", "the alert read", "SecurityAlert.Read.All")
+_RULES = _Request("detection rule reads", "the detection rule read", "CustomDetection.Read.All")
 
 
 class DefenderClient:
@@ -49,6 +51,7 @@ class DefenderClient:
         self._token_url = f"{login_url.rstrip('/')}/{tenant_id}/oauth2/v2.0/token"
         self._query_url = f"{graph_url.rstrip('/')}/v1.0/security/runHuntingQuery"
         self._alerts_url = f"{graph_url.rstrip('/')}/v1.0/security/alerts_v2"
+        self._rules_url = f"{graph_url.rstrip('/')}/beta/security/rules/detectionRules"
         self._scope = f"{graph_url.rstrip('/')}/.default"
         self._client_id, self._client_secret = client_id, client_secret
         self._http = http_client or httpx.Client(follow_redirects=False)
@@ -76,7 +79,16 @@ class DefenderClient:
                 clauses.append("(" + " or ".join(f"{field} eq '{value}'" for value in known if value in chosen) + ")")
         answer = self._call(_ALERTS, "GET", self._alerts_url, timeout_seconds,
                             params={"$filter": " and ".join(clauses), "$top": str(top + 1)})
-        return _page(answer.json(), top, created="createdDateTime")
+        return _page(answer.json(), top, newest=("createdDateTime",))
+
+    def list_detection_rules(self, *, top: int, timeout_seconds: float) -> Page:
+        """The tenant's custom detection rules, most recently changed first, at most `top`, in one request."""
+        if top < 1:
+            raise ValueError("top must be at least 1")
+        # $orderby is documented for detectionRules (not for alerts_v2), so the top N are the newest N
+        answer = self._call(_RULES, "GET", self._rules_url, timeout_seconds,
+                            params={"$orderby": "lastModifiedDateTime desc", "$top": str(top + 1)})
+        return _page(answer.json(), top, newest=("lastModifiedDateTime", "createdDateTime"))
 
     def _call(self, request: _Request, method: str, url: str, timeout_seconds: float, **kwargs: Any) -> "_Answer":
         """The successful answer to one request with the app's token. Raises HuntingError."""
@@ -166,12 +178,13 @@ def _result(body: dict[str, Any]) -> HuntingResult:
     return HuntingResult(columns=columns, rows=results)
 
 
-def _page(body: dict[str, Any], top: int, *, created: str) -> Page:
+def _page(body: dict[str, Any], top: int, *, newest: tuple[str, ...]) -> Page:
+    """`newest` names the time to sort on, then those to fall back on where it is missing or unreadable."""
     items = body.get("value")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise HuntingError(f"{_NAME} answered without a list of objects.")
-    # Graph documents no $orderby for alerts, so the newest are put first here; which ones came back is Graph's choice
-    items = sorted(items, key=lambda item: _when(item.get(created)), reverse=True)
+    # Sorted here too: alerts_v2 documents no $orderby, so which alerts came back when there were more is Graph's choice
+    items = sorted(items, key=lambda item: max(_when(item.get(name)) for name in newest), reverse=True)
     return Page(items=items[:top], more=len(items) > top or bool(body.get("@odata.nextLink")))
 
 
