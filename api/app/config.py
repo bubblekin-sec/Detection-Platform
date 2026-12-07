@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     # Calls sent to every security platform together per UTC day, counted from hunting_query_calls. 0 sends none.
     hunting_max_calls_per_day: int = Field(default=50, ge=0)
     # Defender XDR through Microsoft Graph (app/hunting/defender.py), with an app registration's client credentials
-    # (application permission ThreatHunting.Read.All). Off unless all three are set; the worker refuses to start with
+    # (application permissions ThreatHunting.Read.All, and SecurityAlert.Read.All for alert reads). Off unless all three are set; the worker refuses to start with
     # only some. The URLs are origins; locally they point at the fake security API (api/stand_ins/).
     hunting_defender_tenant_id: str | None = None
     hunting_defender_client_id: str | None = None

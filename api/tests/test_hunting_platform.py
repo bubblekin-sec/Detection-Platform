@@ -164,7 +164,7 @@ def test_an_answer_too_large_is_refused(monkeypatch):
     handler, _ = _platform(query_responses=[httpx.Response(200, json={
         "schema": [], "results": [{"Text": "x" * 2000}]})])
 
-    with pytest.raises(HuntingError, match="answered with more than"):
+    with pytest.raises(HuntingError, match=r"answered with more than 0 MB; ask for fewer rows or columns\.$"):
         _client(handler).run("AlertInfo", lookback_hours=1, timeout_seconds=30)
 
 

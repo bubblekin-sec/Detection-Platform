@@ -575,4 +575,40 @@ Definitions for the report, agreed with decision 10:
   Left: the demo dataset has no workflow runs, coverage drafts or queued runs; the emulator corpus has no refused-by-Defender
   cases (only a tenant can supply them); the synthetic column types are unchecked; the compose worker needs the
   `HUNTING_DEFENDER_*` values in `api/.env` to use the fake, which nothing sets for it.
+- **7.5, alerts and detection rules: the planning pass** (2026-12-06). One code tool per platform and resource, each
+  a single request recorded in `hunting_query_calls` (a new `kind` column, `query_version` null for reads) and counted
+  against the same `HUNTING_MAX_CALLS_PER_DAY` as hunting queries; inputs are only enums and integers, so no free
+  text reaches a platform's filter; outputs are typed, cleaned and marked `untrusted`; no next page is fetched (more
+  than the limit sets `truncated`). The owner decided (2026-12-06): the tools are `for_agents=False`, like hunting
+  queries, so an agent can't choose when or how often the tenant is read (a skill step may still be given the
+  results); the rule tools return each rule's query text, cut at 10,000 characters and marked untrusted, because
+  comparing with what the tenant already detects is why rules are read; Defender's custom detection rules may use
+  Graph's beta `/security/rules/detectionRules`, isolated in one client method and listed as a tenant-only check.
+  XSIAM's client lands in 7.5 on its synchronous alerts endpoint, so 7.6 adds only XQL. Sub-increments: 7.5.1 the
+  Defender client's alert read and the fake's alerts_v2; 7.5.2 the `defender_alerts` tool, the call `kind` and
+  registry wiring; 7.5.3 `defender_detection_rules`; 7.5.4 the XSIAM client and `xsiam_alerts`; 7.5.5
+  `xsiam_detection_rules`. From Microsoft Learn (read 2026-12-06): alerts_v2 needs `SecurityAlert.Read.All`, takes
+  `$filter` on `createdDateTime`, `status` and `severity` with `$top`, documents no `$orderby`, and has
+  `detectorId`; the beta detection rule's `isEnabled`, `detectorId` and `lastRunDetails` were deprecated for removal
+  on 2026-10-01, so 7.5.3 reads `status`, `schedule.frequency` and `detectionAction.alertTemplate`.
+- **7.5.1, Defender alerts in the client and the fake** (2026-12-06). `DefenderClient.list_alerts` sends one
+  `GET /v1.0/security/alerts_v2` with a `$filter` built only from known statuses (`new`, `inProgress`, `resolved`),
+  severities (`informational` to `high`) and a UTC time, and `$top` one more than asked, so `Page.more` is true
+  when more came back or Graph gave a next link, which is never followed; anything else is a `ValueError` before
+  anything is sent. With no `$orderby` documented, the newest are put first locally; which alerts Graph returns
+  when there are more is its choice. Hunting queries and alert reads share the token and the request code
+  (`_call`, `_send`); a 403 names the permission the request needs. `DisabledHuntingClient.list_alerts` says
+  reading alerts is not configured. `stand_ins/defender_alerts.py` serves `defender_data`'s six alerts (now one
+  shared `ALERTS` list) with status, classification, determination, incident, detection source and detector, dated
+  from the fake's `alerts_clock` (wall time, pinned in tests), because a read sends an absolute time; the fake's
+  `alerts_v2` accepts only the client's exact filter grammar and `$top`. `tests/test_platform_reads.py`: the
+  request for each filter, ordering and `more`, the shared token, each failure's message, values never sent, and
+  hand counts on the fake. No tool, migration or setting yet.
+  From review: alerts were sorted on the text of their time, which puts `09:00:00Z` above `09:00:00.5Z`; they are
+  sorted on the parsed time, with untimed ones last. A generator of statuses was used up by the check and sent an
+  empty `()` group; the values are taken once, and the filter is written from the client's own strings in its own
+  order. The fake accepted any word as a status and answered 500 to an odd `$top`; it now knows only the client's
+  values and refuses with a 400, and its next link (with `$skip`) can be followed. Docs that still described
+  hunting only (the module docstring, the settings comment, the compose comment, the command row, the handoff) now
+  mention alert reads.
 

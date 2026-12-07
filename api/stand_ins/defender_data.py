@@ -11,6 +11,7 @@ catalog has names only, so the types follow the Microsoft Learn schema pages by 
 against a tenant. A row leaves out the columns it doesn't need; they are null.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -45,19 +46,23 @@ def _at(hours_ago: float) -> datetime:
     return NOW - timedelta(hours=hours_ago)
 
 
+# The alerts: id, title, severity, category, hours before the clock, ATT&CK techniques. AlertInfo holds them as
+# advanced hunting does; defender_alerts.py serves the same alerts as Graph's alerts_v2 does.
+ALERTS = [
+    ("da0001", "Suspicious PowerShell command line", "High", "Execution", 2, ["T1059.001"]),
+    ("da0002", "Credential dumping from LSASS memory", "High", "CredentialAccess", 5, ["T1003.001"]),
+    ("da0003", "Unusual sign-in from a new country", "Medium", "InitialAccess", 20, ["T1078"]),
+    ("da0004", "Scheduled task created for persistence", "Medium", "Persistence", 30, ["T1053.005"]),
+    ("da0005", "Known hacktool downloaded", "Low", "Execution", 100, []),
+    ("da0006", "Phishing email delivered to a mailbox", "Informational", "InitialAccess", 400, ["T1566"]),
+]
+
+
 def _alerts() -> list[dict[str, Any]]:
-    rows = [
-        ("da0001", "Suspicious PowerShell command line", "High", "Execution", 2, '["T1059.001"]'),
-        ("da0002", "Credential dumping from LSASS memory", "High", "CredentialAccess", 5, '["T1003.001"]'),
-        ("da0003", "Unusual sign-in from a new country", "Medium", "InitialAccess", 20, '["T1078"]'),
-        ("da0004", "Scheduled task created for persistence", "Medium", "Persistence", 30, '["T1053.005"]'),
-        ("da0005", "Known hacktool downloaded", "Low", "Execution", 100, "[]"),
-        ("da0006", "Phishing email delivered to a mailbox", "Informational", "InitialAccess", 400, '["T1566"]'),
-    ]
     return [{"Timestamp": _at(hours), "AlertId": alert_id, "Title": title, "Category": category,
              "Severity": severity, "ServiceSource": "Microsoft Defender for Endpoint", "DetectionSource": "EDR",
-             "AttackTechniques": techniques}
-            for alert_id, title, severity, category, hours, techniques in rows]
+             "AttackTechniques": json.dumps(techniques)}
+            for alert_id, title, severity, category, hours, techniques in ALERTS]
 
 
 def _evidence() -> list[dict[str, Any]]:

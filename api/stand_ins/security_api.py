@@ -1,6 +1,7 @@
-"""A fake security platform API for local work: Entra's client-credentials sign-in and Graph's runHuntingQuery, in
-the shapes app/hunting/defender.py speaks, over the synthetic Defender XDR tables in defender_data.py (assistant
-authoring decision 25). Its clock stands still at defender_data.NOW (2026-12-01 12:00 UTC).
+"""A fake security platform API for local work: Entra's client-credentials sign-in, Graph's runHuntingQuery over the
+synthetic Defender XDR tables in defender_data.py (assistant authoring decision 25), whose clock stands still at
+defender_data.NOW (2026-12-01 12:00 UTC), and Graph's alerts_v2 over the synthetic alerts in defender_alerts.py,
+dated from `alerts_clock` (the wall clock unless a test pins it), all in the shapes app/hunting/defender.py speaks.
 
 Run it from api/ with `uv run uvicorn stand_ins.security_api:app --port 8100`, or in compose with
 `docker compose --profile hunting up -d --wait kusto security-api`, and point the worker at it with the
@@ -16,6 +17,11 @@ is left alone. Without the emulator it answers with the rows of the table the la
 Timespan, cut by the final `| take N`, and evaluates nothing else.
 
 Two comments in a query make it fail as Graph does: `// fake: throttle` (HTTP 429) and `// fake: refuse` (HTTP 400).
+
+alerts_v2 understands only the `$filter` the client builds (a `createdDateTime ge` time, then optional `status` and
+`severity` groups of `eq ... or ...` over the values the client knows), `$top` and `$skip`; anything else is a 400
+saying so, so a change to the client's request shows up here. That pins the client's shape, not what Graph accepts.
+More alerts than `$top` add an `@odata.nextLink` (with `$skip`), which the client never follows.
 Not part of the application or its image.
 """
 
@@ -24,7 +30,8 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import parse_qs
 
@@ -32,7 +39,7 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_data
+from stand_ins import defender_alerts, defender_data
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
@@ -48,6 +55,11 @@ _tokens: dict[str, float] = {}  # access token -> monotonic expiry
 _loaded: set[str] = set()  # emulator URLs the synthetic tables were loaded into
 _load_lock = threading.Lock()
 _emulators: dict[str, Kusto] = {}  # one client per emulator URL
+alerts_clock: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 - a test replaces it
+
+
+def _signed_in(authorization: str | None) -> bool:
+    return _tokens.get((authorization or "").removeprefix("Bearer "), 0) >= time.monotonic()
 
 
 def _error(status: int, code: str, message: str, **headers: str) -> JSONResponse:
@@ -74,8 +86,7 @@ _TAKE = re.compile(r"\|\s*take\s+(\d+)\s*$")
 
 @app.post("/v1.0/security/runHuntingQuery")
 def run_hunting_query(body: dict[str, Any], authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
-    bearer = (authorization or "").removeprefix("Bearer ")
-    if _tokens.get(bearer, 0) < time.monotonic():
+    if not _signed_in(authorization):
         return _error(401, "InvalidAuthenticationToken", "Access token is empty or invalid.")
     query, timespan = body.get("Query"), body.get("Timespan", "P30D")
     duration = _DURATION.fullmatch(timespan) if isinstance(timespan, str) else None
@@ -90,6 +101,39 @@ def run_hunting_query(body: dict[str, Any], authorization: Annotated[str | None,
     if KUSTO_URL:
         return _on_emulator(_emulators.setdefault(KUSTO_URL, Kusto(KUSTO_URL)), query, since)
     return _canned(query, since)
+
+
+_STATUS = "(?:new|inProgress|resolved)"
+_SEVERITY = "(?:informational|low|medium|high)"
+_ALERT_FILTER = re.compile(r"createdDateTime ge (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"
+                           rf"(?: and \((status eq '{_STATUS}'(?: or status eq '{_STATUS}')*)\))?"
+                           rf"(?: and \((severity eq '{_SEVERITY}'(?: or severity eq '{_SEVERITY}')*)\))?")
+_COUNT = re.compile(r"[1-9]\d{0,5}")
+
+
+@app.get("/v1.0/security/alerts_v2")
+def list_alerts(request: Request, authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+    if not _signed_in(authorization):
+        return _error(401, "InvalidAuthenticationToken", "Access token is empty or invalid.")
+    params = request.query_params
+    unknown = sorted(set(params) - {"$filter", "$top", "$skip"})
+    match = _ALERT_FILTER.fullmatch(params.get("$filter", ""))
+    top, skip = params.get("$top", ""), params.get("$skip", "0")
+    if unknown or match is None or not _COUNT.fullmatch(top) or not (skip == "0" or _COUNT.fullmatch(skip)):
+        return _error(400, "BadRequest", "The fake understands only the $filter, $top and $skip the client sends "
+                                         f"(unknown parameters: {', '.join(unknown) or 'none'}).")
+    since = datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    statuses = set(re.findall(r"'(\w+)'", match.group(2) or ""))
+    severities = set(re.findall(r"'(\w+)'", match.group(3) or ""))
+    chosen = [alert for alert in defender_alerts.alerts(alerts_clock())
+              if datetime.strptime(alert["createdDateTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC) >= since
+              and (not statuses or alert["status"] in statuses)
+              and (not severities or alert["severity"] in severities)]
+    start, end = int(skip), int(skip) + int(top)
+    body: dict[str, Any] = {"@odata.context": "fake", "value": chosen[start:end]}
+    if len(chosen) > end:
+        body["@odata.nextLink"] = str(request.url.include_query_params(**{"$skip": str(end)}))
+    return JSONResponse(body)
 
 
 def run_on_emulator(kusto: Kusto, query: str, since: datetime) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:

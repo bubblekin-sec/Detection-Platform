@@ -1,10 +1,13 @@
-"""What running a hunting query needs from a security platform, and the client used when none is configured.
+"""What running a hunting query and reading alerts need from a security platform, and the client used when none is
+configured.
 
 One client per platform, built only by app/hunting/factory.py and only for the worker. The API's registry holds
 none, so no route can send a query.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 PLATFORM_NAMES = {"defender": "Microsoft Defender XDR", "xsiam": "Cortex XSIAM"}
@@ -27,9 +30,23 @@ class HuntingResult:
     rows: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class Page:
+    """One request's items, as the platform sent them, and whether there were more than were asked for."""
+    items: list[dict[str, Any]] = field(default_factory=list)
+    more: bool = False
+
+
 class HuntingClient(Protocol):
     def run(self, query: str, *, lookback_hours: int, timeout_seconds: float) -> HuntingResult:
         """Run the query text as given over the last `lookback_hours`. Raises HuntingError."""
+        ...
+
+
+class AlertReader(Protocol):
+    def list_alerts(self, *, created_after: datetime, statuses: Sequence[str] = (), severities: Sequence[str] = (),
+                    top: int, timeout_seconds: float) -> Page:
+        """At most `top` alerts created after `created_after`, newest first, in one request. Raises HuntingError."""
         ...
 
 
@@ -40,3 +57,8 @@ class DisabledHuntingClient:
     def run(self, query: str, *, lookback_hours: int, timeout_seconds: float) -> HuntingResult:
         raise HuntingError(f"Hunting is not configured for {self._platform} here; nothing was sent. "
                            "A worker with the platform's settings runs hunting queries.")
+
+    def list_alerts(self, *, created_after: datetime, statuses: Sequence[str] = (), severities: Sequence[str] = (),
+                    top: int, timeout_seconds: float) -> Page:
+        raise HuntingError(f"Reading alerts is not configured for {self._platform} here; nothing was sent. "
+                           "A worker with the platform's settings reads them.")
