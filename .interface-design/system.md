@@ -35,3 +35,11 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   above it when narrower. It is re-checked after typing stops and is only shown for the text it was written from
   ("Checking…" otherwise). Facts come in a fixed order in a `.draft-approval-facts` list; risk is tagged in words
   ("Untrusted…", "Relative to profile…"), never colour alone. Live problems never move focus; a refused save does.
+- **Form editor for a document that holds code** (`ui/src/workflows/HuntingQueryEditor.tsx`): when one field is a
+  program (a hunting query's KQL or XQL), edit it as a real multi-line code field (`wrap="off"`, a character count),
+  not as a JSON string; scalars are native inputs, and a nested schema stays a small JSON field whose errors are
+  placed on a line (`jsonLocate.ts`). Errors route to their field by the first segment of the path, as "Problem: …"
+  under it, only after a refused save (live problems stay in the explanation column, so the fields never move
+  while typing). Keys the form has no field for are kept and sent, so the server names them. The explanation
+  column is unchanged from "Explanation beside the source"; text it repeats from the form is folded in a
+  `<details>`.

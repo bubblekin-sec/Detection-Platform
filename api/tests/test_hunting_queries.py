@@ -523,13 +523,14 @@ def test_changing_the_inputs_of_a_query_workflows_call_names_them(db_client, db_
                 "input_schema": {"type": "object", "required": ["level"], "properties": {
                     "level": {"type": "string", "enum": ["High", "Low"]}}}}
 
-    notices = db_client.post("/api/hunting-queries/alerts_by_severity/validate",
-                             json=document).json()["explanation"]["notices"]
+    explanation = db_client.post("/api/hunting-queries/alerts_by_severity/validate", json=document).json()["explanation"]
 
-    assert notices[-1] == ("This changes the query's inputs. alert-counts call it and get the new inputs from their "
-                           "next run; a call that doesn't pass them fails.")
-    unchanged = db_client.post("/api/hunting-queries/alerts_by_severity/validate", json=ALERTS)
-    assert not any("changes the query's inputs" in notice for notice in unchanged.json()["explanation"]["notices"])
+    assert explanation["inputs_changed"] is True
+    assert explanation["notices"][-1] == ("This changes the query's inputs. alert-counts call it and get the new inputs "
+                                          "from their next run; a call that doesn't pass them fails.")
+    unchanged = db_client.post("/api/hunting-queries/alerts_by_severity/validate", json=ALERTS).json()["explanation"]
+    assert unchanged["inputs_changed"] is False
+    assert not any("changes the query's inputs" in notice for notice in unchanged["notices"])
 
 
 def test_a_workflow_that_leaves_out_a_required_input_is_not_saved(db_client, db_session):

@@ -46,6 +46,8 @@ class HuntingExplanation(BaseModel):
     rows: str
     timeout_seconds: float  # HUNTING_TIMEOUT_SECONDS
     notices: list[str]  # what running it means, whatever the text says
+    # Saving changes what the query's callers must pass (the last notice says which): the editor shows it first
+    inputs_changed: bool = False
     agents_can_call: bool  # always false: a workflow's fixed step is the only caller
     latest_version: int | None  # null for a new query
     used_by: Callers
@@ -73,7 +75,9 @@ def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, l
             "sent, and the values each call used are recorded with it. A string input can still choose what it "
             "compares with, such as a regular expression or a column name given to column_ifexists.")
     callers = [*used_by.workflows, *used_by.skills]
-    if latest_version is not None and callers and _shape(latest_input_schema) != _shape(query.input_schema):
+    inputs_changed = bool(latest_version is not None and callers
+                          and _shape(latest_input_schema) != _shape(query.input_schema))
+    if inputs_changed:
         notices.append(f"This changes the query's inputs. {', '.join(callers)} call it and get the new inputs from "
                        "their next run; a call that doesn't pass them fails.")
     return HuntingExplanation(
@@ -89,7 +93,7 @@ def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, l
               "says `truncated` when more rows match and `columns_truncated` when columns were left out. "
               "Project only the columns a later step needs."),
         timeout_seconds=settings.hunting_timeout_seconds, notices=notices,
-        agents_can_call=False, latest_version=latest_version, used_by=used_by)
+        agents_can_call=False, latest_version=latest_version, used_by=used_by, inputs_changed=inputs_changed)
 
 
 def _shape(schema: Any) -> Any:

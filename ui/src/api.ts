@@ -572,6 +572,7 @@ export interface HuntingExplanation {
   rows: string
   timeout_seconds: number
   notices: string[] // what running any hunting query means, and whether this one changes its callers' inputs
+  inputs_changed: boolean // saving changes what its callers must pass; the last notice says which callers
   agents_can_call: boolean
   latest_version: number | null
   used_by: { workflows: string[]; skills: string[] }
@@ -587,6 +588,11 @@ export const listHuntingQueryVersions = (name: string) =>
 /** Check exactly as saving would, without saving or sending: the explanation when valid, 422 with the problems. */
 export const checkHuntingQuery = (name: string, document: Record<string, unknown>) =>
   request<{ errors: string[]; explanation: HuntingExplanation }>('POST', `${huntingQueryPath(name)}/validate`, document)
+/** Save as the next version; `created` is false when identical to the latest (nothing saved). */
+export async function saveHuntingQuery(name: string, document: Record<string, unknown>) {
+  const { status, payload } = await send<HuntingQueryVersion>('PUT', huntingQueryPath(name), document)
+  return { saved: payload, created: status === 201 }
+}
 
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)

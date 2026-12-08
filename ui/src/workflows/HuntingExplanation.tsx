@@ -13,10 +13,12 @@ export function HuntingExplanation({
   explanation,
   onNavigate,
   foldText = false,
+  skipLastNotice = false,
 }: {
   explanation: Explanation
   onNavigate: (href: string) => void
   foldText?: boolean
+  skipLastNotice?: boolean // the editor already shows the last notice (a change of inputs) first
 }) {
   const { inputs, tables, columns, warnings, used_by: usedBy } = explanation
   const open = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
@@ -129,7 +131,7 @@ export function HuntingExplanation({
         <dt>Running it</dt>
         <dd>
           <ul className="plain-list draft-approval-tools">
-            {explanation.notices.map((notice, index) => (
+            {(skipLastNotice ? explanation.notices.slice(0, -1) : explanation.notices).map((notice, index) => (
               <li key={index}>{notice}</li>
             ))}
           </ul>

@@ -117,6 +117,7 @@ export function HuntingQueryPage({
   const isLatest = query.version === latest
   const shown = isLatest ? null : query.version
   const viewHref = (id: View) => huntingQueryHref(name, { version: shown, view: id === 'overview' ? undefined : id })
+  const editHref = `${huntingQueryHref(name)}/edit${isLatest ? '' : `?from=${query.version}`}`
   const description = typeof query.document.description === 'string' ? query.document.description : ''
   const platform = typeof query.document.platform === 'string' ? query.document.platform : ''
   const lookback = typeof query.document.lookback_hours === 'number' ? query.document.lookback_hours : null
@@ -139,6 +140,15 @@ export function HuntingQueryPage({
             </a>
           </p>
           <p className="muted small">Runs against the live tenant from a workflow's fixed step; agents can't call it.</p>
+        </div>
+        <div className="coverage-actions">
+          {query.hidden_by_built_in_tool ? (
+            <span className="muted small">Can't be edited: saving under this name is refused.</span>
+          ) : (
+            <a className="button secondary" href={editHref} onClick={(event) => go(event, editHref)}>
+              {isLatest ? 'Edit' : 'Edit from this version'}
+            </a>
+          )}
         </div>
       </header>
 

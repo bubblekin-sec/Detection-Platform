@@ -17,6 +17,7 @@ import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
 import { LibraryPage } from './workflows/LibraryPage'
 import { DataQueryEditor } from './workflows/DataQueryEditor'
 import { DataQueryPage } from './workflows/DataQueryPage'
+import { HuntingQueryEditor } from './workflows/HuntingQueryEditor'
 import { HuntingQueryPage } from './workflows/HuntingQueryPage'
 
 interface Location {
@@ -67,7 +68,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query', 'hunting-query-edit', 'hunting-query-new'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -255,6 +256,19 @@ export function App() {
             version={page.version}
             search={location.search}
             notice={notice?.notice}
+            onNavigate={navigate}
+          />
+        )}
+        {(page.page === 'hunting-query-edit' || page.page === 'hunting-query-new') && (
+          <HuntingQueryEditor
+            key={location.path + location.search}
+            name={page.page === 'hunting-query-edit' ? page.name : null}
+            from={Number(new URLSearchParams(location.search).get('from')) || null}
+            onSaved={(href, saved) => {
+              setNotice({ path: href, notice: saved })
+              navigate(href)
+            }}
+            onCancel={navigate}
             onNavigate={navigate}
           />
         )}

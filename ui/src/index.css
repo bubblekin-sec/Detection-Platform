@@ -683,7 +683,9 @@ h2 {
   min-width: 0;
 }
 
-.field input[aria-invalid='true'] {
+.field input[aria-invalid='true'],
+.field textarea[aria-invalid='true'],
+.field select[aria-invalid='true'] {
   border-color: var(--danger);
 }
 
@@ -2505,4 +2507,17 @@ button.add-step-entry:hover {
 .hunting-explanation details > summary {
   cursor: pointer;
   margin-bottom: 8px;
+}
+
+/* The hunting query editor (assistant authoring 7.8.2): platform, lookback and limit on one row where there is
+   room; the query is the widest and tallest field, its lines never wrapped. */
+.hunting-editor-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+.hunting-query-input {
+  white-space: pre;
+  overflow-x: auto;
+  min-height: 20em;
 }

@@ -969,3 +969,34 @@ Definitions for the report, agreed with decision 10:
   the uncollected table, how an input is written and the caller link; a refused older version, its history and
   JSON; an XSIAM query with no inventory tag and no inputs. Seen in headless Edge at 1280 and 600 px with a saved
   Defender query taking a string and a list (removed from the development database afterwards).
+- **7.8.2, the editor** (2026-12-08). `HuntingQueryEditor.tsx` at `/library/hunting-queries/:name/edit[?from=N]` and
+  `/library/new/hunting-query`, with Edit on a query's page and "New hunting query" in the library: a form, as the
+  design pass chose. Name (a new query only), description, platform (Defender XDR (KQL) or XSIAM (XQL)), lookback,
+  an optional row limit, the query as a multi-line code field (`wrap="off"`, a count of 8,000), and the input schema
+  as a small JSON field, hidden for XSIAM but kept (saving then refuses it, so switching back loses nothing). The
+  form is one object of strings; the document sent is built from it with the keys the form has no field for, so
+  the server names them; numbers are sent as numbers when whole and as typed otherwise, for the server to say
+  what's wrong. The data query editor's machinery is reused: the check 400 ms after typing stops, answers kept with
+  the form they were for, the leave guard, the taken-name, 422 and 409 handling, the older-version banner. A refused
+  save lists the problems at the top (focused) and puts "Problem: …" under each field by the first segment of its
+  path (an input schema's error with an "Inputs line N" link); live problems stay in the explanation column.
+  "What saving approves" sits beside the form from 1000 px with the text sent folded. The explanation gained
+  `inputs_changed` (true when saving changes what callers must pass), so the editor shows that notice first without
+  matching its wording; the notice stays in `notices`. Tests in `src/workflows/HuntingQuery.test.tsx`: the live
+  warning while typing with no focus change and the exact document a save sends (the query one multi-line string);
+  a refused save's problems under the inputs and lookback fields with focus on the heading and the edit kept; an
+  edit keeping an unknown key and putting the inputs change first; XSIAM hiding the inputs without losing them; and
+  `inputs_changed` in the API tests. Seen in headless Edge at 1400 and 800 px with a saved Defender query (removed
+  afterwards); the platform labels were shortened after the screenshot showed the long ones cut off. The pattern
+  is recorded in `.interface-design/system.md`. With this, 7.8 is built; 7.9 wires the assistant's
+  `hunting_query` drafts into this editor with `?draft=`.
+  From review (no blocking defect): a new query switched to XSIAM kept the template's `host` input in the hidden
+  field, so saving was refused with no way out but switching back and clearing it by hand, and the "Inputs line"
+  link focused the hidden field; while XSIAM hides inputs that are still there, a "Remove the inputs" button clears
+  them, and the link is not offered. Keys the form has no field for were kept but couldn't be removed, and the
+  server refuses unknown keys, so such a document could never be saved; they are listed under the form, each with
+  Remove (stored versions never hold them, since saving stores the model's dump; a 7.9 draft might). The change of
+  inputs notice was shown first and again among the notices; it is shown once, and only when editing a saved query
+  (a new query on a taken name was shown another query's). Invalid text areas and the platform select now get the
+  red border inputs had. Tests: the unknown key refused, removed and then saved (the exact document), an untouched
+  edit and a typed-then-deleted one offering no save, and XSIAM's inputs removed and saved as none.

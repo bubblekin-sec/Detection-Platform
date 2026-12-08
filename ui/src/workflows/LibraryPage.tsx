@@ -89,6 +89,9 @@ export function LibraryPage({
           <a className="button secondary" href="/library/new/data-query" onClick={(event) => go(event, '/library/new/data-query')}>
             New data query
           </a>
+          <a className="button secondary" href="/library/new/hunting-query" onClick={(event) => go(event, '/library/new/hunting-query')}>
+            New hunting query
+          </a>
         </div>
       </div>
       <div className="field library-filter">
