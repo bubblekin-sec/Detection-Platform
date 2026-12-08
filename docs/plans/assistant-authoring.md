@@ -826,3 +826,59 @@ Definitions for the report, agreed with decision 10:
   refused query counting toward the day's cap. Checked by hand: the factory-built client against the fake under
   uvicorn over HTTP, 7 rows after one real one-second poll, and the refuse marker's message. With this, 7.6 is built;
   everything about XQL remains a tenant check (the handoff lists them), and nothing local evaluates it.
+- **7.7, typed inputs: the planning pass** (2026-12-08). Decision 23, for Defender XDR. Settled:
+  - *Rendering.* Each input is one line, `let <name> = <literal>;`, in the schema's property order, ahead of the
+    reviewed body, which is never edited; the text sent is the lets, the saved text right-trimmed, then `| take N+1`
+    on its own line. A query without inputs sends exactly what it sends today, as 7.6.2's review required. Literals:
+    a string (and a string enum) as a KQL verbatim string, `@"…"`, each `"` doubled (no backslash escapes, so one
+    rule to trust); an integer as `long(N)` inside ±(2^63−1) (−2^63 is left out: it may parse as minus an overflow);
+    a boolean as `true` or `false` (a bool is never an integer). A string holding a control, format or separator
+    character (newline and tab included), half a surrogate pair, ``` or ~~~, or more than its `maxLength`, is
+    refused and nothing is sent; non-ASCII text is allowed. Every written string must look like one closed string to
+    the checks' own lexer (`strip`). At run time the whole text sent is checked again and must read the same tables;
+    defence in depth, since the escaping is the boundary and the emulator proves it.
+  - *Schema rules* on top of `check_schema`: at most 10 inputs, each `string`, `integer` or `boolean` and required; a
+    string needs a `maxLength` of at most 1,000 or an `enum` whose values pass the value rules. No `number`,
+    `datetime`, nested object or optional input in 7.7.
+  - *Names*: a lowercase letter then up to 39 lowercase letters, digits or underscores (so never one of Defender's
+    PascalCase columns or a capitalised function), not a KQL word (`RESERVED`); the body may not bind it again or
+    call it, and must read it at least once (an unused input is an error: a reviewer would think it filters). A
+    lowercase name the body uses but doesn't declare can't be told from a built-in by a lexical check; it fails on
+    the platform, as a counted call.
+  - *Where it lives*: `app/hunting/inputs.py` (`check_input_schema`, `literal`, `render_lets`, `neutral_lets`,
+    `template_lets`). `check_hunting_query` will check `neutral_lets + body`, the shape that is sent, so no check
+    changes. "What saving approves" shows the template (`let host = <host>;`) with an `inputs` list (type,
+    constraints, how each is written) and a notice that values come from the calling step, which may be wired from
+    a model.
+  - *Audit*: a call with inputs records `request = {"inputs": {...}}` in `hunting_query_calls` (the only record of
+    the values: step results don't store a step's input), and the tool's output gains `inputs`.
+  - *XSIAM* refuses inputs: XQL has no `let` to bind them to, so a value would have to be spliced into the query.
+  - *Proposed by default, for the owner to change*: XSIAM refuses inputs in 7.7; lists of values for `in (…)` come as
+    7.7.4 (`array` of string or integer, at most 100 items, written with `pack_array`); the values a run used are
+    recorded in the call row and the output (tenant- or article-derived strings then stay in the database, as outputs
+    already do); changing a query's inputs while workflows call it is a notice naming them, not a block.
+  - Sub-increments: 7.7.1 the renderer, the schema rules and the emulator proof (no document change); 7.7.2 saved
+    Defender queries take inputs (document, tool, run-time re-check, audit, explanation, refused versions); 7.7.3 end
+    to end on the emulator through the fake, and a model step's hostile output wired into the input through the
+    worker, with the tenant checks in the handoff; 7.7.4 lists of values.
+- **7.7.1, the renderer, the schema rules and the emulator proof** (2026-12-08). `app/hunting/inputs.py` as above; the
+  document still refuses inputs. Tests: `tests/test_hunting_inputs.py` (each schema refusal, the literals and their
+  bounds, missing and extra values, and 24 hostile strings, each written as one closed string that leaves the
+  checks' tables and columns unchanged, or refused), and on the Kusto emulator (`tests/test_hunting_emulator.py`):
+  every hostile string printed back exactly and typed `string`, the int64 extremes as `long` and booleans as
+  `bool`, and an input filtering `DeviceProcessEvents` to the hand-counted 2 rows while injection-shaped values
+  match none. Found while building: the checks refuse ``` and ~~~ anywhere, a string included, so a value holding
+  either is refused when written rather than at the run-time re-check.
+  From review (no value escapes its literal: the emulator round trip and the lexer agree for every case tried): the
+  "may not bind it again" rule missed `parse … with … host`, tuple assignment (`summarize (T, host) = …`,
+  `extend (a, host) = …`), `with_itemindex=host`, `range host`, and `as` with options (`as hint.materialized=true
+  host`); each is caught now. The "must read it" rule counted parts of hyphenated operators (`make` in
+  `make-series`, `away` in `project-away`) and operator words (`filter`, join kinds such as `leftouter`, `has_cs`)
+  as reads, so an unused input passed; a word joined by `-` is no read, and those words are reserved. `pattern`,
+  `minLength`, `minimum` and `maximum` passed `check_schema` but were never enforced when writing a value; they are
+  refused on a hunting query input until they are. A value the query doesn't take named the caller's key in the
+  error, which a model may have chosen; the error now gives only how many. Tests added for each, for more
+  line-separating characters (VT, FF, NEL, U+2029) and a lone surrogate, and for ordinary reads that must pass
+  (`host==x`, `!=`, `in~ (host)`, `extend copy = host`, `$left.DeviceName =~ host`, `take port`). For 7.7.2: a stored
+  document is JSONB, which may reorder a schema's properties, so the template a reviewer sees and the lets a run
+  sends must both be built from the stored version (the lets are independent, so the order changes no meaning).

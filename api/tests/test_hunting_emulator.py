@@ -17,8 +17,10 @@ from fastapi.testclient import TestClient
 
 from app.hunting.client import HuntingError
 from app.hunting.defender import DefenderClient
+from app.hunting.inputs import render_lets
 from stand_ins import defender_data, security_api
 from stand_ins.kusto import Kusto, KustoError
+from tests.test_hunting_inputs import HOSTILE
 
 HUNTING = Path(__file__).parent / "fixtures" / "hunting"
 CONFIGURED = os.environ.get("HUNTING_TEST_KUSTO_URL")
@@ -119,3 +121,40 @@ def test_the_text_a_saved_query_sends_runs_through_the_client_and_the_fake(kusto
     assert {"name": "Timestamp", "type": "DateTime"} in result.columns
     with pytest.raises(HuntingError, match=r"refused the query \(HTTP 400\): BadRequest: .*'Nope'"):
         client.run("Nope", lookback_hours=1, timeout_seconds=60)
+
+
+# Typed inputs (assistant authoring 7.7.1): a value written as a `let` literal reaches Kusto exactly as given, and
+# never as code.
+
+STRING = {"type": "object", "required": ["s"], "properties": {"s": {"type": "string", "maxLength": 1000}}}
+
+
+@pytest.mark.parametrize("value", HOSTILE)
+def test_a_string_input_reaches_kusto_unchanged(kusto, value):
+    columns, rows = kusto.query(render_lets(STRING, {"s": value}) + "print v = s, t = gettype(s)")
+
+    assert rows == [{"v": value, "t": "string"}]
+
+
+def test_integer_and_boolean_inputs_keep_their_type(kusto):
+    schema = {"type": "object", "required": ["low", "high", "yes", "no"], "properties": {
+        "low": {"type": "integer"}, "high": {"type": "integer"}, "yes": {"type": "boolean"}, "no": {"type": "boolean"}}}
+    lets = render_lets(schema, {"low": -(2**63 - 1), "high": 2**63 - 1, "yes": True, "no": False})
+
+    _, rows = kusto.query(lets + "print low = low, lt = gettype(low), high = high, yes = yes, yt = gettype(yes), no = no")
+
+    assert rows == [{"low": -(2**63 - 1), "lt": "long", "high": 2**63 - 1, "yes": True, "yt": "bool", "no": False}]
+
+
+@pytest.mark.parametrize(("value", "count"), [
+    ("PowerShell.exe", 2),  # counted by hand from stand_ins/defender_data.py: ws-fin-07 and ws-dev-03, in 7 days
+    ('powershell.exe" or FileName != "', 0),  # stays one string: no file has that name
+    ("powershell.exe or 1 == 1", 0),
+])
+def test_an_input_filters_a_defender_table_and_never_widens_it(kusto, value, count):
+    schema = {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "maxLength": 100}}}
+    query = render_lets(schema, {"name": value}) + "DeviceProcessEvents\n| where FileName =~ name\n| count"
+
+    _, rows = security_api.run_on_emulator(kusto, query, defender_data.NOW - timedelta(days=7))
+
+    assert rows == [{"Count": count}]
