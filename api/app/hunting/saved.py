@@ -156,7 +156,7 @@ def hunting_tool(version: HuntingQueryVersion, client: HuntingClient, settings: 
             query=query.name, version=number, platform=query.platform, lookback_hours=query.lookback_hours,
             columns=[Column(name=clean_name(str(column.get("name", ""))), type=clean_text(str(column.get("type", "")))[:50])
                      for column in result.columns[:MAX_COLUMNS]],
-            rows=rows, row_count=len(rows), truncated=len(result.rows) > len(rows),
+            rows=rows, row_count=len(rows), truncated=len(result.rows) > len(rows) or result.more,
             columns_truncated=len(result.columns) > MAX_COLUMNS
             or any(len(row) > MAX_COLUMNS for row in result.rows[:len(rows)]))
 

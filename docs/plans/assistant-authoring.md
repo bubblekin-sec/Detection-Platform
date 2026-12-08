@@ -789,3 +789,27 @@ Definitions for the report, agreed with decision 10:
   review, so the explanation says XQL is not sent yet and that the text shown is what will be sent, and 7.6.3 must
   keep `text_sent` unchanged for XSIAM. Tests added for a registry with both clients (only XSIAM's is called) and for
   an XSIAM query with no XSIAM client (not configured, nothing recorded).
+- **7.6.3, `XsiamClient.run`** (2026-12-08). As the planning pass describes: one signed `start_xql_query` with
+  `{"query", "timeframe": {"relativeTime": lookback_hours × 3,600,000}}`, then `get_query_results` with
+  `{"query_id", "pending_flag": true, "format": "json"}` until `SUCCESS` or `FAIL`. One deadline covers every request;
+  after a `PENDING` the client sleeps 1, 2, 4, then 5 s at most (`FIRST_POLL_SECONDS`, `MAX_POLL_SECONDS`, the sleep
+  and clock injected), never past the deadline, and fails there saying the query may still be running and using
+  quota. A query id may come as text or a number. `FAIL` reads `error` (text, or an object as `key: value` pairs) or
+  `error_message`; a `stream_id` fails asking for fewer rows; an answer without rows or a known status fails. The
+  XSOAR module's "reached max allowed amount of parallel running queries" becomes "XSIAM is already running as many
+  queries as it allows", whatever the status. Columns are the rows' keys in the order first seen, each typed by the
+  JSON type of its first value that isn't null (`string`, `number`, `boolean`, `object`, `array`, or `null`).
+  `HuntingResult.more` is set when `number_of_results` is larger than the rows sent, and `hunting_tool` reads it as
+  `truncated`. The alert and rule reads now share `_signed` with XQL; their messages are unchanged (`_Read` gained
+  the plural and the role's access, so XQL reads "throttling XQL queries" and "its role needs to run XQL queries").
+  `text_sent` is unchanged, as 7.6.2's review required, and the explanation's "not sent yet" notice is gone. Tests
+  (`tests/test_xsiam_xql.py`, MockTransport and a fake clock): the signed requests and their bodies, the backoff, the
+  deadline without waiting past it, `more`, each failure's message without the key, and a saved XSIAM query run
+  through the tool (output and call `succeeded`), a failure (call `failed`), and `more` as `truncated`.
+  From review: a poll cut off by the deadline inside the request failed with the transport's "did not answer in
+  time", losing the note that the query may still be running (about one timed-out run in twenty); and any other poll
+  failure (a 429, a 500, a dropped connection) never said the query had been started. A failed poll now gives the
+  deadline message when the deadline has passed, and otherwise its own message plus "The query was started and may
+  still be running on the tenant." The test clock now charges each request's time to the deadline, which is how the
+  gap got through, and a numeric query id is tested. CLAUDE.md says the fake has no XQL endpoints until 7.6.4. A
+  throttled poll is not retried, as planned; the handoff lists it with the tenant checks.

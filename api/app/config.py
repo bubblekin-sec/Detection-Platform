@@ -80,8 +80,8 @@ class Settings(BaseSettings):
     hunting_defender_graph_url: str = "https://graph.microsoft.com"
     hunting_defender_login_url: str = "https://login.microsoftonline.com"
     # Cortex XSIAM's public API (app/hunting/xsiam.py), with an advanced API key whose role can read alerts and
-    # correlation rules. The URL is the tenant's API origin (https://api-<tenant FQDN>); off unless all three are set,
-    # as for Defender XDR.
+    # correlation rules and run XQL queries. The URL is the tenant's API origin (https://api-<tenant FQDN>); off unless
+    # all three are set, as for Defender XDR.
     hunting_xsiam_url: str | None = None
     hunting_xsiam_api_key_id: str | None = None
     hunting_xsiam_api_key: SecretStr | None = None

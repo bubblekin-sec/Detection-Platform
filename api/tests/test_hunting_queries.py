@@ -443,9 +443,6 @@ def test_xsiam_rows_are_capped_below_its_stream_threshold_and_only_its_client_is
     explanation = db_client.post("/api/hunting-queries/encoded_powershell/validate",
                                  json={**XSIAM, "limit": 5000}).json()["explanation"]
     assert (explanation["row_cap"], explanation["rows"].startswith("Returns at most 999 rows")) == (999, True)
-    assert explanation["notices"][-1] == (
-        "XQL queries are not sent yet: a step that calls this fails until a release runs XQL, which will send exactly "
-        "the text shown here, without another review.")
 
 
 def test_an_xsiam_query_with_no_xsiam_client_fails_as_not_configured_and_records_nothing(
@@ -459,20 +456,3 @@ def test_an_xsiam_query_with_no_xsiam_client_fails_as_not_configured_and_records
 
     assert defender.calls == []
     assert db_session.scalars(select(HuntingQueryCall)).all() == []
-
-
-def test_an_xsiam_query_is_recorded_not_sent_until_the_client_runs_xql(db_client, db_session, test_settings):
-    db_client.put("/api/hunting-queries/encoded_powershell", json=XSIAM)
-    seen = []
-    client = XsiamClient(url="https://api-acme.xdr.example", key_id="7", key="k",
-                         http_client=httpx.Client(transport=httpx.MockTransport(seen.append)))
-    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings, hunting={"xsiam": client})
-
-    with pytest.raises(ToolError, match="XQL hunting queries are not built yet; nothing was sent"):
-        _run(registry, "encoded_powershell")
-
-    assert seen == []
-    db_session.expire_all()
-    call = db_session.scalars(select(HuntingQueryCall)).one()
-    assert (call.platform, call.kind, call.query_name, call.status) == (
-        "xsiam", "hunting_query", "encoded_powershell", "not_sent")

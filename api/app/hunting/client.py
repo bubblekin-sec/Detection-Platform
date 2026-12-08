@@ -28,6 +28,7 @@ class HuntingError(Exception):
 class HuntingResult:
     columns: list[dict[str, str]] = field(default_factory=list)  # {"name", "type"}, as the platform reports them
     rows: list[dict[str, Any]] = field(default_factory=list)
+    more: bool = False  # the platform counted more results than it sent (XSIAM's number_of_results)
 
 
 @dataclass(frozen=True)

@@ -60,9 +60,6 @@ def explain_hunting_query(checked: CheckedHuntingQuery, settings: Settings, *, l
             "Every string it returns is tenant data that an attacker may have written (a file name, a command line, "
             "an email subject). Results are marked untrusted; a later step's model reads them as data.",
             "These checks read names in the text; they don't parse it. Read the query itself before saving.",
-            # Until XQL is sent (assistant authoring 7.6.3), which sends exactly the text shown here
-            *(["XQL queries are not sent yet: a step that calls this fails until a release runs XQL, which will "
-               "send exactly the text shown here, without another review."] if query.platform == "xsiam" else []),
         ],
         agents_can_call=False, latest_version=latest_version, used_by=used_by)
 

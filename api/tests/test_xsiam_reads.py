@@ -139,14 +139,6 @@ def test_a_value_the_client_does_not_know_is_never_sent(arguments):
     assert seen == []
 
 
-def test_hunting_queries_are_not_sent_to_xsiam_yet():
-    client, seen = _client()
-
-    with pytest.raises(HuntingError, match="not built yet") as raised:
-        client.run("dataset = xdr_data", lookback_hours=1, timeout_seconds=30)
-    assert (raised.value.sent, seen) == (False, [])
-
-
 def test_the_factory_builds_both_platforms_when_both_are_configured(test_settings):
     assert set(build_hunting_clients(test_settings.model_copy(update={**DEFENDER, **CONFIGURED}))) == {
         "defender", "xsiam"}

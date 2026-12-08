@@ -40,7 +40,7 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `HUNTING_MAX_CALLS_PER_DAY` | 50 | Calls to all security platforms together per UTC day, hunting queries and platform reads (`defender_alerts`, `defender_detection_rules`, `xsiam_alerts`, `xsiam_detection_rules`) alike, counted in `hunting_query_calls` (0 sends none). A call the platform throttled or refused counts; one whose sign-in failed doesn't (`not_sent`). Give the api the same value: "What saving approves" quotes it. |
 | `HUNTING_DEFENDER_TENANT_ID`, `HUNTING_DEFENDER_CLIENT_ID`, `HUNTING_DEFENDER_CLIENT_SECRET` (worker only) | unset (hunting off) | An Entra app registration with the `ThreatHunting.Read.All` application permission (and `SecurityAlert.Read.All` for alert reads, `CustomDetection.Read.All` for detection rule reads) and admin consent; the secret as a Container Apps secret reference. All three or none: the worker refuses to start with some. Managed identity is the preference and is not built (it would replace the client-credentials token request in `app/hunting/defender.py`). |
 | `HUNTING_DEFENDER_GRAPH_URL`, `HUNTING_DEFENDER_LOGIN_URL` (worker only) | `https://graph.microsoft.com`, `https://login.microsoftonline.com` | Leave them, or the sovereign cloud's hosts. Origins only; http only to this machine or a single-label service name (the fake security API in local work). The worker's egress must allow both hosts. |
-| `HUNTING_XSIAM_URL`, `HUNTING_XSIAM_API_KEY_ID`, `HUNTING_XSIAM_API_KEY` (worker only) | unset (XSIAM off) | The tenant's API origin (`https://api-<tenant FQDN>`, from the XSIAM console's API keys page) and an **advanced** API key with a role that can only read alerts and correlation rules; the key as a Container Apps secret reference. All three or none: the worker refuses to start with some. The worker signs each request with the key and its clock (`app/hunting/xsiam.py`), so the container's clock must be right; the worker needs outbound HTTPS to that host. |
+| `HUNTING_XSIAM_URL`, `HUNTING_XSIAM_API_KEY_ID`, `HUNTING_XSIAM_API_KEY` (worker only) | unset (XSIAM off) | The tenant's API origin (`https://api-<tenant FQDN>`, from the XSIAM console's API keys page) and an **advanced** API key with a role that can only read alerts and correlation rules and run XQL queries; the key as a Container Apps secret reference. All three or none: the worker refuses to start with some. The worker signs each request with the key and its clock (`app/hunting/xsiam.py`), so the container's clock must be right; the worker needs outbound HTTPS to that host. |
 | `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
@@ -127,7 +127,17 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
   XQL's comments, quoting and escapes (whether triple-quoted or raw strings exist, and whether `""` inside a string is
   an escaped quote: the check refuses two strings side by side), whether stage names are case-insensitive, the stage
   list, whether `dataset` and `union` take a comma list or a name in parentheses, the `xdr_data` field names, and the
-  datasets the enterprise queries (each needs its fields in the catalog).
+  datasets the enterprise queries (each needs its fields in the catalog). The client (`XsiamClient.run`) follows
+  Palo Alto's XSOAR module (CoreXQLApiModule at commit 1dc52e5) and is tested only on a mock transport. To check on the
+  tenant: `POST /public_api/v1/xql/start_xql_query` with `timeframe.relativeTime` in milliseconds (and its largest
+  value) answering `{"reply": "<query id>"}`; `get_query_results` with `pending_flag: true` and `format: "json"`, its
+  `status` values, whether it pages rows by default, whether `number_of_results` is the total, and the 1,000-result
+  stream threshold; the shapes of `FAIL` and of HTTP errors, and the status of "reached max allowed amount of parallel
+  running queries"; whether 429 is used; what `query_cost` and `remaining_quota` mean, and whether a query left running
+  at our deadline (`HUNTING_TIMEOUT_SECONDS`) keeps costing; whether `| limit` works after `comp` and `fields`, and
+  whether rows keep their columns' order; and the role permission that runs XQL. A run is one call against
+  `HUNTING_MAX_CALLS_PER_DAY`, however many polls it takes. A poll that fails (a 429 included) is not retried: the
+  step fails, saying the query was started and may still be running.
 - Reading XSIAM correlation rules from a tenant. The `xsiam_detection_rules` workflow tool
   (`XsiamClient.list_detection_rules`) POSTs to `/public_api/v1/correlations/get` with the same key, tested only
   against the fake. The request and the rule properties come from Palo Alto's XSOAR integration (`demisto/content`,
