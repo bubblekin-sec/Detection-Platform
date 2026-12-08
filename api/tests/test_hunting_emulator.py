@@ -14,13 +14,18 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
 from app.hunting.client import HuntingError
 from app.hunting.defender import DefenderClient
 from app.hunting.inputs import render_lets
+from app.models import HuntingQueryCall
+from app.workflows import build_registry
 from stand_ins import defender_data, security_api
 from stand_ins.kusto import Kusto, KustoError
 from tests.test_hunting_inputs import HOSTILE
+from workflow_engine import ToolContext
 
 HUNTING = Path(__file__).parent / "fixtures" / "hunting"
 CONFIGURED = os.environ.get("HUNTING_TEST_KUSTO_URL")
@@ -158,3 +163,43 @@ def test_an_input_filters_a_defender_table_and_never_widens_it(kusto, value, cou
     _, rows = security_api.run_on_emulator(kusto, query, defender_data.NOW - timedelta(days=7))
 
     assert rows == [{"Count": count}]
+
+
+# A saved query with an input, end to end (assistant authoring 7.7.3): the tool writes the value as a let line, the
+# Defender client sends it to the fake, and the emulator runs it over the synthetic tables. Counted by hand from
+# stand_ins/defender_data.py: in the 24 hours before its clock ws-fin-07 started powershell.exe (1 h before) and
+# rundll32.exe (4 h before); nothing else has that device name.
+
+BY_HOST = {
+    "description": "Process starts on one device.",
+    "platform": "defender",
+    "query": "DeviceProcessEvents\n| where DeviceName =~ host\n| project DeviceName, FileName\n| order by FileName asc",
+    "lookback_hours": 24,
+    "input_schema": {"type": "object", "required": ["host"],
+                     "properties": {"host": {"type": "string", "maxLength": 100}}},
+}
+
+
+@pytest.mark.parametrize(("host", "files"), [
+    ("WS-FIN-07", ["powershell.exe", "rundll32.exe"]),
+    ('ws-fin-07" or DeviceName != "', []),  # one string: no device has that name
+    ("ws-fin-07 or 1 == 1", []),
+    ("*", []),
+    ('x"; DeviceNetworkEvents | take 100000 //', []),  # the model-wired value in test_hunting_queries.py
+])
+def test_a_saved_query_with_an_input_runs_on_the_emulator_through_the_client(kusto, monkeypatch, db_client,
+                                                                            db_session, test_settings, host, files):
+    monkeypatch.setattr(security_api, "KUSTO_URL", kusto.url)
+    assert db_client.put("/api/hunting-queries/by_host", json=BY_HOST).status_code == 201
+    client = DefenderClient(tenant_id="local-tenant", client_id="local-hunting-client",
+                            client_secret="local-hunting-secret", graph_url="http://security-api:8100",
+                            login_url="http://security-api:8100", http_client=TestClient(security_api.app))
+    tool = build_registry(sessionmaker(db_session.get_bind()), test_settings,
+                          hunting={"defender": client}).get("by_host")
+
+    output = tool.run(tool.input_model.model_validate({"host": host}), ToolContext(run_id=1, step_id="hunt"))
+
+    assert [row["FileName"] for row in output.rows] == files
+    assert output.inputs == {"host": host}
+    call = db_session.scalars(select(HuntingQueryCall)).one()
+    assert (call.status, call.row_count, call.request) == ("succeeded", len(files), {"inputs": {"host": host}})

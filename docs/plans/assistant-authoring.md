@@ -913,3 +913,13 @@ Definitions for the report, agreed with decision 10:
   still reaching its refusal's reason; edits that leave the inputs alone giving no change notice. CLAUDE.md and the
   comment on `hunting_query_calls.request` now say it may hold a hunting query's input values, strings a model may
   have chosen.
+- **7.7.3, end to end on the emulator, and the injection path** (2026-12-08). On the Kusto emulator
+  (`tests/test_hunting_emulator.py`), a saved query with a `host` input runs through the tool, the Defender client
+  and the fake security API: `WS-FIN-07` returns the two hand-counted rows (`powershell.exe`, `rundll32.exe` in the
+  last 24 hours), and four injection-shaped values (a closing quote and `or`, `or 1 == 1`, `*`, and a quote then a
+  second statement reading `DeviceNetworkEvents`) return none; each call is recorded `succeeded` with its value.
+  Through the worker without the emulator (`tests/test_hunting_queries.py`), a skill step's output, scripted to the
+  same hostile string, is wired into the hunting step's input: the text sent is that value as one verbatim literal,
+  and the call records it; a scripted value holding a line break fails the run with "nothing was sent", and nothing
+  is sent or recorded. The checks only a tenant can make are in the handoff ("Hunting query inputs on a tenant").
+  With this, 7.7 is built for scalar inputs; 7.7.4 (lists of values) is next if wanted.
