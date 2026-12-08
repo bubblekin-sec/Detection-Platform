@@ -138,13 +138,13 @@ def test_xsiam_takes_no_inputs():
     assert check_input_schema({"type": "object", "properties": {}}, "dataset = xdr_data", "xsiam") == []
 
 
-def test_values_are_written_as_literals_in_the_schemas_order():
+def test_values_are_written_as_literals_in_the_order_of_their_names():
     schema = _schema(host={"type": "string", "maxLength": 50}, port={"type": "integer"}, admin={"type": "boolean"})
 
     assert render_lets(schema, {"admin": True, "port": -9223372036854775807, "host": 'a"b\\c'}) == (
-        'let host = @"a""b\\c";\nlet port = long(-9223372036854775807);\nlet admin = true;\n')
-    assert template_lets(schema) == "let host = <host>;\nlet port = <port>;\nlet admin = <admin>;\n"
-    assert neutral_lets(schema) == 'let host = @"";\nlet port = long(0);\nlet admin = false;\n'
+        'let admin = true;\nlet host = @"a""b\\c";\nlet port = long(-9223372036854775807);\n')
+    assert template_lets(schema) == "let admin = <admin>;\nlet host = <host>;\nlet port = <port>;\n"
+    assert neutral_lets(schema) == 'let admin = false;\nlet host = @"";\nlet port = long(0);\n'
     assert neutral_lets(SCHEMA) == 'let host = @"";\nlet image = @"cmd.exe";\n'
 
 
@@ -156,7 +156,7 @@ def test_values_are_written_as_literals_in_the_schemas_order():
     ({"type": "boolean"}, 1, "input.v: must be true or false"),
     ({"type": "string", "maxLength": 3}, "abcd", "input.v: at most 3 characters"),
     ({"type": "string", "maxLength": 3}, 3, "input.v: must be text"),
-    ({"type": "string", "enum": ["a"]}, "b", "input.v: must be one of a"),
+    ({"type": "string", "enum": ["a"]}, "b", "input.v: must be one of \"a\""),
 ])
 def test_a_value_that_cannot_be_written_is_refused(node, value, error):
     with pytest.raises(InputValueError, match=error):

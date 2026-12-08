@@ -58,7 +58,7 @@ Made by the project owner on 2026-12-06, from the increment 7 planning pass.
 | 20 | Saved hunting queries live in a new host table, `hunting_query_versions`, with routes under `/api/hunting-queries`, served by the same registry as saved data queries. | Increment 6's contract stays untouched, and the enterprise will want stricter authorisation on hunting saves. |
 | 21 | A saved hunting query is a fixed workflow step only; agents cannot call it. This departs from decision 15 for hunting queries. | An article-steered agent could otherwise choose when and how often the tenant is queried. Revisit after tenant use. |
 | 22 | An unknown column is an error in the assistant's draft and a warning in a person's save; an unknown table is an error in both. | The catalog snapshot is two years old; a person may know a newer column. |
-| 23 | No inputs at first; then typed scalars rendered as escaped `let` literals ahead of the reviewed body, never spliced into it. | The hunting API has no parameter binding, and a fixed step's input can be wired from a model step. |
+| 23 | No inputs at first; then typed scalars rendered as escaped `let` literals ahead of the reviewed body, never spliced into it. Built for Defender XDR in 7.7; XSIAM queries take no inputs (XQL has no `let`). | The hunting API has no parameter binding, and a fixed step's input can be wired from a model step. |
 | 24 | The Defender client uses client credentials; managed identity is recorded as the enterprise preference. | Buildable against the fake now; managed identity is a second token function and needs no secret. |
 | 25 | The stand-ins are a fake security API in the repo and, opt-in, the Azure Data Explorer Kusto emulator (compose profile, about 2 GB) loaded with synthetic Defender tables, behind that fake. | Without the emulator no layer ever evaluates KQL. Production code keeps one client per platform and no local-only provider. |
 | 26 | Every call against a platform is recorded in a host table, `hunting_query_calls`, which also enforces `HUNTING_MAX_CALLS_PER_DAY` (default 50, 0 = off). Hunting is off unless configured. | Audit trail and quota guard. |
@@ -882,3 +882,34 @@ Definitions for the report, agreed with decision 10:
   (`host==x`, `!=`, `in~ (host)`, `extend copy = host`, `$left.DeviceName =~ host`, `take port`). For 7.7.2: a stored
   document is JSONB, which may reorder a schema's properties, so the template a reviewer sees and the lets a run
   sends must both be built from the stored version (the lets are independent, so the order changes no meaning).
+- **7.7.2, saved Defender queries take inputs** (2026-12-08). `check_hunting_query` runs `check_input_schema` and checks
+  the KQL as it will be sent, with `neutral_lets` ahead of it, so no check changed; XSIAM refuses a schema with
+  inputs. The `let` lines are written in the order of the inputs' names, not the schema's: a stored document is JSONB,
+  which may reorder keys, and sorting keeps the template a reviewer saw and the lines a run sends alike. The tool's
+  input model comes from the schema (`model_from_schema`, so the runner refuses a missing, extra, too long or
+  mistyped value before anything runs); `run` writes the values with `text_sent(query, settings, values)` (a value
+  the renderer refuses fails the step with "…; nothing was sent." and records nothing), checks the whole text again
+  (refused, or reading other tables than the reviewed text: "The input values changed what the query reads; nothing
+  was sent."), records `request = {"inputs": …}` on the call, and returns `inputs` in its output (`{}` without any).
+  A refused version builds its input model from the stored schema when that still makes one, otherwise one that
+  takes anything, so a step passing inputs reaches the refusal's reason. "What saving approves" shows `sent` as the
+  template (`let host = <host>;` lines, the text, the cap; the exact text when there are no inputs), an `inputs` list
+  (name, type, description, constraints in words, how a value is written), a notice that the values come from the
+  calling step, which may be wired from a model's output, are only ever literals and are recorded (a string input
+  can still choose what it compares with, such as a regular expression or a column given to `column_ifexists`), and,
+  when the inputs differ from the latest version's and workflows or skills call it, a notice naming them. Decision
+  23 now reads Defender only. Tests: the document's acceptance and refusals, a workflow through the worker sending
+  `let host = @"ws""fin\07";` and `long(4444)` ahead of the text and recording the values, the explanation's
+  template and inputs, the change notice, a workflow missing a required input refused at save, values the renderer
+  or the input model refuse never sent or recorded, the re-check catching a broken renderer, and a refused version
+  reached with inputs.
+  From review (no blocking or important finding: rendering, the re-check, recording and the input model hold): the
+  change notice compared whole schemas, so editing only an input's description or the order of `required` was called
+  a change of inputs; it compares what a caller must pass (each input's type, enum and length, and which are
+  required). Enum values were listed unquoted, so `"a, b"` read as two; they are quoted in the explanation and in the
+  renderer's error. Tests added: names whose schema, JSONB and sorted orders differ, to show the template and the
+  text sent agree; an out-of-range integer, which the input model passes and the renderer refuses, never sent or
+  recorded; a value outside an enum refused by the input model; a stored version whose schema no longer makes a model
+  still reaching its refusal's reason; edits that leave the inputs alone giving no change notice. CLAUDE.md and the
+  comment on `hunting_query_calls.request` now say it may hold a hunting query's input values, strings a model may
+  have chosen.

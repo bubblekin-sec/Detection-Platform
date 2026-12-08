@@ -4,6 +4,7 @@ Every query here runs against tests/fakes.py FakeHuntingClient; nothing reaches 
 """
 
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -11,9 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app import worker
+from app.hunting import saved
 from app.hunting.client import HuntingError, HuntingResult
 from app.hunting.xsiam import XsiamClient
-from app.models import HuntingQueryCall
+from app.models import HuntingQueryCall, HuntingQueryVersion
 from app.workflows import build_registry
 from workflow_engine import ToolContext, ToolError
 from tests.fakes import FakeHuntingClient
@@ -65,7 +67,8 @@ def test_a_saved_hunting_query_is_a_tool_a_workflow_runs_through_the_worker(db_c
         "query": "alerts_by_severity", "version": 1, "platform": "defender", "lookback_hours": 24,
         "columns": [{"name": "Severity", "type": "string"}, {"name": "Alerts", "type": "long"}],
         "rows": [{"Severity": "High", "Alerts": 3}, {"Severity": "Low", "Alerts": 11}],
-        "row_count": 2, "truncated": False, "columns_truncated": False, "untrusted": True}
+        "row_count": 2, "truncated": False, "columns_truncated": False, "inputs": {},
+        "untrusted": True}
     # The reviewed text, then the row cap on its own line so the comment that ends the query can't swallow it.
     assert client.calls == [{"query": ALERTS["query"] + "\n| take 201", "lookback_hours": 24, "timeout_seconds": 60}]
 
@@ -456,3 +459,192 @@ def test_an_xsiam_query_with_no_xsiam_client_fails_as_not_configured_and_records
 
     assert defender.calls == []
     assert db_session.scalars(select(HuntingQueryCall)).all() == []
+
+
+# Typed inputs (assistant authoring increment 7.7.2): values written as let lines ahead of the reviewed text.
+
+BY_HOST = {
+    "description": "Process starts on one host, to a port.",
+    "platform": "defender",
+    "query": "DeviceProcessEvents\n| where DeviceName =~ host and RemotePort == port\n| project Timestamp, FileName",
+    "lookback_hours": 24,
+    "input_schema": {"type": "object", "required": ["host", "port"], "properties": {
+        "host": {"type": "string", "maxLength": 50, "description": "The device name."},
+        "port": {"type": "integer"}}},
+}
+BY_HOST_WORKFLOW = {
+    "name": "One host", "inputs": [{"name": "host", "type": "string"}], "limits": {"token_budget": 1000},
+    "steps": [{"id": "hunt", "type": "tool", "tool": "by_host", "input": {"host": "$input.host", "port": 4444}}],
+}
+
+
+def test_a_workflow_passes_values_that_are_sent_as_let_lines_and_recorded(db_client, db_session, monkeypatch,
+                                                                         test_settings):
+    assert db_client.put("/api/hunting-queries/by_host", json=BY_HOST).status_code == 201
+    assert db_client.put("/api/workflows/one-host", json=BY_HOST_WORKFLOW).status_code == 201
+    queued = db_client.post("/api/workflows/one-host/runs", json={"input": {"host": 'ws"fin\\07'}})
+    client = FakeHuntingClient(COUNTS)
+    monkeypatch.setattr(worker, "build_hunting_clients", lambda settings: {"defender": client})
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["error"]) == ("succeeded", None)
+    assert client.calls[0]["query"] == ('let host = @"ws""fin\\07";\nlet port = long(4444);\n'
+                                        + BY_HOST["query"] + "\n| take 201")
+    assert run["steps"][0]["output"]["inputs"] == {"host": 'ws"fin\\07', "port": 4444}
+    call = db_session.scalars(select(HuntingQueryCall)).one()
+    assert (call.status, call.request) == ("succeeded", {"inputs": {"host": 'ws"fin\\07', "port": 4444}})
+
+
+def test_checking_a_query_with_inputs_shows_the_template_and_each_input(db_client, db_session):
+    checked = db_client.post("/api/hunting-queries/by_host/validate", json=BY_HOST)
+
+    assert checked.status_code == 200, checked.json()
+    explanation = checked.json()["explanation"]
+    assert explanation["sent"] == "let host = <host>;\nlet port = <port>;\n" + BY_HOST["query"] + "\n| take 201"
+    assert explanation["inputs"] == [
+        {"name": "host", "type": "string", "description": "The device name.",
+         "constraints": "at most 50 characters, with no control or line-breaking character",
+         "literal": 'a KQL verbatim string, @"…", each " doubled'},
+        {"name": "port", "type": "integer", "description": None, "constraints": "a whole number that fits in 64 bits",
+         "literal": "long(N)"}]
+    assert explanation["tables"] == [{"name": "DeviceProcessEvents", "collected": True}]
+    assert explanation["notices"][-1].startswith("Its inputs come from the step that calls it, which may be wired "
+                                                 "from a model's output")
+    assert db_client.post("/api/hunting-queries/alerts_by_severity/validate",
+                          json=ALERTS).json()["explanation"]["inputs"] == []
+
+
+def test_changing_the_inputs_of_a_query_workflows_call_names_them(db_client, db_session):
+    db_client.put("/api/hunting-queries/alerts_by_severity", json=ALERTS)
+    db_client.put("/api/workflows/alert-counts", json=WORKFLOW)
+    document = {**ALERTS, "query": "AlertInfo\n| where Severity == level\n| summarize Alerts = count() by Category",
+                "input_schema": {"type": "object", "required": ["level"], "properties": {
+                    "level": {"type": "string", "enum": ["High", "Low"]}}}}
+
+    notices = db_client.post("/api/hunting-queries/alerts_by_severity/validate",
+                             json=document).json()["explanation"]["notices"]
+
+    assert notices[-1] == ("This changes the query's inputs. alert-counts call it and get the new inputs from their "
+                           "next run; a call that doesn't pass them fails.")
+    unchanged = db_client.post("/api/hunting-queries/alerts_by_severity/validate", json=ALERTS)
+    assert not any("changes the query's inputs" in notice for notice in unchanged.json()["explanation"]["notices"])
+
+
+def test_a_workflow_that_leaves_out_a_required_input_is_not_saved(db_client, db_session):
+    db_client.put("/api/hunting-queries/by_host", json=BY_HOST)
+    workflow = {**BY_HOST_WORKFLOW, "steps": [{**BY_HOST_WORKFLOW["steps"][0], "input": {"host": "$input.host"}}]}
+
+    refused = db_client.put("/api/workflows/one-host", json=workflow)
+
+    assert refused.status_code == 422
+    assert any("port" in error for error in refused.json()["detail"]["errors"])
+
+
+@pytest.mark.parametrize(("values", "error"), [
+    ({"host": "a\nb", "port": 1}, "input.host: a control, format or line-separating character"),
+    ({"host": "a```b", "port": 1}, "input.host: ``` or ~~~ is not allowed"),
+    ({"host": "a", "port": 2**63}, "input.port: must be a whole number"),
+])
+def test_a_value_that_cannot_be_written_fails_before_anything_is_sent_or_recorded(db_client, db_session,
+                                                                                  test_settings, values, error):
+    db_client.put("/api/hunting-queries/by_host", json=BY_HOST)
+    client = FakeHuntingClient(COUNTS)
+    tool = _registry(db_session, test_settings, client).get("by_host")
+
+    with pytest.raises(ToolError, match=error):
+        tool.run(tool.input_model.model_validate(values), ToolContext(run_id=1, step_id="hunt"))
+
+    assert client.calls == []
+    assert db_session.scalars(select(HuntingQueryCall)).all() == []
+
+
+def test_values_the_input_model_refuses_never_reach_the_tool(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/by_host", json=BY_HOST)
+    tool = _registry(db_session, test_settings, FakeHuntingClient(COUNTS)).get("by_host")
+
+    for values in ({"host": "a" * 51, "port": 1}, {"host": "a", "port": True}, {"host": "a"},
+                   {"host": "a", "port": 1, "other": 2}):
+        with pytest.raises(ValueError):
+            tool.input_model.model_validate(values)
+
+
+def test_text_whose_values_change_what_it_reads_is_not_sent(db_client, db_session, monkeypatch, test_settings):
+    db_client.put("/api/hunting-queries/by_host", json=BY_HOST)
+    client = FakeHuntingClient(COUNTS)
+    tool = _registry(db_session, test_settings, client).get("by_host")
+    # A broken renderer, to show the re-check: the values' lines must not change what the text reads
+    monkeypatch.setattr(saved, "render_lets", lambda schema, values: "let host = 1;\nlet port = toscalar("
+                                                                       "DeviceNetworkEvents | count);\n")
+
+    with pytest.raises(ToolError, match="The input values changed what the query reads; nothing was sent"):
+        tool.run(tool.input_model.model_validate({"host": "a", "port": 1}), ToolContext(run_id=1, step_id="hunt"))
+
+    assert client.calls == []
+
+
+def test_a_refused_version_with_inputs_says_why_when_called_with_them(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/by_host", json={**BY_HOST, "lookback_hours": 720})
+    stricter = test_settings.model_copy(update={"hunting_max_lookback_hours": 24})
+    tool = _registry(db_session, stricter, FakeHuntingClient(COUNTS)).get("by_host")
+
+    with pytest.raises(ToolError, match="v1 is refused by today's checks.*lookback_hours: at most 24 hours"):
+        tool.run(tool.input_model.model_validate({"host": "a", "port": 1}), ToolContext(run_id=1, step_id="hunt"))
+
+
+def test_a_stored_version_whose_schema_no_longer_makes_a_model_still_says_why(db_client, db_session, test_settings):
+    document = {**BY_HOST, "name": "by_host", "input_schema": {"type": "array"}}
+    db_session.add(HuntingQueryVersion(name="by_host", version=1, document=document, author="old",
+                                       created_at=datetime(2026, 12, 1, tzinfo=UTC)))
+    db_session.commit()
+    tool = _registry(db_session, test_settings, FakeHuntingClient(COUNTS)).get("by_host")
+
+    with pytest.raises(ToolError, match="v1 is refused by today's checks.*input_schema: must be a JSON Schema object"):
+        tool.run(tool.input_model.model_validate({"host": "a", "anything": 1}), ToolContext(run_id=1, step_id="hunt"))
+
+
+def test_the_let_lines_come_in_the_same_order_in_the_template_and_in_what_is_sent(db_client, db_session,
+                                                                                  test_settings):
+    # Schema order port, hostname; JSONB's order port, hostname (shorter keys first); sorted: hostname, port
+    document = {**BY_HOST, "query": "DeviceProcessEvents\n| where DeviceName =~ hostname and RemotePort == port",
+                "input_schema": {"type": "object", "required": ["port", "hostname"], "properties": {
+                    "port": {"type": "integer"}, "hostname": {"type": "string", "maxLength": 50}}}}
+    template = db_client.post("/api/hunting-queries/by_host/validate", json=document).json()["explanation"]["sent"]
+    db_client.put("/api/hunting-queries/by_host", json=document)
+    client = FakeHuntingClient(COUNTS)
+    tool = _registry(db_session, test_settings, client).get("by_host")
+
+    tool.run(tool.input_model.model_validate({"port": 3, "hostname": "ws-1"}), ToolContext(run_id=1, step_id="hunt"))
+
+    assert template.startswith("let hostname = <hostname>;\nlet port = <port>;\n")
+    assert client.calls[0]["query"].startswith('let hostname = @"ws-1";\nlet port = long(3);\n')
+
+
+def test_a_value_outside_an_enum_never_reaches_the_tool(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/alerts_by_severity", json={
+        **ALERTS, "query": "AlertInfo\n| where Severity == level", "input_schema": {
+            "type": "object", "required": ["level"], "properties": {"level": {"type": "string", "enum": ["High"]}}}})
+    tool = _registry(db_session, test_settings, FakeHuntingClient(COUNTS)).get("alerts_by_severity")
+
+    with pytest.raises(ValueError):
+        tool.input_model.model_validate({"level": "Low"})
+
+
+@pytest.mark.parametrize("change", [
+    {"description": "Another description."},
+    {"required": ["port", "host"]},
+])
+def test_an_edit_that_leaves_what_callers_pass_alone_is_not_called_a_change_of_inputs(db_client, db_session, change):
+    db_client.put("/api/hunting-queries/by_host", json=BY_HOST)
+    db_client.put("/api/workflows/one-host", json=BY_HOST_WORKFLOW)
+    schema = json.loads(json.dumps(BY_HOST["input_schema"]))
+    if "description" in change:
+        schema["properties"]["host"]["description"] = change["description"]
+    else:
+        schema["required"] = change["required"]
+
+    notices = db_client.post("/api/hunting-queries/by_host/validate",
+                             json={**BY_HOST, "input_schema": schema}).json()["explanation"]["notices"]
+
+    assert not any("changes the query's inputs" in notice for notice in notices)

@@ -189,12 +189,30 @@ def test_a_query_over_the_size_cap_is_refused():
     assert errors == ["query: String should have at most 8000 characters"]
 
 
-def test_inputs_are_not_available_yet():
-    schema = {"type": "object", "properties": {"severity": {"type": "string"}}, "required": ["severity"]}
+def test_a_defender_query_takes_inputs_it_reads():
+    schema = {"type": "object", "required": ["severity"],
+              "properties": {"severity": {"type": "string", "enum": ["High", "Medium", "Low"]}}}
+    query = "AlertInfo\n| where Severity == severity\n| summarize Alerts = count() by Category"
 
-    assert _errors(_document(input_schema=schema)) == ["input_schema: hunting queries take no inputs yet"]
-    assert _errors(_document(input_schema={"type": "array"})) == ["input_schema: hunting queries take no inputs yet"]
+    checked = check_hunting_query(_document(input_schema=schema, query=query))
+
+    assert (checked.tables, checked.columns, checked.warnings) == (["AlertInfo"], ["Severity", "Category"], [])
     assert check_hunting_query(_document(input_schema={"type": "object", "properties": {}})).query.input_schema
+
+
+def test_an_input_schema_the_rules_refuse_is_not_saved():
+    unused = {"type": "object", "required": ["severity"],
+              "properties": {"severity": {"type": "string", "maxLength": 10}}}
+
+    assert _errors(_document(input_schema=unused)) == [
+        "input_schema.properties.severity: the query never reads 'severity'; a reviewer would think it filters"]
+    assert _errors(_document(input_schema={"type": "array"})) == [
+        'input_schema: must be a JSON Schema object with "type": "object"']
+    assert _errors(_document(platform="xsiam", query="dataset = xdr_data\n| filter agent_hostname = host",
+                             input_schema={**unused, "required": ["host"],
+                                           "properties": {"host": {"type": "string", "maxLength": 9}}})) == [
+        "input_schema: XSIAM queries take no inputs: XQL has no let statement to bind them to, so a value would have "
+        "to be spliced into the query"]
 
 
 def test_an_xsiam_document_is_checked_as_xql():

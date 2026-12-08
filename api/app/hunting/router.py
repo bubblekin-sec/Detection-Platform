@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db import get_session
+from app.hunting.document import NO_INPUTS
 from app.hunting.explain import HuntingExplanation, explain_hunting_query
 from app.hunting.saved import (
     check_saved_hunting_query, hunting_query_versions, latest_hunting_queries, latest_hunting_query,
@@ -131,7 +132,9 @@ def check_hunting_query_version(name: str, document: Annotated[dict[str, Any], B
     workflows, skills = tool_callers(session, name)
     return HuntingQueryCheck(errors=[], explanation=explain_hunting_query(
         checked, settings, latest_version=latest.version if latest else None,
-        used_by=Callers(workflows=workflows, skills=skills)))
+        used_by=Callers(workflows=workflows, skills=skills),
+        latest_input_schema=latest.document.get("input_schema", NO_INPUTS)
+        if latest and isinstance(latest.document, dict) else None))
 
 
 @router.put("/api/hunting-queries/{name}", status_code=201,

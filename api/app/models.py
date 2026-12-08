@@ -296,7 +296,8 @@ class HuntingQueryCall(Base):
     # The saved query's name and version, or the read tool's name (no version: a code tool)
     query_name: Mapped[str] = mapped_column(String(63))
     query_version: Mapped[int | None] = mapped_column(Integer)
-    # A read tool's validated input (enums and integers only), so the trail says what was asked after its run is gone
+    # What was asked, so the trail says so after its run is gone: a read tool's validated input (enums and integers),
+    # or a hunting query's input values as {"inputs": {...}} (strings of up to 1,000 characters a model may have chosen)
     request: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     # The workflow run and step that called it; no foreign key, so the trail outlives a deleted run.
     run_id: Mapped[int | None] = mapped_column(Integer)

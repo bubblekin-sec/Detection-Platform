@@ -13,6 +13,7 @@ XSIAM takes no inputs: XQL has no `let` to bind them to, so a value would have t
 Must not import app.workflows (app.workflows imports app.hunting).
 """
 
+import json
 import re
 from typing import Any
 
@@ -133,7 +134,8 @@ def literal(name: str, node: dict[str, Any], value: Any) -> str:
     kind = node.get("type")
     if kind == "string":
         if "enum" in node and value not in node["enum"]:
-            raise InputValueError(f"input.{name}: must be one of {', '.join(node['enum'])}")
+            allowed = ", ".join(json.dumps(item, ensure_ascii=False) for item in node["enum"])
+            raise InputValueError(f"input.{name}: must be one of {allowed}")
         problem = _string_problem(value, node.get("maxLength", MAX_STRING_CHARS))
         if problem:
             raise InputValueError(f"input.{name}: {problem}")
@@ -153,14 +155,15 @@ def literal(name: str, node: dict[str, Any], value: Any) -> str:
 
 
 def render_lets(schema: dict[str, Any], values: dict[str, Any]) -> str:
-    """One `let name = <literal>;` line for each input, in the schema's order. Raises InputValueError when a value is
-    missing, extra or can't be written."""
+    """One `let name = <literal>;` line for each input, in the order of their names (a stored schema is JSONB, which
+    may reorder its keys; sorting keeps what a reviewer saw and what a run sends alike). Raises InputValueError when a
+    value is missing, extra or can't be written."""
     properties: dict[str, Any] = schema.get("properties", {})
     extra = set(values) - set(properties)
     if extra:  # the keys are the caller's, maybe a model's: counted, never echoed
         raise InputValueError(f"input: {len(extra)} value{'s' if len(extra) > 1 else ''} the query doesn't take")
     lines = []
-    for name, node in properties.items():
+    for name, node in sorted(properties.items()):
         if name not in values:
             raise InputValueError(f"input.{name}: required")
         lines.append(f"let {name} = {literal(name, node, values[name])};\n")
@@ -174,7 +177,7 @@ def neutral_lets(schema: dict[str, Any]) -> str:
 
 def template_lets(schema: dict[str, Any]) -> str:
     """The lines with `<name>` where each value goes: for a reviewer to read, never sent."""
-    return "".join(f"let {name} = <{name}>;\n" for name in schema.get("properties", {}))
+    return "".join(f"let {name} = <{name}>;\n" for name in sorted(schema.get("properties", {})))
 
 
 def _neutral(node: dict[str, Any]) -> Any:

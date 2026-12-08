@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.hunting.inputs import check_input_schema, neutral_lets
 from app.hunting.kql_check import check_hunting_kql
 from app.hunting.xql_check import check_hunting_xql
 from app.text import lone_surrogates
@@ -18,7 +19,7 @@ from workflow_engine.validation import pydantic_errors
 
 MAX_QUERY_CHARS = 8000
 MAX_LOOKBACK_HOURS = 720
-NO_INPUTS = {"type": "object", "properties": {}}  # the only input schema accepted until inputs are built
+NO_INPUTS = {"type": "object", "properties": {}}  # a query that takes no inputs
 
 
 class HuntingQuery(BaseModel):
@@ -66,14 +67,14 @@ def check_hunting_query(
     warnings: list[str] = []
     if query.lookback_hours > max_lookback_hours:
         errors.append(f"lookback_hours: at most {max_lookback_hours} hours")
-    if query.input_schema != NO_INPUTS:
-        errors.append("input_schema: hunting queries take no inputs yet")
+    input_errors = check_input_schema(query.input_schema, query.query, query.platform)
+    errors.extend(input_errors)
     if query.platform == "xsiam":
         text = check_hunting_xql(query.query)
         unknown = [f"query: {column} is not a field of {', '.join(text.tables)} in the synthetic XSIAM catalog "
                    "(unchecked); check the name" for column in text.unknown_columns if text.tables]
-    else:
-        text = check_hunting_kql(query.query)
+    else:  # with inputs, checked as it will be sent: their let lines, with harmless values, ahead of the text
+        text = check_hunting_kql((neutral_lets(query.input_schema) if not input_errors else "") + query.query)
         unknown = [f"query: {column} is not a column of {', '.join(text.tables)} in the Defender XDR catalog "
                    "(a 2024 snapshot); check the name" for column in text.unknown_columns if text.tables]
     errors.extend(f"query: {problem}" for problem in text.errors)

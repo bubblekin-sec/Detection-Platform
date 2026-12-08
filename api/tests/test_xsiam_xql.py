@@ -203,7 +203,8 @@ def test_a_saved_xsiam_query_runs_through_the_tool_and_is_recorded(db_client, db
         "columns": [{"name": "agent_hostname", "type": "string"},
                     {"name": "action_process_image_command_line", "type": "string"}],
         "rows": [{"agent_hostname": "ws-1", "action_process_image_command_line": "powershell -enc AAAA"}],
-        "row_count": 1, "truncated": False, "columns_truncated": False, "untrusted": True}
+        "row_count": 1, "truncated": False, "columns_truncated": False, "inputs": {},
+        "untrusted": True}
     db_session.expire_all()
     call = db_session.scalars(select(HuntingQueryCall)).one()
     assert (call.platform, call.kind, call.query_name, call.query_version, call.status, call.row_count) == (
