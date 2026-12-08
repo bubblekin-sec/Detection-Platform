@@ -34,13 +34,28 @@ def test_a_schema_the_body_uses_is_accepted():
     ({"type": "object", "properties": {"host": {"type": "string", "maxLength": 9}}}, "T | where A == host",
      "input_schema.properties.host: every input is required (list it in input_schema.required)"),
     (_schema(score={"type": "number"}), "T | where A > score",
-     "input_schema.properties.score: an input is a string, an integer or a boolean"),
-    (_schema(hosts={"type": "array", "items": {"type": "string"}}), "T | where A in (hosts)",
-     "input_schema.properties.hosts: an input is a string, an integer or a boolean"),
+     "input_schema.properties.score: an input is a string, an integer, a boolean or a list"),
+    (_schema(hosts={"type": "array", "items": {"type": "string", "maxLength": 9}}), "T | where A in (hosts)",
+     "input_schema.properties.hosts: a list needs a minItems of at least 1 (an empty list would match nothing)"),
+    (_schema(hosts={"type": "array", "minItems": 1, "items": {"type": "string", "maxLength": 9}}),
+     "T | where A in (hosts)", "input_schema.properties.hosts: a list needs a maxItems of at most 100"),
+    (_schema(hosts={"type": "array", "minItems": 1, "maxItems": 101, "items": {"type": "string", "maxLength": 9}}),
+     "T | where A in (hosts)", "input_schema.properties.hosts: a list needs a maxItems of at most 100"),
+    (_schema(hosts={"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string"}}),
+     "T | where A in (hosts)",
+     "input_schema.properties.hosts.items: a string needs a maxLength of at most 1,000, or an enum"),
+    (_schema(flags={"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "boolean"}}),
+     "T | where A in (flags)", "input_schema.properties.flags.items: a list holds strings or integers"),
+    (_schema(lists={"type": "array", "minItems": 1, "maxItems": 5,
+                    "items": {"type": "array", "items": {"type": "integer"}}}),
+     "T | where A in (lists)", "input_schema.properties.lists.items: a list holds strings or integers"),
+    (_schema(ports={"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "integer", "minimum": 1}}),
+     "T | where A in (ports)",
+     "input_schema.properties.ports.items: minimum can't be used on a hunting query input yet"),
     (_schema(host={"type": "string"}), "T | where A == host",
-     "input_schema.properties.host: a string input needs a maxLength of at most 1,000, or an enum"),
+     "input_schema.properties.host: a string needs a maxLength of at most 1,000, or an enum"),
     (_schema(host={"type": "string", "maxLength": 1001}), "T | where A == host",
-     "input_schema.properties.host: a string input needs a maxLength of at most 1,000, or an enum"),
+     "input_schema.properties.host: a string needs a maxLength of at most 1,000, or an enum"),
     (_schema(Host={"type": "string", "maxLength": 9}), "T | where A == Host",
      "input_schema.properties.Host: a name is a lowercase letter, then up to 39 lowercase letters, digits or "
      "underscores"),
@@ -199,3 +214,74 @@ def test_the_neutral_lets_let_the_checks_see_the_names_as_bound():
     plain = check_hunting_kql(BODY)
 
     assert (checked.errors, checked.tables, checked.columns) == ([], plain.tables, plain.columns)
+
+
+# Lists of values (assistant authoring 7.7.4)
+
+HOSTS = {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "maxLength": 20}}
+PORTS = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer"}}
+LIST_BODY = "DeviceNetworkEvents\n| where DeviceName in~ (hosts) and RemotePort in (ports)"
+
+
+def test_a_list_is_written_as_pack_array_of_its_items_literals():
+    schema = _schema(hosts=HOSTS, ports=PORTS)
+
+    assert check_input_schema(schema, LIST_BODY, "defender") == []
+    assert render_lets(schema, {"hosts": ['a"b', "c"], "ports": [445, -1]}) == (
+        'let hosts = pack_array(@"a""b", @"c");\nlet ports = pack_array(long(445), long(-1));\n')
+    assert neutral_lets(schema) == 'let hosts = pack_array(@"");\nlet ports = pack_array(long(0));\n'
+    assert template_lets(schema) == "let hosts = <hosts>;\nlet ports = <ports>;\n"
+
+
+@pytest.mark.parametrize(("value", "error"), [
+    ([], "input.hosts: must be a list of 1 to 5 values"),
+    (["a"] * 6, "input.hosts: must be a list of 1 to 5 values"),
+    ("a", "input.hosts: must be a list of 1 to 5 values"),
+    (["a", "b\nc"], "input.hosts.1: a control, format or line-separating character"),
+    (["a", 3], "input.hosts.1: must be text"),
+    (["a" * 21], "input.hosts.0: at most 20 characters"),
+])
+def test_a_list_that_cannot_be_written_is_refused(value, error):
+    with pytest.raises(InputValueError, match=error):
+        literal("hosts", HOSTS, value)
+
+
+def test_a_list_of_hostile_strings_stays_a_list_of_strings_to_the_checks():
+    schema = _schema(hosts={**HOSTS, "maxItems": 30, "items": {"type": "string", "maxLength": 1000}}, ports=PORTS)
+    lets = render_lets(schema, {"hosts": HOSTILE[:30], "ports": [1]})
+
+    checked = check_hunting_kql(lets + LIST_BODY)
+    plain = check_hunting_kql(LIST_BODY)
+    assert (checked.errors, checked.tables, checked.columns) == ([], plain.tables, plain.columns)
+
+
+def test_the_inputs_of_a_query_are_held_to_a_budget_of_characters():
+    big = {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string", "maxLength": 1000}}
+
+    assert check_input_schema(_schema(hosts=big), "T | where A in (hosts)", "defender") == [
+        "input_schema: the inputs could add up to 200,526 characters to the query; at most 21,000 (lower a maxLength "
+        "or a maxItems)"]
+    assert check_input_schema(_schema(hosts={**big, "maxItems": 9}), "T | where A in (hosts)", "defender") == []
+
+
+def test_every_scalar_schema_saved_before_lists_is_within_the_budget():
+    names = [f"s{index}_" + "x" * 36 for index in range(10)]  # 40-character names, the longest allowed
+    schema = _schema(**{name: {"type": "string", "maxLength": 1000} for name in names})
+
+    assert check_input_schema(schema, "T | where A in (" + ", ".join(names) + ")", "defender") == []
+
+
+@pytest.mark.parametrize(("node", "value", "error"), [
+    (PORTS, [True], "input.ports.0: must be a whole number"),
+    (PORTS, [2**63], "input.ports.0: must be a whole number"),
+    (PORTS, [-(2**63)], "input.ports.0: must be a whole number"),
+    (PORTS, [1.0], "input.ports.0: must be a whole number"),
+    (PORTS, [None], "input.ports.0: must be a whole number"),
+    (HOSTS, [["a"]], "input.hosts.0: must be text"),
+    (HOSTS, ("a",), "input.hosts: must be a list of 1 to 5 values"),
+    (HOSTS, type("Listish", (list,), {})(["a"]), "input.hosts: must be a list of 1 to 5 values"),
+    ({**HOSTS, "items": {"type": "string", "enum": ["a"]}}, ["b"], 'input.hosts.0: must be one of "a"'),
+])
+def test_an_item_of_the_wrong_kind_is_refused(node, value, error):
+    with pytest.raises(InputValueError, match=error):
+        literal("ports" if node is PORTS else "hosts", node, value)

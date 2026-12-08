@@ -704,3 +704,61 @@ def test_a_model_value_that_cannot_be_written_stops_the_run_with_nothing_sent(db
     assert "input.host: a control, format or line-separating character" in run["error"]
     assert "nothing was sent" in run["error"]
     assert (client.calls, db_session.scalars(select(HuntingQueryCall)).all()) == ([], [])
+
+
+# Lists of values (assistant authoring 7.7.4)
+
+BY_HOSTS = {
+    "description": "Network events on any of some devices.",
+    "platform": "defender",
+    "query": "DeviceNetworkEvents\n| where DeviceName in~ (hosts)\n| project Timestamp, DeviceName, RemoteIP",
+    "lookback_hours": 24,
+    "input_schema": {"type": "object", "required": ["hosts"], "properties": {
+        "hosts": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "maxLength": 100}}}},
+}
+
+
+def test_a_list_input_is_explained_sent_as_pack_array_and_recorded(db_client, db_session, test_settings):
+    explanation = db_client.post("/api/hunting-queries/by_hosts/validate", json=BY_HOSTS).json()["explanation"]
+    assert explanation["inputs"] == [{
+        "name": "hosts", "type": "array", "description": None,
+        "constraints": "a list of 1 to 20 values, each at most 100 characters, with no control or line-breaking "
+                       "character",
+        "literal": 'pack_array(...) of a KQL verbatim string, @"…", each " doubled for each value, '
+                   "for `x in (hosts)`"}]
+    assert db_client.put("/api/hunting-queries/by_hosts", json=BY_HOSTS).status_code == 201
+    client = FakeHuntingClient(COUNTS)
+    tool = _registry(db_session, test_settings, client).get("by_hosts")
+
+    output = tool.run(tool.input_model.model_validate({"hosts": ["ws-1", 'ws"2']}),
+                      ToolContext(run_id=1, step_id="hunt"))
+
+    assert client.calls[0]["query"] == ('let hosts = pack_array(@"ws-1", @"ws""2");\n' + BY_HOSTS["query"]
+                                        + "\n| take 201")
+    assert output.inputs == {"hosts": ["ws-1", 'ws"2']}
+    assert db_session.scalars(select(HuntingQueryCall.request)).one() == {"inputs": {"hosts": ["ws-1", 'ws"2']}}
+    for refused in ({"hosts": []}, {"hosts": ["a"] * 21}, {"hosts": "ws-1"}):
+        with pytest.raises(ValueError):
+            tool.input_model.model_validate(refused)
+
+
+@pytest.mark.parametrize(("path", "value", "changed"), [
+    (("items", "maxLength"), 10, True),
+    (("maxItems",), 5, True),
+    (("items", "description"), "A device name.", False),
+])
+def test_only_a_change_to_what_a_list_takes_is_a_change_of_inputs(db_client, db_session, path, value, changed):
+    db_client.put("/api/hunting-queries/by_hosts", json=BY_HOSTS)
+    db_client.put("/api/workflows/many-hosts", json={
+        "name": "Many hosts", "inputs": [], "limits": {"token_budget": 1000},
+        "steps": [{"id": "hunt", "type": "tool", "tool": "by_hosts", "input": {"hosts": ["ws-1"]}}]})
+    schema = json.loads(json.dumps(BY_HOSTS["input_schema"]))
+    node = schema["properties"]["hosts"]
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+
+    notices = db_client.post("/api/hunting-queries/by_hosts/validate",
+                             json={**BY_HOSTS, "input_schema": schema}).json()["explanation"]["notices"]
+
+    assert any(notice.startswith("This changes the query's inputs. many-hosts call it") for notice in notices) is changed

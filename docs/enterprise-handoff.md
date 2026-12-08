@@ -103,16 +103,18 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
   time filter.
 - Hunting query inputs on a tenant (assistant authoring 7.7). A saved Defender query may take typed inputs, which a
   workflow step passes, possibly wired from a model's output; each value is written only as a `let` literal ahead of
-  the reviewed text (`app/hunting/inputs.py`: a verbatim string `@"…"` with `"` doubled, `long(N)`, `true`/`false`).
-  The Kusto emulator shows Kusto reads them back unchanged, hostile strings included; Defender's dialect is
-  unchecked. To check on the tenant: that `runHuntingQuery` accepts `let` lines ahead of the query, verbatim strings
-  with doubled quotes and `long(...)`; Defender's limit on a query's length once the lines are added (the text up to
-  8,000 characters, plus up to ten values of up to 1,000 characters, about twice that once quotes are doubled); that
-  non-ASCII values come through Graph's JSON body unchanged; and the message Defender gives for a lowercase name the
-  query uses but doesn't declare (the checks can't tell one from a built-in, so it fails there as a counted call).
-  The values each call used are kept in `hunting_query_calls.request` and in the run's output: host and user names,
-  and strings a model chose. Saving a query that takes inputs approves every value a caller may pass within its
-  types and bounds, so the enterprise's save route needs the same sign-in and role as any hunting query save.
+  the reviewed text (`app/hunting/inputs.py`: a verbatim string `@"…"` with `"` doubled, `long(N)`, `true`/`false`,
+  and a list as `pack_array(...)` of those). The Kusto emulator shows Kusto reads them back unchanged, hostile
+  strings included, and that `in` / `in~` match a list; Defender's dialect is unchecked. To check on the tenant: that
+  `runHuntingQuery` accepts `let` lines ahead of the query, verbatim strings with doubled quotes, `long(...)`, and
+  `pack_array(...)` with up to 100 arguments matched with `in` / `in~`; Defender's limit on a query's length once
+  the lines are added (the text up to 8,000 characters, plus at most 21,000 characters of `let` lines,
+  `MAX_INPUT_CHARS`); that non-ASCII values come through Graph's JSON body unchanged; and the message Defender gives
+  for a lowercase name the query uses but doesn't declare (the checks can't tell one from a built-in, so it fails
+  there as a counted call). The values each call used are kept in `hunting_query_calls.request` and in the run's
+  output: host and user names, and strings a model chose. Saving a query that takes inputs approves every value a
+  caller may pass within its types and bounds, so the enterprise's save route needs the same sign-in and role as any
+  hunting query save.
 - Reading alerts from a tenant. The `defender_alerts` workflow tool (`app/hunting/reads.py`, `DefenderClient.list_alerts`,
   `GET /v1.0/security/alerts_v2`) needs the `SecurityAlert.Read.All` application permission besides
   `ThreatHunting.Read.All`; it is tested only against the fake. Its calls share `HUNTING_MAX_CALLS_PER_DAY` with

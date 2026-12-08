@@ -923,3 +923,25 @@ Definitions for the report, agreed with decision 10:
   and the call records it; a scripted value holding a line break fails the run with "nothing was sent", and nothing
   is sent or recorded. The checks only a tenant can make are in the handoff ("Hunting query inputs on a tenant").
   With this, 7.7 is built for scalar inputs; 7.7.4 (lists of values) is next if wanted.
+- **7.7.4, lists of values** (2026-12-08). An input may be an `array` of strings (each with a `maxLength` of at most
+  1,000 or an `enum`) or of integers, with `minItems` of at least 1 (an empty list would match nothing) and a `maxItems`
+  of at most 100; booleans, nested lists and the constraint keywords not yet enforced are refused on the items too.
+  A list is written as `pack_array(...)` of its items' own literals, so it needs no escaping rule of its own; an
+  item the renderer refuses names its place (`input.hosts.1: …`). Added beyond the plan: all of a query's inputs may
+  add at most 21,000 characters to it (`MAX_INPUT_CHARS`, each `let` line whole, a string at twice its length
+  since every `"` may be doubled), since a list of 100 strings of 1,000 characters would otherwise add about 200 KB to the text sent; a
+  schema whose inputs could exceed it is refused at save. The explanation describes a list (its bounds, each item's
+  constraints, and that it is written as `pack_array(...)` for `x in (name)`), and the change notice counts a list's
+  bounds and items. On the Kusto emulator: a list of 30 hostile strings comes back exactly, items typed `string`,
+  integers `long`; `DeviceName in~ (hosts)` returns the hand-counted 4 and 2 rows, and a hostile list none;
+  `445 in (ports)` is true and `22 in (ports)` false. Through the tool: the list is sent as `pack_array(@"ws-1",
+  @"ws""2")` and recorded; the input model refuses an empty, too long or non-list value. With this, 7.7 is built.
+  From review (no list value escapes its literal or changes what the query reads): the budget as first written,
+  20,000 characters of literals, refused ten 1,000-character strings (20,030), a schema 7.7.2 accepted, so a version
+  already saved would have been refused when run; the budget now counts each `let` line whole and is 21,000, above
+  the 20,520 the largest scalar schema can write. `pack_array` of 100 arguments was unproven (some variadic functions
+  cap their arguments); the emulator shows it holds 100 strings and 100 integers, and the handoff lists it for the
+  tenant. Tests added for items the renderer refuses (a boolean, ±2^63, a float or null in an integer list, a nested
+  list, a tuple or list subclass as the value, a value outside an item enum), the largest scalar schema within the
+  budget, and which edits to a list are a change of inputs (an item's length or `maxItems`, not an item's
+  description).

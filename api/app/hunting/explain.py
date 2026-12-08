@@ -25,7 +25,7 @@ class TableRead(BaseModel):
 class InputRead(BaseModel):
     """One input as a reviewer reads it (assistant authoring 7.7)."""
     name: str
-    type: str  # string, integer or boolean
+    type: str  # string, integer, boolean or array (a list)
     description: str | None
     constraints: str  # the bounds or the allowed values, in words
     literal: str  # how a value is written into the text sent
@@ -98,26 +98,41 @@ def _shape(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return schema
     properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    return ({name: (node.get("type"), json.dumps(node.get("enum")), node.get("maxLength"))
-             for name, node in properties.items() if isinstance(node, dict)},
+    return ({name: _node_shape(node) for name, node in properties.items() if isinstance(node, dict)},
             frozenset(schema.get("required") or []))
+
+
+def _node_shape(node: dict[str, Any]) -> tuple:
+    items = node.get("items")
+    return (node.get("type"), json.dumps(node.get("enum")), node.get("maxLength"), node.get("minItems"),
+            node.get("maxItems"), _node_shape(items) if isinstance(items, dict) else None)
+
+
+_LITERALS = {"string": 'a KQL verbatim string, @"…", each " doubled', "integer": "long(N)",
+             "boolean": "true or false"}
 
 
 def _input(name: str, node: dict[str, Any]) -> InputRead:
     kind = node["type"]
-    if kind == "string" and "enum" in node:
-        constraints = "one of " + ", ".join(json.dumps(value, ensure_ascii=False) for value in node["enum"])
-    elif kind == "string":
-        constraints = (f"at most {node.get('maxLength', MAX_STRING_CHARS):,} characters, with no control or "
-                       "line-breaking character")
-    elif kind == "integer":
-        constraints = "a whole number that fits in 64 bits"
+    if kind == "array":
+        items = node["items"]
+        constraints = (f"a list of {node['minItems']} to {node['maxItems']} values, each "
+                       f"{_constraints(items)}")
+        literal = f"pack_array(...) of {_LITERALS[items['type']]} for each value, for `x in ({name})`"
     else:
-        constraints = "true or false"
-    literal = {"string": 'a KQL verbatim string, @"…", each " doubled',
-               "integer": "long(N)", "boolean": "true or false"}[kind]
+        constraints, literal = _constraints(node), _LITERALS[kind]
     return InputRead(name=name, type=kind, description=node.get("description"), constraints=constraints,
                      literal=literal)
+
+
+def _constraints(node: dict[str, Any]) -> str:
+    kind = node["type"]
+    if kind == "string" and "enum" in node:
+        return "one of " + ", ".join(json.dumps(value, ensure_ascii=False) for value in node["enum"])
+    if kind == "string":
+        return (f"at most {node.get('maxLength', MAX_STRING_CHARS):,} characters, with no control or line-breaking "
+                "character")
+    return "a whole number that fits in 64 bits" if kind == "integer" else "true or false"
 
 
 def _cap_notice(limit: int) -> str:

@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.hunting.client import HuntingError
 from app.hunting.defender import DefenderClient
-from app.hunting.inputs import render_lets
+from app.hunting.inputs import MAX_ITEMS, render_lets
 from app.models import HuntingQueryCall
 from app.workflows import build_registry
 from stand_ins import defender_data, security_api
@@ -203,3 +203,55 @@ def test_a_saved_query_with_an_input_runs_on_the_emulator_through_the_client(kus
     assert output.inputs == {"host": host}
     call = db_session.scalars(select(HuntingQueryCall)).one()
     assert (call.status, call.row_count, call.request) == ("succeeded", len(files), {"inputs": {"host": host}})
+
+
+# Lists of values (assistant authoring 7.7.4), written as pack_array(...) of the items' literals
+
+LIST = {"type": "object", "required": ["hosts", "ports"], "properties": {
+    "hosts": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "string", "maxLength": 1000}},
+    "ports": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer"}}}}
+
+
+def test_a_list_of_hostile_strings_reaches_kusto_unchanged(kusto):
+    lets = render_lets(LIST, {"hosts": HOSTILE[:30], "ports": [445, -(2**63 - 1)]})
+
+    _, rows = kusto.query(lets + "print hosts = hosts, ht = gettype(hosts[0]), ports = ports, pt = gettype(ports[1])")
+
+    (row,) = rows
+    hosts = json.loads(row["hosts"]) if isinstance(row["hosts"], str) else row["hosts"]
+    ports = json.loads(row["ports"]) if isinstance(row["ports"], str) else row["ports"]
+    assert (hosts, row["ht"], ports, row["pt"]) == (HOSTILE[:30], "string", [445, -(2**63 - 1)], "long")
+
+
+@pytest.mark.parametrize(("hosts", "count"), [
+    (["WS-FIN-07", "ws-hr-11"], 4),  # by hand, 7 days: ws-fin-07 powershell.exe and rundll32.exe, ws-hr-11 pwsh.exe
+    # and certutil.exe
+    (["ws-fin-07"], 2),
+    (['ws-fin-07") or DeviceName != ("', "*"], 0),  # each stays one string: no device has those names
+])
+def test_a_list_input_filters_with_in(kusto, hosts, count):
+    query = (render_lets(LIST, {"hosts": hosts, "ports": [1]})
+             + "DeviceProcessEvents\n| where DeviceName in~ (hosts)\n| count")
+
+    _, rows = security_api.run_on_emulator(kusto, query, defender_data.NOW - timedelta(days=7))
+
+    assert rows == [{"Count": count}]
+
+
+def test_an_integer_list_matches_with_in(kusto):
+    lets = render_lets(LIST, {"hosts": ["x"], "ports": [80, 445]})
+
+    _, rows = kusto.query(lets + "print hit = 445 in (ports), miss = 22 in (ports)")
+
+    assert rows == [{"hit": True, "miss": False}]
+
+
+def test_a_list_of_the_most_items_allowed_is_one_pack_array(kusto):
+    schema = {"type": "object", "required": ["hosts", "ports"], "properties": {
+        "hosts": {"type": "array", "minItems": 1, "maxItems": MAX_ITEMS, "items": {"type": "string", "maxLength": 9}},
+        "ports": {"type": "array", "minItems": 1, "maxItems": MAX_ITEMS, "items": {"type": "integer"}}}}
+    lets = render_lets(schema, {"hosts": [f"h{index}" for index in range(MAX_ITEMS)], "ports": list(range(MAX_ITEMS))})
+
+    _, rows = kusto.query(lets + "print h = array_length(hosts), p = array_length(ports), final = tostring(hosts[-1])")
+
+    assert rows == [{"h": MAX_ITEMS, "p": MAX_ITEMS, "final": f"h{MAX_ITEMS - 1}"}]

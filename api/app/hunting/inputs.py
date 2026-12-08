@@ -4,10 +4,11 @@ written as one `let` line ahead of the reviewed text, never spliced into it.
 KQL has no parameter binding in the hunting API, and a fixed step's input can be wired from a model's output, so the
 rendering is the boundary. Only literals are ever written: a string as a KQL verbatim string (`@"..."`, each `"`
 doubled; a verbatim string has no backslash escapes, so there is one rule to trust), an integer as `long(N)` inside
-the int64 range, a boolean as `true` or `false`. A string holding a control, format or separator character (newline
-and tab included) is refused, and nothing is sent. Every rendered string is checked once more against the checks' own
-lexer (app/detection/kql_schema.py `strip`), which must see one closed string. The round trip of hostile values is
-proved on the Kusto emulator (tests/test_hunting_emulator.py).
+the int64 range, a boolean as `true` or `false`, a list of strings or integers (7.7.4) as `pack_array(...)` of those
+literals, for `x in (name)`. A string holding a control, format or separator character (newline and tab included)
+is refused, and nothing is sent. All of a query's inputs may add at most MAX_INPUT_CHARS to it. Every rendered
+string is checked once more against the checks' own lexer (app/detection/kql_schema.py `strip`), which must see one
+closed string. The round trip of hostile values is proved on the Kusto emulator (tests/test_hunting_emulator.py).
 
 XSIAM takes no inputs: XQL has no `let` to bind them to, so a value would have to be spliced into the query.
 Must not import app.workflows (app.workflows imports app.hunting).
@@ -25,7 +26,11 @@ MAX_INPUTS = 10
 MAX_STRING_CHARS = 1000
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,39}")
 LONG_MIN, LONG_MAX = -(2**63 - 1), 2**63 - 1  # -2**63 is left out: KQL may read it as minus an overflowing number
-TYPES = ("string", "integer", "boolean")
+TYPES = ("string", "integer", "boolean", "array")
+MAX_ITEMS = 100  # values in one list input
+# The most characters all of a query's let lines may add to it. Ten 1,000-character strings with 40-character names
+# (the most 7.7.2 allowed) come to 20,520, so every scalar schema saved before lists stays within it
+MAX_INPUT_CHARS = 21_000
 # KQL keywords, type names, literals and operators a name must not be (from memory; lowercase, as names are)
 RESERVED = frozenset({
     "and", "or", "not", "in", "has", "contains", "startswith", "endswith", "matches", "regex", "between", "by", "on",
@@ -79,18 +84,55 @@ def check_input_schema(schema: Any, body: str, platform: str) -> list[str]:
             continue
         if name not in required:
             errors.append(f"{path}: every input is required (list it in input_schema.required)")
-        kind = node.get("type")
-        unsupported = [key for key in _UNSUPPORTED if key in node]
-        if unsupported:
-            errors.append(f"{path}: {', '.join(unsupported)} can't be used on a hunting query input yet")
-        if kind not in TYPES:
-            errors.append(f"{path}: an input is a string, an integer or a boolean")
-        elif kind == "string" and "enum" in node:
-            errors.extend(f"{path}.enum: {problem}" for value in node["enum"] if (problem := _string_problem(value)))
-        elif kind == "string" and not 1 <= node.get("maxLength", 0) <= MAX_STRING_CHARS:
-            errors.append(f"{path}: a string input needs a maxLength of at most {MAX_STRING_CHARS:,}, or an enum")
+        if node.get("type") == "array":
+            errors.extend(_list_problems(path, node))
+        else:
+            errors.extend(_scalar_problems(path, node, TYPES))
         errors.extend(f"{path}: {problem}" for problem in _use_problems(name, code))
+    if not errors and (most := sum(len(f"let {name} = ;") + 1 + _most_chars(node)  # + 1: the line's end
+                                   for name, node in properties.items())) > MAX_INPUT_CHARS:
+        errors.append(f"input_schema: the inputs could add up to {most:,} characters to the query; at most "
+                      f"{MAX_INPUT_CHARS:,} (lower a maxLength or a maxItems)")
     return errors
+
+
+def _scalar_problems(path: str, node: dict[str, Any], types: tuple[str, ...]) -> list[str]:
+    errors = []
+    kind = node.get("type")
+    unsupported = [key for key in _UNSUPPORTED if key in node]
+    if unsupported:
+        errors.append(f"{path}: {', '.join(unsupported)} can't be used on a hunting query input yet")
+    if kind not in types:
+        allowed = "an input is a string, an integer, a boolean or a list" if types == TYPES else (
+            "a list holds strings or integers")
+        errors.append(f"{path}: {allowed}")
+    elif kind == "string" and "enum" in node:
+        errors.extend(f"{path}.enum: {problem}" for value in node["enum"] if (problem := _string_problem(value)))
+    elif kind == "string" and not 1 <= node.get("maxLength", 0) <= MAX_STRING_CHARS:
+        errors.append(f"{path}: a string needs a maxLength of at most {MAX_STRING_CHARS:,}, or an enum")
+    return errors
+
+
+def _list_problems(path: str, node: dict[str, Any]) -> list[str]:
+    """A list (assistant authoring 7.7.4): of strings or integers, from 1 to at most MAX_ITEMS of them."""
+    errors = []
+    if not isinstance(node.get("minItems"), int) or node["minItems"] < 1:
+        errors.append(f"{path}: a list needs a minItems of at least 1 (an empty list would match nothing)")
+    if not isinstance(node.get("maxItems"), int) or not 1 <= node["maxItems"] <= MAX_ITEMS:
+        errors.append(f"{path}: a list needs a maxItems of at most {MAX_ITEMS}")
+    return errors + _scalar_problems(f"{path}.items", node.get("items") or {}, ("string", "integer"))
+
+
+def _most_chars(node: dict[str, Any]) -> int:
+    """The most characters a value of this input could write (a string twice its length: every `"` doubled)."""
+    kind = node.get("type")
+    if kind == "array":
+        return node.get("maxItems", MAX_ITEMS) * (_most_chars(node.get("items") or {}) + 2) + 12
+    if kind == "string":
+        longest = max((len(value) for value in node["enum"]), default=0) if "enum" in node else node.get(
+            "maxLength", MAX_STRING_CHARS)
+        return 2 * longest + 3
+    return 26 if kind == "integer" else 5
 
 
 def _use_problems(name: str, code: str) -> list[str]:
@@ -151,7 +193,16 @@ def literal(name: str, node: dict[str, Any], value: Any) -> str:
         if type(value) is not bool:
             raise InputValueError(f"input.{name}: must be true or false")
         return "true" if value else "false"
-    raise InputValueError(f"input.{name}: an input is a string, an integer or a boolean")
+    if kind == "array":  # each item as its own literal, so a list needs no rule of its own
+        items = node.get("items") or {}
+        if type(value) is not list or not node.get("minItems", 1) <= len(value) <= node.get("maxItems", MAX_ITEMS):
+            raise InputValueError(f"input.{name}: must be a list of {node.get('minItems', 1)} to "
+                                  f"{node.get('maxItems', MAX_ITEMS)} values")
+        if items.get("type") not in ("string", "integer"):
+            raise InputValueError(f"input.{name}: a list holds strings or integers")
+        return "pack_array(" + ", ".join(literal(f"{name}.{index}", items, item)
+                                         for index, item in enumerate(value)) + ")"
+    raise InputValueError(f"input.{name}: an input is a string, an integer, a boolean or a list")
 
 
 def render_lets(schema: dict[str, Any], values: dict[str, Any]) -> str:
@@ -184,4 +235,6 @@ def _neutral(node: dict[str, Any]) -> Any:
     kind = node.get("type")
     if kind == "string":
         return node["enum"][0] if node.get("enum") else ""
+    if kind == "array":
+        return [_neutral(node.get("items") or {})]
     return 0 if kind == "integer" else False
