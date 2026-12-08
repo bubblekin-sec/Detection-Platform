@@ -15,6 +15,7 @@ from app.hunting.calls import CallLog
 from app.hunting.client import PlatformClient
 from app.hunting.reads import register_platform_reads
 from app.pipeline.workers import live_worker
+from app.workflows.hunting_drafts import register_hunting_draft_tools
 from app.workflows.query_drafts import register_query_draft_tools
 from app.workflows.saved_queries import SavedQueryRegistry
 from app.workflows.drafts import DraftSink, ReviewQueueSink, register_draft_tools
@@ -45,6 +46,7 @@ def build_registry(
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
     register_assistant_tools(registry, session_factory, caps(settings))  # read, check and draft definitions; never run
     register_query_draft_tools(registry, session_factory, lambda: datetime.now(UTC))  # the assistant's query drafts
+    register_hunting_draft_tools(registry, session_factory, settings, lambda: datetime.now(UTC))  # and hunting ones
     return registry
 
 

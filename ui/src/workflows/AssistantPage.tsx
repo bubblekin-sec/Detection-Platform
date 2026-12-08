@@ -13,7 +13,7 @@ import {
   type WorkflowRunStatus,
 } from '../api'
 import { formatNumber, plural } from '../format'
-import { dataQueryHref, definitionHref, followLink } from '../routes'
+import { dataQueryHref, definitionHref, followLink, huntingQueryHref } from '../routes'
 import { NoWorker, WorkerBanners } from '../RunSections'
 import { AgentCalls } from './AgentCalls'
 import { duration, isRunActive } from './coverage'
@@ -61,6 +61,11 @@ function draftHref(draft: Draft): string {
     return draft.latest_version === null
       ? `/library/new/data-query?draft=${draft.id}`
       : `${dataQueryHref(draft.slug)}/edit?draft=${draft.id}`
+  }
+  if (draft.kind === 'hunting_query') {
+    return draft.latest_version === null
+      ? `/library/new/hunting-query?draft=${draft.id}`
+      : `${huntingQueryHref(draft.slug)}/edit?draft=${draft.id}`
   }
   return draft.latest_version === null
     ? `/library/new/${draft.kind}?draft=${draft.id}`
@@ -466,6 +471,7 @@ const DRAFT_KIND_TEXT: Record<Exclude<Draft['kind'], 'tool_request'>, string> = 
   workflow: 'Workflow',
   skill: 'Skill',
   data_query: 'Data query',
+  hunting_query: 'Hunting query',
 }
 
 function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnchorElement>, href: string) => void }) {
@@ -498,7 +504,11 @@ function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnch
   else if (base === null) status = <span className="warning">New when drafted; v{latest} saved since</span>
   else {
     const versionHref =
-      draft.kind === 'data_query' ? dataQueryHref(draft.slug, { version: base }) : definitionHref(draft.kind, draft.slug, { version: base })
+      draft.kind === 'data_query'
+        ? dataQueryHref(draft.slug, { version: base })
+        : draft.kind === 'hunting_query'
+          ? huntingQueryHref(draft.slug, { version: base })
+          : definitionHref(draft.kind, draft.slug, { version: base })
     status = (
       <span>
         Edits{' '}
@@ -513,7 +523,7 @@ function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnch
       <div>
         <p>
           <span className="muted">{DRAFT_KIND_TEXT[draft.kind]}</span>{' '}
-          {draft.kind === 'data_query' ? (
+          {draft.kind === 'data_query' || draft.kind === 'hunting_query' ? (
             <code>{draft.slug}</code>
           ) : (
             <>

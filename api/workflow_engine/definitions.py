@@ -198,7 +198,7 @@ class SkillDefinition(_Strict):
     output_schema: dict[str, Any]
     model_tier: Literal["fast", "strong"] = "strong"
     # Tools the model may call. A skill with tools runs only in an agent step; one without, only in a skill step.
-    allowed_tools: list[Identifier] = Field(default_factory=list, max_length=10)
+    allowed_tools: list[Identifier] = Field(default_factory=list, max_length=16)
     limits: SkillLimits = Field(default_factory=SkillLimits)
 
     def document(self) -> dict[str, Any]:

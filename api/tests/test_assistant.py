@@ -1,6 +1,7 @@
 """The library assistant (slice 7): a message is a worker run of the seeded `assistant` workflow, which may read the
 library and save drafts, never run or version anything."""
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -9,6 +10,7 @@ from app.main import create_app
 from tests.fakes import ScriptedLLM
 from tests.test_workflow_skills_api import seed
 from tests.test_workflows_api import run_worker_once
+from workflow_engine import ToolError
 from workflow_engine.store import DefinitionVersion, Run
 
 TITLE_WORKFLOW = {
@@ -140,7 +142,7 @@ def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session
     assert step["trace"]["calls"][0]["status"] == "refused"
     assert set(llm.calls[0]["tools"]) == {"list_tools", "list_definitions", "get_definition", "get_definition_schema",
                                           "validate_definition", "save_draft", "request_tool", "list_datasets",
-                                          "draft_data_query"}
+                                          "draft_data_query", "list_hunting_catalog", "draft_hunting_query"}
     assert count(db_session, Run) == 1
 
 
@@ -270,3 +272,175 @@ def test_a_query_draft_is_checked_as_saving_would_and_an_edit_records_what_it_re
     new, edit = db_client.get(f"/api/drafts?run_id={run_id}").json()
     assert (new["slug"], new["base_version"], new["latest_version"]) == ("pending_rules", None, None)
     assert (edit["slug"], edit["base_version"], edit["latest_version"]) == ("articles_by_source", 1, 1)
+
+
+# Hunting queries (assistant authoring increment 7.9.1)
+
+HUNT = {
+    "name": "process_by_host", "description": "Process starts on one device.", "platform": "defender",
+    "query": "DeviceProcessEvents\n| where DeviceName =~ host\n| project Timestamp, FileName, ProcessCommandLine",
+    "lookback_hours": 24,
+    "input_schema": {"type": "object", "required": ["host"], "properties": {"host": {"type": "string", "maxLength": 100}}},
+}
+
+
+def test_a_hunting_query_is_drafted_for_its_editor_an_unknown_column_refused_and_is_no_tool_until_saved(
+        db_client, db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("list_hunting_catalog", {"platform": "defender"})],
+        [("list_hunting_catalog", {"platform": "defender", "tables": ["DeviceProcessEvents"]})],
+        [("draft_hunting_query", {"document": {**HUNT, "query": HUNT["query"] + ", Statuz"}})],  # an invented column
+        [("draft_hunting_query", {"document": HUNT, "note": "Process starts on the host an alert names."})],
+        {"reply": "Drafted process_by_host. Nothing runs until you save it.", "needs_answer": False},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "What ran on a host?"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    calls = step["trace"]["calls"]
+    assert [call["status"] for call in calls] == ["ok", "ok", "error", "ok"]
+    listed = {table["name"]: table for table in calls[1]["output"]["tables"]}
+    assert "ProcessCommandLine" in listed["DeviceProcessEvents"]["columns"] and listed["AlertInfo"]["columns"] is None
+    assert "Statuz is not a column of DeviceProcessEvents" in calls[2]["error"]
+    assert "Nothing is sent to the tenant" in calls[3]["output"]["note"]
+    (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (draft["kind"], draft["slug"], draft["note"], draft["base_version"], draft["latest_version"]) == (
+        "hunting_query", "process_by_host", "Process starts on the host an alert names.", None, None)
+    assert draft["document"]["input_schema"] == HUNT["input_schema"]
+    assert "process_by_host" not in {tool["name"] for tool in db_client.get("/api/tools").json()}
+
+    assert db_client.put("/api/hunting-queries/process_by_host", json=draft["document"]).status_code == 201
+    assert db_client.get(f"/api/drafts/{draft['id']}").json()["latest_version"] == 1
+
+
+def test_the_hunting_catalog_lists_tables_columns_on_request_rules_and_saved_queries(db_client, db_session,
+                                                                                     test_settings):
+    from app.workflows.hunting_drafts import ListHuntingCatalogInput, list_hunting_catalog
+
+    assert db_client.put("/api/hunting-queries/process_by_host", json=HUNT).status_code == 201
+    defender = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput())
+    tables = {table.name: table for table in defender.tables}
+    assert all(table.columns is None for table in defender.tables) and tables["DeviceProcessEvents"].column_count > 10
+    assert tables["DeviceProcessEvents"].collected is ("DeviceProcessEvents" in test_settings.telemetry_inventory)
+    assert any("externaldata" in rule for rule in defender.rules) and "maxLength" in defender.inputs
+    assert [(query.name, query.platform) for query in defender.saved_queries] == [("process_by_host", "defender")]
+    assert defender.saved_documents == [] and not defender.saved_queries_truncated
+    assert f"at most {test_settings.hunting_max_lookback_hours:,} hours" in defender.document_format
+
+    xsiam = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(platform="xsiam", tables=["xdr_data"]))
+    (dataset,) = xsiam.tables
+    assert (dataset.name, dataset.collected, "agent_hostname" in dataset.columns) == ("xdr_data", None, True)
+    assert any("target, call, config and datamodel are refused" in rule for rule in xsiam.rules)
+    assert xsiam.saved_queries == []  # a call for columns stays small
+    every = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(platform="xsiam"))
+    assert [(query.name, query.platform) for query in every.saved_queries] == [("process_by_host", "defender")]
+    assert "at most 999 are returned" in every.document_format
+
+    named = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(saved=["process_by_host"]))
+    (document,) = named.saved_documents
+    assert (document.version, document.document["query"], named.saved_queries) == (1, HUNT["query"], [])
+    with pytest.raises(ToolError, match="No saved hunting query is named nope"):
+        list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(saved=["nope"]))
+
+
+def test_the_hunting_catalog_stays_within_the_engines_result_cap_with_a_large_library(db_client, db_session,
+                                                                                       monkeypatch, test_settings):
+    long_query = HUNT["query"] + "
+" + "
+".join(f"// note {n} " + "x" * 60 for n in range(110))
+    for n in range(8):
+        document = {**HUNT, "name": f"process_by_host_{n}", "query": long_query, "description": "d" * 2000}
+        assert db_client.put(f"/api/hunting-queries/process_by_host_{n}", json=document).status_code == 201
+    seed(db_session, test_settings)
+    llm = ScriptedLLM()
+    llm.queue_tool_turns([("list_hunting_catalog", {"platform": "defender"})],
+                         {"reply": "Listed.", "needs_answer": False})
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "What is saved?"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    (call,) = step["trace"]["calls"]
+    assert call["status"] == "ok"
+    assert len(call["output"]["saved_queries"]) == 8
+    assert all(len(query["description"]) == 200 for query in call["output"]["saved_queries"])
+
+
+def test_the_catalogs_kql_rules_name_everything_the_checks_refuse():
+    from app.hunting.kql_check import _DENIED_CALLS, _DENIED_WORDS, DEFENDER_FUNCTIONS
+    from app.workflows.hunting_drafts import _KQL_RULES
+
+    rules = " ".join(_KQL_RULES)
+    missing = [name for name in [*_DENIED_WORDS, *(f"{call}(" for call in _DENIED_CALLS), *DEFENDER_FUNCTIONS]
+               if name not in rules]
+    assert missing == []
+
+
+def test_the_catalogs_xql_rules_name_everything_the_checks_refuse():
+    from app.hunting.xql_check import _DENIED
+    from app.workflows.hunting_drafts import _XQL_RULES
+
+    rules = " ".join(_XQL_RULES)
+    assert [word for word in _DENIED if word not in rules] == []
+
+
+def test_a_hunting_draft_is_refused_under_a_taken_name_and_repeats_the_checks_warnings(db_client, db_session,
+                                                                                      test_settings):
+    from datetime import UTC, datetime
+    from sqlalchemy.orm import sessionmaker
+    from app.workflows import build_registry
+    from app.workflows.hunting_drafts import DraftHuntingQueryInput, draft_hunting_query
+    from workflow_engine import ToolError
+
+    assert db_client.put("/api/data-queries/articles_by_source", json=QUERY).status_code == 201
+    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings)
+    now = datetime(2026, 12, 8, tzinfo=UTC)
+    for taken, reason in (("get_article", "is the name of a tool built into the platform"),
+                          ("articles_by_source", "is a saved data query")):
+        try:
+            draft_hunting_query(db_session, registry, test_settings,
+                                DraftHuntingQueryInput(document={**HUNT, "name": taken}), "local", None, now)
+        except ToolError as error:
+            assert reason in str(error)
+        else:
+            raise AssertionError(f"a draft named {taken} was stored")
+
+    narrow = test_settings.model_copy(update={"telemetry_tables": "AlertInfo"})
+    drafted = draft_hunting_query(db_session, registry, narrow, DraftHuntingQueryInput(document=HUNT), "local", None, now)
+    assert "The checks warn: query: DeviceProcessEvents is not in the telemetry inventory" in drafted.note
+
+
+def test_the_catalog_refuses_a_table_it_does_not_have(db_session, test_settings):
+    from app.workflows.hunting_drafts import ListHuntingCatalogInput, list_hunting_catalog
+    from workflow_engine import ToolError
+
+    try:
+        list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(tables=["Nope", "AlertInfo"]))
+    except ToolError as error:
+        assert "Not in the Defender XDR catalog: Nope" in str(error)
+    else:
+        raise AssertionError("an unknown table was listed")
+
+
+def test_a_hunting_draft_over_a_saved_query_says_what_it_replaces(db_client, db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    assert db_client.put("/api/hunting-queries/process_by_host", json=HUNT).status_code == 201
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("draft_hunting_query", {"document": {**HUNT, "lookback_hours": 48}})],
+        {"reply": "Drafted a change.", "needs_answer": False},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "Look back two days"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    assert "replaces version 1 of the saved query 'process_by_host'" in step["trace"]["calls"][0]["output"]["note"]
+    (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (draft["base_version"], draft["latest_version"], draft["document"]["lookback_hours"]) == (1, 1, 48)

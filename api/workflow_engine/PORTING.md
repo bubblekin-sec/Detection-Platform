@@ -245,7 +245,7 @@ through the host's save route.
 
 ## Agent steps
 
-An agent skill is a skill with `allowed_tools` (at most 10 tool names) and two more limits, both required with tools
+An agent skill is a skill with `allowed_tools` (at most 16 tool names) and two more limits, both required with tools
 and refused without them: `limits.max_turns` (at least 2, at most `Caps.max_turns`) counts model calls, the answer
 included, and `limits.max_step_tokens` limits every turn's input and output tokens together (plus what tools
 record). Both token limits are checked before each turn and cap that turn's reply, but not its input, so the turn
@@ -319,7 +319,9 @@ tools of its own may store their proposals there, writing `Draft` rows itself wi
 `base_version` (the latest version of whatever the draft would replace), so they share the run's draft list and the
 same rule: nothing becomes usable until a person saves it in the host's editor. The source repository's data query
 drafts are the example (`app/workflows/query_drafts.py`, kind `data_query`, tools `list_datasets` and
-`draft_data_query`, opened in its data query editor); a port without data queries has none.
+`draft_data_query`, opened in its data query editor), and so are its hunting query drafts
+(`app/workflows/hunting_drafts.py`, kind `hunting_query`, tools `list_hunting_catalog` and `draft_hunting_query`,
+opened in its hunting query editor); a port without data or hunting queries has none.
 
 `request_tool` refuses, naming every problem at once so the model can correct them in one call: a `name` that is
 registered; a `considered` entry that names no registered tool; a schema outside the skill subset or one pydantic

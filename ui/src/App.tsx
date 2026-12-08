@@ -264,12 +264,14 @@ export function App() {
             key={location.path + location.search}
             name={page.page === 'hunting-query-edit' ? page.name : null}
             from={Number(new URLSearchParams(location.search).get('from')) || null}
+            draft={Number(new URLSearchParams(location.search).get('draft')) || null}
             onSaved={(href, saved) => {
               setNotice({ path: href, notice: saved })
               navigate(href)
             }}
             onCancel={navigate}
             onNavigate={navigate}
+            onRedirect={(href) => navigate(href, { replace: true })}
           />
         )}
         {(page.page === 'data-query-edit' || page.page === 'data-query-new') && (

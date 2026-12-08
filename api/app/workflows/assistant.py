@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
+from app.hunting.saved import latest_hunting_query
+from app.workflows.hunting_drafts import HUNTING_QUERY_DRAFT
 from app.workflows.query_drafts import DATA_QUERY_DRAFT
 from app.workflows.router import WorkflowRunOut, _not_found, queue_version
 from app.workflows.saved_queries import latest_query
@@ -50,8 +52,10 @@ class DraftOut(BaseModel):
 
 
 def _draft_out(session: Session, draft: Draft) -> DraftOut:
-    if draft.kind == DATA_QUERY_DRAFT:  # this host's kind: its versions are saved queries, not definitions
+    if draft.kind == DATA_QUERY_DRAFT:  # this host's kinds: their versions are saved queries, not definitions
         latest = latest_query(session, draft.slug)
+    elif draft.kind == HUNTING_QUERY_DRAFT:
+        latest = latest_hunting_query(session, draft.slug)
     else:
         latest = latest_version(session, draft.kind, draft.slug)
     return DraftOut(id=draft.id, kind=draft.kind, slug=draft.slug, name=draft.name, note=draft.note,

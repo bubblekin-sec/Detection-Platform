@@ -1000,3 +1000,38 @@ Definitions for the report, agreed with decision 10:
   (a new query on a taken name was shown another query's). Invalid text areas and the platform select now get the
   red border inputs had. Tests: the unknown key refused, removed and then saved (the exact document), an untouched
   edit and a typed-then-deleted one offering no save, and XSIAM's inputs removed and saved as none.
+- **7.9.1, the assistant drafts hunting queries** (2026-12-08). Two host tools in `app/workflows/hunting_drafts.py`,
+  for agents (the assistant's): `list_hunting_catalog` (a platform, and up to ten tables or datasets whose columns it
+  wants; without names it lists them all with whether each is in `TELEMETRY_TABLES` and how many columns, so the
+  whole 945-column Defender catalog is never sent at once; the document format, the input rules, what the checks
+  refuse in KQL or XQL, and the saved hunting queries on that platform; an unknown table is refused) and
+  `draft_hunting_query` (`check_saved_hunting_query` with `assistant=True`, so an unknown column is an error, decision
+  22; stores a `hunting_query` draft in `wf_drafts`; its note says nothing is sent until a person saves it in the
+  editor, agents can never call it, repeats any warning, and names the saved version a draft replaces). The drafts
+  API reads a hunting draft's latest version from `hunting_query_versions`. The seeded assistant skill lists both
+  tools and gains a rule: activity in a platform's telemetry is a hunting query; ask which platform when it isn't
+  clear; read the catalog, then the tables' columns; never a table or column from memory; the time window goes in
+  `lookback_hours`; what varies between runs becomes a Defender input; a saved hunting query runs against the live
+  tenant only from a workflow's fixed step and never goes in a skill's `allowed_tools`. That made 11 tools, and the
+  engine allowed a skill 10, so the definition format now allows 16 (`SkillDefinition.allowed_tools`, the generated
+  `skill-v1.schema.json`, `PORTING.md` and the handoff's porting section; existing skills stay valid). On an existing
+  database the seeded skill is not updated by `seed-workflows`: `PUT` it to `/api/skills/assistant`. The UI opens a
+  hunting draft in the hunting query editor (`?draft=`, `DraftBanner`, unsaved from the start, a draft of a query
+  saved since edited over its latest version, a draft of another kind refused), and the assistant page lists it as
+  "Hunting query" with its links. Tests: through the worker with `ScriptedLLM` (the catalog, the columns asked for,
+  an invented column refused, the draft stored and no tool until saved), the catalog's shape on both platforms and
+  an unknown table, a draft over a saved query naming what it replaces, the assistant's tool set, the engine's cap
+  of 16, and the UI's draft row and editor. A real model has not drafted one yet: that is the paid trial, 7.10.
+  From review (no blocking defect; the assistant still can do nothing beyond drafting): the prompt's workflow steps
+  and its tool rule still named only data queries, so a request for a workflow that runs a hunting query could
+  draft both in one reply, and "look up X in Defender" could read as a tool request; both now name hunting queries.
+  The catalog returned every saved hunting query, whole, on each call, and the prompt calls it twice, its output
+  re-sent on every later turn; saved queries now come only with the table list, on both platforms, which also lets
+  the platform be read from what is saved. The prompt says what to do on XSIAM when a value varies (write it into
+  the text; changing it is a new version) and lets the lookback be chosen without asking, as limits are. PORTING.md
+  and the handoff's assistant row name the second host draft kind. A test keeps the catalog's KQL rules in step with
+  the checker's denied words, calls and Defender functions; others refuse a draft under a code tool's or a data
+  query's name, repeat a check's warning in the draft's note, and refuse another query's draft opened under this
+  one's edit address. Left: any agent skill may list the drafting tools, as with `draft_data_query`; a draft still
+  needs a person to save it, but `DraftBanner` always says "from the library assistant" (decision 17's concern, not
+  this increment's).

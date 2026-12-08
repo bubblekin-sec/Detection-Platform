@@ -4,13 +4,16 @@ import {
   ApiError,
   checkHuntingQuery,
   describeError,
+  getDraft,
   getHuntingQuery,
   listHuntingQueryVersions,
   saveHuntingQuery,
+  type Draft,
   type HuntingExplanation as Explanation,
 } from '../api'
 import { huntingQueryHref, setLeaveGuard } from '../routes'
 import { splitError, type Notice } from './definitions'
+import { DraftBanner } from './DraftBanner'
 import { HuntingExplanation } from './HuntingExplanation'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 
@@ -42,6 +45,7 @@ interface Loaded {
   extra: Record<string, unknown> // keys the form has no field for: kept and sent so the server names them, removable
   from: number | null
   latest: number | null
+  draft?: Draft // an assistant draft the form opened with
 }
 
 function toForm(document: Record<string, unknown>): Form {
@@ -62,6 +66,17 @@ async function load(name: string | null, from: number | null): Promise<Loaded> {
   const [found, versions] = await Promise.all([getHuntingQuery(name, from ?? undefined), listHuntingQueryVersions(name)])
   const extra = Object.fromEntries(Object.entries(found.document).filter(([key]) => !KNOWN.includes(key)))
   return { form: toForm(found.document), extra, from: found.version, latest: versions[0]?.version ?? found.version }
+}
+
+/** An assistant draft over the latest version of its query (or none, for a new one). */
+async function loadDraft(name: string | null, id: number): Promise<Loaded> {
+  const draft = await getDraft(id)
+  if (draft.kind !== 'hunting_query' || (name !== null && draft.slug !== name)) {
+    throw new Error(`draft #${id} is the ${draft.kind.replace('_', ' ')} '${draft.slug}', not this hunting query.`)
+  }
+  const base = name === null || draft.latest_version === null ? await load(null, null) : await load(name, null)
+  const extra = Object.fromEntries(Object.entries(draft.document).filter(([key]) => !KNOWN.includes(key)))
+  return { ...base, form: toForm(draft.document), extra, draft }
 }
 
 interface Problem {
@@ -129,15 +144,19 @@ type Check =
 export function HuntingQueryEditor({
   name,
   from,
+  draft = null,
   onSaved,
   onCancel,
   onNavigate,
+  onRedirect = onCancel,
 }: {
   name: string | null // null: a new query, named in the form
   from: number | null
+  draft?: number | null // an assistant draft to open (?draft=)
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
   onNavigate: (href: string) => void
+  onRedirect?: (href: string) => void // replaces this page in the history (a draft of a query saved since)
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -152,20 +171,32 @@ export function HuntingQueryEditor({
   const problemsHeading = useRef<HTMLHeadingElement>(null)
   const label = name ?? 'the new hunting query'
 
+  // The latest callback, without reloading when the parent re-renders.
+  const redirect = useRef(onRedirect)
+  useEffect(() => {
+    redirect.current = onRedirect
+  })
+
   useEffect(() => {
     let current = true
-    load(name, from)
+    ;(draft !== null ? loadDraft(name, draft) : load(name, from))
       .then((result) => {
         if (!current) return
+        if (result.draft && name === null && result.draft.latest_version !== null) {
+          // Saved since the assistant drafted it: edit it over that version instead.
+          redirect.current(`${huntingQueryHref(result.draft.slug)}/edit?draft=${result.draft.id}`)
+          return
+        }
         setLoaded(result)
         setForm(result.form)
         setExtra(result.extra)
       })
-      .catch((error) => current && setLoadError(describeError(error)))
+      .catch((error) =>
+        current && setLoadError(error instanceof Error && !(error instanceof ApiError) ? error.message : describeError(error)))
     return () => {
       current = false
     }
-  }, [name, from])
+  }, [name, from, draft])
 
   // Check the form once typing stops; an answer for an older form is dropped.
   const key = form ? JSON.stringify({ form, extra }) : ''
@@ -196,18 +227,21 @@ export function HuntingQueryEditor({
       ? checked.check
       : { state: 'checking' }
 
-  const dirty = loaded !== null && key !== JSON.stringify({ form: loaded.form, extra: loaded.extra })
+  // A draft is unsaved work from the start; otherwise the edit is, once it differs from what the form opened with.
+  const dirty =
+    loaded !== null && (loaded.draft !== undefined || key !== JSON.stringify({ form: loaded.form, extra: loaded.extra }))
 
   useEffect(() => {
     if (!dirty) return
-    setLeaveGuard(() => window.confirm(`Discard your unsaved edit of ${label}?`))
+    const question = draft !== null ? `Leave without saving draft #${draft}?` : `Discard your unsaved edit of ${label}?`
+    setLeaveGuard(() => window.confirm(question))
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', onUnload)
     return () => {
       setLeaveGuard(null)
       window.removeEventListener('beforeunload', onUnload)
     }
-  }, [dirty, label])
+  }, [dirty, label, draft])
 
   // Focus moves to the problems only after a save is refused, never while the check follows typing.
   useEffect(() => {
@@ -261,7 +295,7 @@ export function HuntingQueryEditor({
     }
   }
 
-  const backHref = name ? huntingQueryHref(name, { version: from }) : '/library'
+  const backHref = draft !== null ? '/library/assistant' : name ? huntingQueryHref(name, { version: from }) : '/library'
   if (loadError) {
     return (
       <article className="page">
@@ -334,9 +368,11 @@ export function HuntingQueryEditor({
         <div>
           <h1>{name ? <>Editing <code>{name}</code></> : 'New hunting query'}</h1>
           <p className="muted small">
-            {name
-              ? `From version ${loaded.from}. Saving makes version ${(existing ?? 0) + 1}; earlier versions never change.`
-              : 'Saving makes version 1 of the name below.'}
+            {loaded.draft
+              ? 'An assistant draft: read below what it sends before you save it.'
+              : name
+                ? `From version ${loaded.from}. Saving makes version ${(existing ?? 0) + 1}; earlier versions never change.`
+                : 'Saving makes version 1 of the name below.'}
           </p>
         </div>
         <div className="coverage-actions">
@@ -349,7 +385,15 @@ export function HuntingQueryEditor({
         </div>
       </header>
       {name !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
-      {fromOlder && (
+      {loaded.draft && (
+        <DraftBanner
+          noun="hunting query"
+          draft={loaded.draft}
+          latest={loaded.latest}
+          versionHref={(version) => huntingQueryHref(loaded.draft!.slug, { version })}
+        />
+      )}
+      {fromOlder && !loaded.draft && (
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>

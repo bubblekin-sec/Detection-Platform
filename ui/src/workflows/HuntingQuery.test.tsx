@@ -3,8 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../App'
-import type { HuntingExplanation, HuntingQueryVersion } from '../api'
+import type { Draft, HuntingExplanation, HuntingQueryVersion } from '../api'
 import { fakeApi } from '../test/fakeApi'
+import { AssistantPage } from './AssistantPage'
 
 afterEach(() => {
   window.history.pushState(null, '', '/')
@@ -280,5 +281,100 @@ describe('Hunting query editor', () => {
     const put = api.calls.find((call) => call.route === 'PUT /api/hunting-queries/new_hunt')!
     expect((put.body as { input_schema: unknown }).input_schema).toEqual({ type: 'object', properties: {} })
     expect((put.body as { platform: string }).platform).toBe('xsiam')
+  })
+})
+
+describe('An assistant draft of a hunting query', () => {
+  const draft = (overrides: Partial<Draft> = {}): Draft => ({
+    id: 7, kind: 'hunting_query', slug: 'new_hunt', name: 'new_hunt', note: 'Process starts on the host an alert names.',
+    author: 'local', run_id: 3, created_at: '2026-12-08T10:00:00Z', base_version: null, latest_version: null,
+    document: { ...document, name: 'new_hunt' }, ...overrides,
+  })
+
+  it('opens a new query from the draft and saves exactly what was drafted', async () => {
+    const api = fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/7': () => ({ status: 200, body: draft() }),
+      'POST /api/hunting-queries/new_hunt/validate': () => ({ status: 200, body: { errors: [], explanation: {
+        ...explanation, latest_version: null, used_by: { workflows: [], skills: [] } } } }),
+      'GET /api/hunting-queries/new_hunt': () => ({ status: 404, body: { detail: 'Not found' } }),
+      'PUT /api/hunting-queries/new_hunt': (sent) => ({ status: 201, body: { ...saved(1), name: 'new_hunt', document: sent } }),
+    })
+    const user = userEvent.setup()
+    open('/library/new/hunting-query?draft=7')
+
+    expect(await screen.findByText(/Draft #7 from the library assistant\. Not saved yet/)).toBeInTheDocument()
+    expect(screen.getByText(/An assistant draft: read below what it sends/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Name')).toHaveValue('new_hunt')
+    expect(screen.getByLabelText('Query (KQL)')).toHaveValue(body)
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(save).toBeEnabled() // a draft is unsaved work from the start
+    await user.click(save)
+
+    const put = api.calls.find((call) => call.route === 'PUT /api/hunting-queries/new_hunt')!
+    expect(put.body).toEqual({ ...document, name: 'new_hunt' })
+  })
+
+  it('edits a query saved since the draft was made over its latest version', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/7': () => ({ status: 200, body: draft({ slug: 'by_host', name: 'by_host', latest_version: 2,
+                                                               document: { ...document, lookback_hours: 48 } }) }),
+      'GET /api/hunting-queries/by_host': () => ({ status: 200, body: saved(2) }),
+      'GET /api/hunting-queries/by_host/versions': () => ({ status: 200, body: versions }),
+      'POST /api/hunting-queries/by_host/validate': () => ({ status: 200, body: { errors: [], explanation } }),
+    })
+    open('/library/new/hunting-query?draft=7')
+
+    expect(await screen.findByRole('heading', { name: 'Editing by_host' })).toBeInTheDocument()
+    expect(window.location.pathname + window.location.search).toBe('/library/hunting-queries/by_host/edit?draft=7')
+    expect(screen.getByText(/This hunting query was new when the draft was made/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Lookback (hours)')).toHaveValue(48)
+  })
+
+  it('is listed under the assistant reply and opens in the hunting query editor', async () => {
+    fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 0, running: 0, orphaned: 0 } }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: { id: 3, status: 'queued', steps: [] } }),
+      'GET /api/workflow-runs/3': () => ({ status: 200, body: {
+        id: 3, workflow: 'assistant', workflow_version: 1, status: 'succeeded', input: {}, queued_at: '2026-12-08T10:00:00Z',
+        started_at: '2026-12-08T10:00:00Z', finished_at: '2026-12-08T10:00:09Z', current_step: 'reply', tokens_used: 9000,
+        token_budget: 60000, error: null, rerun_of: null, skill_versions: {}, started_by: 'local', cancel_requested: false,
+        steps: [{ step_id: 'reply', item_key: '', status: 'succeeded', output: { reply: 'Drafted new_hunt.', needs_answer: false },
+          error: null, tokens_used: 9000, model: 'claude', reused_from: null, started_at: null, finished_at: null, trace: null }],
+      } }),
+      'GET /api/drafts?run_id=3': () => ({ status: 200, body: [draft(), draft({ id: 8, slug: 'by_host', name: 'by_host', base_version: 2, latest_version: 2 })] }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={() => {}} pollMs={5} />)
+
+    await user.type(screen.getByLabelText('Message'), 'What ran on a host?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    const drafts = await screen.findByRole('region', { name: 'Drafts' })
+    expect(within(drafts).getAllByText('Hunting query')).toHaveLength(2)
+    const [created, edited] = within(drafts).getAllByRole('link', { name: 'Open in editor' })
+    expect(created).toHaveAttribute('href', '/library/new/hunting-query?draft=7')
+    expect(edited).toHaveAttribute('href', '/library/hunting-queries/by_host/edit?draft=8')
+    expect(within(drafts).getByRole('link', { name: 'v2' })).toHaveAttribute('href', '/library/hunting-queries/by_host/versions/2')
+  })
+
+  it('refuses a draft of another kind', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/7': () => ({ status: 200, body: draft({ kind: 'data_query', slug: 'recent_rules' }) }),
+    })
+    open('/library/new/hunting-query?draft=7')
+
+    expect(await screen.findByText(/draft #7 is the data query 'recent_rules', not this hunting query/)).toBeInTheDocument()
+  })
+
+  it('refuses a draft of another hunting query opened under this one', async () => {
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: counts }),
+      'GET /api/drafts/7': () => ({ status: 200, body: draft() }), // new_hunt
+    })
+    open('/library/hunting-queries/by_host/edit?draft=7')
+
+    expect(await screen.findByText(/draft #7 is the hunting query 'new_hunt', not this hunting query/)).toBeInTheDocument()
   })
 })

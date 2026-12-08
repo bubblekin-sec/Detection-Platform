@@ -44,6 +44,14 @@ def test_an_agent_skill_must_bound_its_turns_and_tokens_within_the_platform_caps
     ]
 
 
+def test_a_skill_may_list_at_most_sixteen_tools():
+    names = [f"tool_{index}" for index in range(17)]
+
+    assert len(SkillDefinition.model_validate({**AGENT_SKILL, "allowed_tools": names[:16]}).allowed_tools) == 16
+    with pytest.raises(ValueError, match="at most 16 items"):
+        SkillDefinition.model_validate({**AGENT_SKILL, "allowed_tools": names})
+
+
 def test_skills_saved_before_agents_keep_their_stored_form():
     # New limit fields are optional, so an unchanged skill is never saved as a new version.
     assert SkillDefinition.model_validate(BEHAVIOURS_SKILL).document()["limits"] == {"max_output_tokens": 500}

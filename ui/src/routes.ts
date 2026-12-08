@@ -19,8 +19,8 @@ export type Route =
   | { page: 'data-query-edit'; name: string } // ?from=<version> or ?draft=<id>
   | { page: 'data-query-new' } // ?draft=<id>
   | { page: 'hunting-query'; name: string; version: number | null } // ?view=overview|json|history
-  | { page: 'hunting-query-edit'; name: string } // ?from=<version>
-  | { page: 'hunting-query-new' }
+  | { page: 'hunting-query-edit'; name: string } // ?from=<version> or ?draft=<id>
+  | { page: 'hunting-query-new' } // ?draft=<id>
   | { page: 'not-found' }
 
 const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }
