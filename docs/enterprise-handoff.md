@@ -119,6 +119,15 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
   and status codes, whether the API rate-limits with 429, and whether `creation_time` (which the read filters and
   sorts on) and `detection_timestamp` (which the tool reports as `detected_at`) can differ. No status filter is
   offered until XSIAM's status values are known.
+- Running XQL hunting queries on XSIAM (in progress, assistant authoring increment 7.6). The lexical check
+  (`app/hunting/xql_check.py`) and its field catalog (`app/hunting/xql_catalog.py`, `xdr_data` only) are written from
+  memory and from Palo Alto's XSOAR module, not from XQL's reference, and nothing here runs XQL: a query that passes
+  may still be wrong. Run the corpus in `api/tests/fixtures/hunting/xsiam/` on the tenant first: every `accepted/`
+  query should run, and any `refused/` query XSIAM would run is a check to keep only if its reason holds. To check:
+  XQL's comments, quoting and escapes (whether triple-quoted or raw strings exist, and whether `""` inside a string is
+  an escaped quote: the check refuses two strings side by side), whether stage names are case-insensitive, the stage
+  list, whether `dataset` and `union` take a comma list or a name in parentheses, the `xdr_data` field names, and the
+  datasets the enterprise queries (each needs its fields in the catalog).
 - Reading XSIAM correlation rules from a tenant. The `xsiam_detection_rules` workflow tool
   (`XsiamClient.list_detection_rules`) POSTs to `/public_api/v1/correlations/get` with the same key, tested only
   against the fake. The request and the rule properties come from Palo Alto's XSOAR integration (`demisto/content`,

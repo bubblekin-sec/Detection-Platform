@@ -707,4 +707,68 @@ Definitions for the report, agreed with decision 10:
   under several tactics could crowd out the rest; they are deduplicated first. `action` is returned, since a rule
   that writes to a dataset raises no alert. Tests added for both answer shapes, a longer page with a small count, and
   the repeated technique.
-
+- **7.6, XQL hunting queries: the planning pass** (2026-12-08). Palo Alto's XQL reference pages could not be read
+  (Stoplight answers 404, the docs site "Page Not Found"), so the API comes from Palo Alto's own XSOAR module
+  (`demisto/content`, `Packs/ApiModules/Scripts/CoreXQLApiModule/CoreXQLApiModule.py` at commit 1dc52e5,
+  2026-08-27, and its tests), and the XQL grammar from memory and that module's built-in queries: every one of them
+  is a tenant-only check. Settled:
+  - *One call per run.* A run is one `hunting_query_calls` row and one call against `HUNTING_MAX_CALLS_PER_DAY`.
+    Inside it the client sends one signed `POST /public_api/v1/xql/start_xql_query` with
+    `{"request_data": {"query", "timeframe": {"relativeTime": lookback_hours × 3,600,000}}}` (answer
+    `{"reply": "<query id>"}`), then polls `POST /public_api/v1/xql/get_query_results` with
+    `{"request_data": {"query_id", "pending_flag": true, "format": "json"}}` until `SUCCESS` or `FAIL`; `tenants` is
+    never sent. All requests share one deadline of `HUNTING_TIMEOUT_SECONDS`; polls start a second apart and double to
+    at most five, never past the deadline, with the sleep injected so tests never wait. At the deadline the step fails
+    and the call counts, saying the query may still be running on the tenant and using quota (no cancel is known).
+    "Reached max allowed amount of parallel running queries" becomes a message of its own and counts, as a throttled
+    Defender query does.
+  - *Lookback* is sent as `relativeTime`, like Defender's `Timespan`, as XSOAR sends it.
+  - *Row cap.* The text sent is the saved text, right-trimmed, then `| limit N+1` on its own line, with N at most 999
+    for XSIAM: above 1,000 results XSIAM answers with a `stream_id`, which is never read (one that comes back fails
+    the step, asking for fewer rows). `HuntingResult` gains `more`, set when `number_of_results` is larger than the
+    rows returned and folded into `truncated`. Columns come from the rows' keys in first-seen order, typed by the JSON
+    type of the first value that isn't null. A `FAIL` becomes "XSIAM could not run the query: …", cleaned and cut.
+  - *The check* (`xql_check.py`, `check_hunting_xql`) is lexical like `kql_check.py`, with the same result shape, and
+    its stages are an allowlist (`dataset`, `preset`, `filter`, `fields`, `alter`, `comp`, `sort`, `limit`, `dedup`,
+    `join`, `union`, `bin`, `top`, `arrayexpand`, `windowcomp`, `replacenull`). `target` (a write), `call` (a saved
+    query), `config` (`config timeframe` would override the lookback) and `datamodel` are refused anywhere with a
+    reason of their own, any other stage as unknown. Strings are double-quoted on one line, comments `//`; block
+    comments, backticks, single quotes, `\"` and non-ASCII outside a string are refused, so XSIAM and the checks
+    can't disagree about where a string ends. One query, no `;`, starting with `dataset` or `preset`. Fields are
+    lowercase words that are not keywords, functions, qualified names, datasets or the query's own aliases.
+  - *The catalog* (`xql_catalog.py`) is synthetic and unchecked: `xdr_data` only, with `_time`, `_insert_time` and the
+    fields the XSOAR module's built-in queries name. No presets. `TELEMETRY_TABLES` is Defender's, so XSIAM queries get
+    no inventory warning.
+  - *The corpus* is `api/tests/fixtures/hunting/xsiam/{accepted,refused}/*.xql` (`// datasets:`, `// refused:`), apart
+    from the KQL corpus so that `expected/` stays Defender's.
+  - *The fake* gains both XQL endpoints: PENDING on the first poll of a query, then SUCCESS with synthetic `xdr_data`
+    rows inside `relativeTime`, cut by the final `| limit`; markers fail it as Defender's do. Nothing evaluates XQL
+    locally, so a wrong query can pass; the handoff says so. No setting, host, secret, migration or engine change.
+  - *Proposed by default, for the owner to change:* an unknown XSIAM dataset is an error for a person too (decision
+    22), and a developer adds a dataset and its fields to the catalog when the enterprise needs one (XSIAM datasets
+    differ by tenant, each integration adding its own `*_raw`); and "corpus queries with canned results" means the
+    fake answers every query from one synthetic `xdr_data`, with no hand-counted result per corpus query, since
+    nothing local can check one; the hand counts cover the fake's answers, which test the client, the tool and the
+    call log.
+  - Sub-increments: 7.6.1 the check, the catalog and the corpus (the document still refuses `xsiam`, because
+    `text_sent` would still append KQL's `| take`); 7.6.2 the document accepts XSIAM, with `row_limit`, `text_sent`
+    and the explanation; 7.6.3 `XsiamClient.run` (start, polling, deadline, results, `HuntingResult.more`); 7.6.4 the
+    fake's XQL endpoints and synthetic `xdr_data`, run through the worker. Storing XSIAM's query id and `query_cost`
+    on the call row is left out of 7.6.
+- **7.6.1, the XQL check, the catalog and the corpus** (2026-12-08). `app/hunting/xql_check.py` `check_hunting_xql`
+  and `app/hunting/xql_catalog.py` as the planning pass describes; no network, database, setting or document change.
+  A backslash inside a string takes the next character with it and `\"` is refused, so a string ends in the same place
+  whether or not XQL treats backslash as an escape, and Windows paths (`"C:\\Users\\"`) still pass. Stage names and
+  denied words are compared without case. Datasets are listed in the order written. The corpus holds 7 accepted and 31
+  refused queries (`tests/test_hunting_xql_check.py`); the fake's correlation rules 3001 to 3003 pass and 3004 is
+  refused for `cloud_audit_logs`, which the catalog doesn't have.
+  From review (no bypass found under the grammar assumed): if XQL has triple-quoted strings, `"""X"Y"""` read as an
+  empty string and an opening quote, which hid a `| target`; two strings side by side are refused, which removes every
+  such form and costs at most a rare false refusal if XQL escapes a quote by doubling it. A backslash ending a line
+  carried a string onto the next; refused. `dataset = a, b`, `union (name)` and a join subquery that doesn't start with
+  `dataset` or `preset` named a dataset the check didn't read, which left only an unknown-field warning for a person;
+  each is an error. A catalog dataset with no fields yet crashed the check; it reads as one with no fields. An alias
+  hid its word before it was made (`filter bogus = 1 | comp count() as bogus`); it counts only from where it is made.
+  A denied word after `->` is a JSON key, never a stage, and is allowed there. Documented: a field whose name starts
+  with a capital is never reported, and a joined subquery's fields are checked against every dataset the query reads.
+  Cases added to the corpus for each.
