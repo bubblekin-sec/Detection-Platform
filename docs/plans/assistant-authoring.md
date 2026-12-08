@@ -1063,7 +1063,7 @@ Definitions for the report, agreed with decision 10:
   around a saved hunting query. Findings: (1) the platform rule lets saved queries on one platform stand in for an
   answer, so a request with no platform went to Defender without a question; whether that should ask is open. (2)
   A query with no inputs is drafted with `input_schema: {"type": "object", "properties": {}}`, which the checks
-  accept and the editor shows as an empty inputs field; harmless. (3) The Defender drafts project
-  `InitiatingProcess*` columns the synthetic tables leave empty, so the account and parent columns came back blank
-  on the emulator; that is the test data, not the query. The four saved queries and their `trial-*` workflows are
+  accept and the editor shows as an empty inputs field; harmless. (3) Some projected columns the
+  synthetic tables don't fill came back blank on the emulator (`InitiatingProcessCommandLine` in #1 and #2, the
+  `InitiatingProcessAccount*` columns in #3); that is the test data, not the queries. The four saved queries and their `trial-*` workflows are
   left in the development database to look at.
