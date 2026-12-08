@@ -197,10 +197,25 @@ def test_inputs_are_not_available_yet():
     assert check_hunting_query(_document(input_schema={"type": "object", "properties": {}})).query.input_schema
 
 
-def test_xsiam_is_named_as_not_available_yet():
-    assert _errors(_document(platform="xsiam", query="dataset = xdr_data | limit 5")) == [
-        "platform: XSIAM queries can't be checked yet; only 'defender' is available"
-    ]
+def test_an_xsiam_document_is_checked_as_xql():
+    checked = check_hunting_query(_document(platform="xsiam", query="dataset = xdr_data\n| fields agent_hostname"),
+                                  collected=frozenset({"DeviceProcessEvents"}))
+
+    assert (checked.tables, checked.columns, checked.warnings) == (["xdr_data"], ["agent_hostname"], [])
+    stages = ("use one of: alter, arrayexpand, bin, comp, dataset, dedup, fields, filter, join, limit, preset, "
+              "replacenull, sort, top, union, windowcomp")
+    assert _errors(_document(platform="xsiam", query="AlertInfo\n| take 5")) == [
+        "query: the query must start with 'dataset' or 'preset'",
+        f"query: 'alertinfo' is not a stage these checks know; {stages}",
+        f"query: 'take' is not a stage these checks know; {stages}"]
+
+
+def test_an_unknown_xsiam_field_is_a_warning_for_a_person_and_an_error_for_the_assistant():
+    document = _document(platform="xsiam", query="dataset = xdr_data\n| fields agent_hostname, made_up")
+    message = "query: made_up is not a field of xdr_data in the synthetic XSIAM catalog (unchecked); check the name"
+
+    assert check_hunting_query(document).warnings == [message]
+    assert _errors(document, assistant=True) == [message]
 
 
 def test_an_unknown_platform_is_refused():

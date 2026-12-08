@@ -5,11 +5,15 @@ Every query here runs against tests/fakes.py FakeHuntingClient; nothing reaches 
 
 import json
 
+import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app import worker
 from app.hunting.client import HuntingError, HuntingResult
+from app.hunting.xsiam import XsiamClient
+from app.models import HuntingQueryCall
 from app.workflows import build_registry
 from workflow_engine import ToolContext, ToolError
 from tests.fakes import FakeHuntingClient
@@ -386,3 +390,89 @@ def test_a_platform_error_is_cleaned_and_cut(db_client, db_session, test_setting
         _run(_registry(db_session, test_settings, client))
 
     assert str(raised.value).startswith("refused: [2Jzzz") and len(str(raised.value)) == 500
+
+
+# XSIAM (assistant authoring increment 7.6.2): saved and explained like Defender's; the client sends nothing yet.
+
+XSIAM = {
+    "description": "PowerShell with an encoded command, by host.",
+    "platform": "xsiam",
+    "query": 'dataset = xdr_data\n| filter action_process_image_command_line contains "-enc" // encoded\n'
+             "| fields agent_hostname, action_process_image_command_line",
+    "lookback_hours": 24,
+}
+
+
+def test_an_xsiam_query_is_explained_saved_and_listed_as_a_tool(db_client, db_session):
+    checked = db_client.post("/api/hunting-queries/encoded_powershell/validate", json={**XSIAM, "limit": 50})
+
+    assert checked.status_code == 200, checked.json()
+    explanation = checked.json()["explanation"]
+    assert (explanation["platform"], explanation["platform_name"]) == ("xsiam", "Cortex XSIAM")
+    assert explanation["sent"] == XSIAM["query"] + "\n| limit 51"  # after the comment, on a line of its own
+    assert explanation["tables"] == [{"name": "xdr_data", "collected": None}]
+    assert explanation["columns"] == ["action_process_image_command_line", "agent_hostname"]
+    assert explanation["warnings"] == []
+    assert explanation["notices"][0] == (
+        "Runs against the live Cortex XSIAM tenant each time a workflow step calls it, and uses its XQL quota "
+        "(compute units). A query still running when the step's time is up is not cancelled and may go on using it.")
+
+    saved = db_client.put("/api/hunting-queries/encoded_powershell", json=XSIAM)
+    assert saved.status_code == 201, saved.json()
+    tools = {tool["name"]: tool for tool in db_client.get("/api/tools").json()}
+    assert (tools["encoded_powershell"]["for_agents"], tools["encoded_powershell"]["hunting_query_version"]) == (
+        False, 1)
+
+    refused = db_client.put("/api/hunting-queries/encoded_powershell", json={
+        **XSIAM, "query": "dataset = xdr_data\n| target type = dataset copy"})
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["errors"] == ["query: 'target' is not allowed: writes its results to a dataset"]
+
+
+def test_xsiam_rows_are_capped_below_its_stream_threshold_and_only_its_client_is_called(
+        db_client, db_session, monkeypatch, test_settings):
+    db_client.put("/api/hunting-queries/encoded_powershell", json={**XSIAM, "limit": 5000})
+    settings = test_settings.model_copy(update={"hunting_max_rows": 5000})
+    xsiam, defender = FakeHuntingClient(HuntingResult()), FakeHuntingClient(HuntingResult())
+
+    _run(build_registry(sessionmaker(db_session.get_bind()), settings,
+                        hunting={"defender": defender, "xsiam": xsiam}), "encoded_powershell")
+
+    assert (xsiam.calls[0]["query"], defender.calls) == (XSIAM["query"] + "\n| limit 1000", [])
+    monkeypatch.setattr(db_client.app.state, "settings", settings, raising=False)
+    explanation = db_client.post("/api/hunting-queries/encoded_powershell/validate",
+                                 json={**XSIAM, "limit": 5000}).json()["explanation"]
+    assert (explanation["row_cap"], explanation["rows"].startswith("Returns at most 999 rows")) == (999, True)
+    assert explanation["notices"][-1] == (
+        "XQL queries are not sent yet: a step that calls this fails until a release runs XQL, which will send exactly "
+        "the text shown here, without another review.")
+
+
+def test_an_xsiam_query_with_no_xsiam_client_fails_as_not_configured_and_records_nothing(
+        db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/encoded_powershell", json=XSIAM)
+    defender = FakeHuntingClient(HuntingResult())
+    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings, hunting={"defender": defender})
+
+    with pytest.raises(ToolError, match="Hunting is not configured for XSIAM here; nothing was sent"):
+        _run(registry, "encoded_powershell")
+
+    assert defender.calls == []
+    assert db_session.scalars(select(HuntingQueryCall)).all() == []
+
+
+def test_an_xsiam_query_is_recorded_not_sent_until_the_client_runs_xql(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/encoded_powershell", json=XSIAM)
+    seen = []
+    client = XsiamClient(url="https://api-acme.xdr.example", key_id="7", key="k",
+                         http_client=httpx.Client(transport=httpx.MockTransport(seen.append)))
+    registry = build_registry(sessionmaker(db_session.get_bind()), test_settings, hunting={"xsiam": client})
+
+    with pytest.raises(ToolError, match="XQL hunting queries are not built yet; nothing was sent"):
+        _run(registry, "encoded_powershell")
+
+    assert seen == []
+    db_session.expire_all()
+    call = db_session.scalars(select(HuntingQueryCall)).one()
+    assert (call.platform, call.kind, call.query_name, call.status) == (
+        "xsiam", "hunting_query", "encoded_powershell", "not_sent")

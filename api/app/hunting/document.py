@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.hunting.kql_check import check_hunting_kql
+from app.hunting.xql_check import check_hunting_xql
 from app.text import lone_surrogates
 from app.tool_names import NAME_PATTERN
 from workflow_engine import Invalid
@@ -50,9 +51,10 @@ def check_hunting_query(
 ) -> CheckedHuntingQuery:
     """The parsed query with what it reads, or Invalid listing every problem as "path: message".
 
-    A column the catalog doesn't have is a warning for a person, who may know a newer column than the snapshot, and
-    an error for the assistant (`assistant=True`), which is more likely to have invented it. `collected` is the
-    telemetry inventory: a table outside it is a warning.
+    The text is checked as KQL for Defender XDR and as XQL for XSIAM. A column the catalog doesn't have is a warning
+    for a person, who may know a newer column than the catalog, and an error for the assistant (`assistant=True`),
+    which is more likely to have invented it. `collected` is Defender's telemetry inventory: a table outside it is a
+    warning. XSIAM has no inventory here.
     """
     if surrogates := lone_surrogates(document):
         raise Invalid(surrogates)
@@ -66,25 +68,22 @@ def check_hunting_query(
         errors.append(f"lookback_hours: at most {max_lookback_hours} hours")
     if query.input_schema != NO_INPUTS:
         errors.append("input_schema: hunting queries take no inputs yet")
-    if query.platform != "defender":
-        errors.append("platform: XSIAM queries can't be checked yet; only 'defender' is available")
-        raise Invalid(errors)
-
-    kql = check_hunting_kql(query.query)
-    errors.extend(f"query: {problem}" for problem in kql.errors)
-    unknown = [
-        f"query: {column} is not a column of {', '.join(kql.tables)} in the Defender XDR catalog (a 2024 snapshot); "
-        "check the name"
-        for column in kql.unknown_columns
-        if kql.tables
-    ]
+    if query.platform == "xsiam":
+        text = check_hunting_xql(query.query)
+        unknown = [f"query: {column} is not a field of {', '.join(text.tables)} in the synthetic XSIAM catalog "
+                   "(unchecked); check the name" for column in text.unknown_columns if text.tables]
+    else:
+        text = check_hunting_kql(query.query)
+        unknown = [f"query: {column} is not a column of {', '.join(text.tables)} in the Defender XDR catalog "
+                   "(a 2024 snapshot); check the name" for column in text.unknown_columns if text.tables]
+    errors.extend(f"query: {problem}" for problem in text.errors)
     (errors if assistant else warnings).extend(unknown)
-    if collected is not None:
+    if collected is not None and query.platform == "defender":
         warnings.extend(
             f"query: {table} is not in the telemetry inventory (TELEMETRY_TABLES); it may return nothing"
-            for table in kql.tables
+            for table in text.tables
             if table not in collected
         )
     if errors:
         raise Invalid(errors)
-    return CheckedHuntingQuery(query=query, tables=kql.tables, columns=kql.columns, warnings=warnings)
+    return CheckedHuntingQuery(query=query, tables=text.tables, columns=text.columns, warnings=warnings)

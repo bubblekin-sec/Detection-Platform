@@ -772,3 +772,20 @@ Definitions for the report, agreed with decision 10:
   A denied word after `->` is a JSON key, never a stage, and is allowed there. Documented: a field whose name starts
   with a capital is never reported, and a joined subquery's fields are checked against every dataset the query reads.
   Cases added to the corpus for each.
+- **7.6.2, the document accepts XSIAM** (2026-12-08). `check_hunting_query` checks the text as XQL for `xsiam` and as
+  KQL for `defender`; an unknown XSIAM field names "the synthetic XSIAM catalog (unchecked)" and, as for Defender, is a
+  warning for a person and an error for the assistant. The telemetry inventory is Defender's: an XSIAM query gets no
+  inventory warning, and "What saving approves" gives its datasets `collected: null`. `saved.py` holds XSIAM to 999
+  rows (`PLATFORM_MAX_ROWS`) and `text_sent` ends XQL with `| limit N+1` on its own line, KQL still with `| take
+  N+1`. The first notice says an XSIAM query uses the tenant's XQL compute units and that one still running when the
+  step's time is up is not cancelled. A saved XSIAM query is listed as a tool; a step that calls it fails with
+  "XQL hunting queries are not built yet; nothing was sent" and is recorded `not_sent`, until 7.6.3. Tests: the
+  document's two platforms, the unknown-field rule, the validate route's explanation, the save and the tool list, a
+  denied stage refused on save, the 999 cap, and the not-sent call. No UI reads `collected` yet (7.8).
+  From review: an unclosed `(` put the appended `| limit` inside a subquery, leaving the outer query uncapped (or a
+  syntax error that would still use a counted call); `check_hunting_xql` refuses unbalanced parentheses. The
+  explanation's `row_cap` reported `HUNTING_MAX_ROWS` while XSIAM is held to 999; it reports the platform's cap
+  (`platform_row_cap`), the same for Defender. A version saved now starts sending when 7.6.3 ships, without another
+  review, so the explanation says XQL is not sent yet and that the text shown is what will be sent, and 7.6.3 must
+  keep `text_sent` unchanged for XSIAM. Tests added for a registry with both clients (only XSIAM's is called) and for
+  an XSIAM query with no XSIAM client (not configured, nothing recorded).

@@ -83,6 +83,9 @@ def check_hunting_xql(xql: str) -> XqlCheck:
     errors: list[str] = []
     if ";" in code:
         errors.append("';' is not allowed: one query only")
+    if not _balanced(code):
+        errors.append("unbalanced parentheses: close every '(' so the row cap added after the last line applies to "
+                      "the whole query")
     first = re.match(r"\s*([A-Za-z_]\w*)", code)
     if first is None or first.group(1).lower() not in ("dataset", "preset"):
         errors.append("the query must start with 'dataset' or 'preset'")
@@ -171,6 +174,15 @@ def _strip(xql: str) -> tuple[str, str | None]:
             out.append(char)
             index += 1
     return "".join(out), None
+
+
+def _balanced(code: str) -> bool:
+    depth = 0
+    for char in code:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _datasets(code: str) -> list[str]:

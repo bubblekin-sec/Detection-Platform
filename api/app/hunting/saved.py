@@ -25,6 +25,9 @@ from workflow_engine.schemas import model_from_schema
 
 
 MAX_COLUMNS = 50
+# The most rows a platform answers with as rows: above 1,000 results XSIAM answers with a stream, which is never read
+PLATFORM_MAX_ROWS = {"xsiam": 999}
+_CAP_STAGE = {"defender": "take", "xsiam": "limit"}  # the stage that caps rows, by platform
 
 
 def latest_hunting_query(session: Session, name: str) -> HuntingQueryVersion | None:
@@ -89,14 +92,20 @@ def _as_stored(document: Any) -> dict[str, Any] | None:
         return None
 
 
+def platform_row_cap(platform: str, settings: Settings) -> int:
+    """The most rows any query on the platform returns: HUNTING_MAX_ROWS, or less where the platform needs it."""
+    return min(settings.hunting_max_rows, PLATFORM_MAX_ROWS.get(platform, settings.hunting_max_rows))
+
+
 def row_limit(query: HuntingQuery, settings: Settings) -> int:
-    return min(query.limit or settings.hunting_max_rows, settings.hunting_max_rows)
+    cap = platform_row_cap(query.platform, settings)
+    return min(query.limit or cap, cap)
 
 
 def text_sent(query: HuntingQuery, settings: Settings) -> str:
-    """The reviewed text, then the row cap on a line of its own (a query may end in a comment). One row more than
-    the limit is asked for, so the result can say when more matched."""
-    return f"{query.query.rstrip()}\n| take {row_limit(query, settings) + 1}"
+    """The reviewed text, then the row cap on a line of its own (a query may end in a comment): KQL's `take`, XQL's
+    `limit`. One row more than the limit is asked for, so the result can say when more matched."""
+    return f"{query.query.rstrip()}\n| {_CAP_STAGE[query.platform]} {row_limit(query, settings) + 1}"
 
 
 class Column(BaseModel):
