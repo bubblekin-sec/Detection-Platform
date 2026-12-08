@@ -255,6 +255,9 @@ export function DataQueryEditor({
           {draft !== null ? `Draft #${draft} could not be loaded: ` : `Could not load ${label}: `}
           {loadError}
         </p>
+        <button type="button" className="secondary" onClick={() => onCancel(backHref)}>
+          Back
+        </button>
       </article>
     )
   }

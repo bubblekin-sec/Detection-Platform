@@ -1004,7 +1004,7 @@ Definitions for the report, agreed with decision 10:
   for agents (the assistant's): `list_hunting_catalog` (a platform, and up to ten tables or datasets whose columns it
   wants; without names it lists them all with whether each is in `TELEMETRY_TABLES` and how many columns, so the
   whole 945-column Defender catalog is never sent at once; the document format, the input rules, what the checks
-  refuse in KQL or XQL, and the saved hunting queries on that platform; an unknown table is refused) and
+  refuse in KQL or XQL, and the saved hunting queries on both platforms; an unknown table is refused) and
   `draft_hunting_query` (`check_saved_hunting_query` with `assistant=True`, so an unknown column is an error, decision
   22; stores a `hunting_query` draft in `wf_drafts`; its note says nothing is sent until a person saves it in the
   editor, agents can never call it, repeats any warning, and names the saved version a draft replaces). The drafts
@@ -1035,3 +1035,11 @@ Definitions for the report, agreed with decision 10:
   one's edit address. Left: any agent skill may list the drafting tools, as with `draft_data_query`; a draft still
   needs a person to save it, but `DraftBanner` always says "from the library assistant" (decision 17's concern, not
   this increment's).
+  From a second review: whole saved documents (up to about 10,000 characters each) would have pushed the catalog
+  past the engine's 60,000-character tool result cap once a few long queries were saved, refusing every call, the
+  table list and rules included, with no way to narrow it. The catalog now lists saved queries by name, version,
+  platform and a description cut at 200 characters (at most 100, `saved_queries_truncated` beyond), and returns up
+  to three whole documents named in a new `saved` input; the prompt says to ask for one by name before changing it.
+  The document format now states this process's lookback cap and the platform's row cap, so a draft isn't refused
+  for a lookback the assistant couldn't know. A test keeps the XQL rules in step with the checker's refused words.
+  An editor that can't load a draft says "Draft #N could not be loaded" and offers a way back.

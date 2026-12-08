@@ -338,7 +338,8 @@ def test_the_hunting_catalog_lists_tables_columns_on_request_rules_and_saved_que
     assert xsiam.saved_queries == []  # a call for columns stays small
     every = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(platform="xsiam"))
     assert [(query.name, query.platform) for query in every.saved_queries] == [("process_by_host", "defender")]
-    assert "at most 999 are returned" in every.document_format
+    from app.hunting.saved import platform_row_cap
+    assert f"at most {platform_row_cap('xsiam', test_settings):,} are returned" in every.document_format
 
     named = list_hunting_catalog(db_session, test_settings, ListHuntingCatalogInput(saved=["process_by_host"]))
     (document,) = named.saved_documents
@@ -349,9 +350,7 @@ def test_the_hunting_catalog_lists_tables_columns_on_request_rules_and_saved_que
 
 def test_the_hunting_catalog_stays_within_the_engines_result_cap_with_a_large_library(db_client, db_session,
                                                                                        monkeypatch, test_settings):
-    long_query = HUNT["query"] + "
-" + "
-".join(f"// note {n} " + "x" * 60 for n in range(110))
+    long_query = HUNT["query"] + "\n" + "\n".join(f"// note {n} " + "x" * 60 for n in range(100))
     for n in range(8):
         document = {**HUNT, "name": f"process_by_host_{n}", "query": long_query, "description": "d" * 2000}
         assert db_client.put(f"/api/hunting-queries/process_by_host_{n}", json=document).status_code == 201

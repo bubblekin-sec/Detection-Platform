@@ -301,8 +301,12 @@ export function HuntingQueryEditor({
       <article className="page">
         <h1>Editing {label}</h1>
         <p className="banner banner-error" role="alert">
-          Could not load {label}: {loadError}
+          {draft !== null ? `Draft #${draft} could not be loaded: ` : `Could not load ${label}: `}
+          {loadError}
         </p>
+        <button type="button" className="secondary" onClick={() => onCancel(backHref)}>
+          Back
+        </button>
       </article>
     )
   }

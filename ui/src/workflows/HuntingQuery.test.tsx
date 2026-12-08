@@ -366,6 +366,8 @@ describe('An assistant draft of a hunting query', () => {
     open('/library/new/hunting-query?draft=7')
 
     expect(await screen.findByText(/draft #7 is the data query 'recent_rules', not this hunting query/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Draft #7 could not be loaded: /)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
   })
 
   it('refuses a draft of another hunting query opened under this one', async () => {
