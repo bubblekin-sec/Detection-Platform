@@ -40,6 +40,7 @@ function routes(extra: Parameters<typeof fakeApi>[0] = {}) {
     'GET /api/workflows': () => ({ status: 200, body: [workflowSummary] }),
     'GET /api/skills': () => ({ status: 200, body: skills }),
     'GET /api/data-queries': () => ({ status: 200, body: [] }),
+    'GET /api/hunting-queries': () => ({ status: 200, body: [] }),
     'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4) }),
     'GET /api/workflows/article-coverage/versions': () => ({ status: 200, body: versions }),
     'GET /api/workflows/article-coverage/versions/1': () => ({ status: 200, body: version(1) }),

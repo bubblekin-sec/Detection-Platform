@@ -54,6 +54,7 @@ describe('Data queries in the library', () => {
       'GET /api/workflows': () => ({ status: 200, body: [] }),
       'GET /api/skills': () => ({ status: 200, body: [] }),
       'GET /api/data-queries': () => ({ status: 200, body: [{ name: 'recent_rules', hidden_by_built_in_tool: false, description: document.description, dataset: 'detection_rules', latest_version: 2, author: 'local', updated_at: '2026-12-06T10:00:00Z' }] }),
+      'GET /api/hunting-queries': () => ({ status: 200, body: [] }),
       'GET /api/data-queries/recent_rules': () => ({ status: 200, body: saved(2) }),
       'GET /api/data-queries/recent_rules/versions': () => ({ status: 200, body: versions }),
       'POST /api/data-queries/recent_rules/validate': () => ({ status: 200, body: { errors: [], explanation: explanation(2) } }),

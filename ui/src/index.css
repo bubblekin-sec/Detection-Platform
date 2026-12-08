@@ -2487,3 +2487,22 @@ button.add-step-entry:hover {
   display: grid;
   gap: 4px;
 }
+
+/* A hunting query's text sent (assistant authoring 7.8): full width, never wrapped or clamped, so a reviewer reads
+   the exact lines the platform receives; the warnings about it sit right under it. */
+.hunting-explanation .hunting-sent {
+  width: 100%;
+  box-sizing: border-box;
+  white-space: pre;
+  margin-bottom: 12px;
+}
+.hunting-explanation .hunting-warnings p {
+  margin: 0 0 4px;
+}
+.hunting-explanation .hunting-warnings {
+  margin: 0 0 12px;
+}
+.hunting-explanation details > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}

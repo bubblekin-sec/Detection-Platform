@@ -533,6 +533,61 @@ export async function saveDataQuery(name: string, document: Record<string, unkno
   return { saved: payload, created: status === 201 }
 }
 
+// Saved hunting queries (assistant authoring 7.8): KQL or XQL a person approved to run against the live tenant from a
+// workflow's fixed step; never offered to agents.
+
+export type HuntingPlatform = 'defender' | 'xsiam'
+
+export interface HuntingQuerySummary {
+  name: string
+  hidden_by_built_in_tool: boolean
+  description: string
+  platform: HuntingPlatform
+  latest_version: number
+  author: string
+  updated_at: string
+}
+
+export interface HuntingQueryVersion {
+  name: string
+  hidden_by_built_in_tool: boolean
+  version: number
+  author: string
+  created_at: string
+  document: Record<string, unknown>
+}
+
+/** What a hunting query sends, reads and may return, written by the platform from the checked document. */
+export interface HuntingExplanation {
+  platform: HuntingPlatform
+  platform_name: string
+  sent: string // the exact text sent; with inputs, `let <name> = <<name>>;` lines stand for each value's literal
+  inputs: { name: string; type: string; description: string | null; constraints: string; literal: string }[]
+  tables: { name: string; collected: boolean | null }[] // collected: in Defender's telemetry inventory; null for XSIAM
+  columns: string[]
+  warnings: string[] // about this text, as "query: ..."
+  lookback_hours: number
+  limit: number | null
+  row_cap: number
+  rows: string
+  timeout_seconds: number
+  notices: string[] // what running any hunting query means, and whether this one changes its callers' inputs
+  agents_can_call: boolean
+  latest_version: number | null
+  used_by: { workflows: string[]; skills: string[] }
+}
+
+const huntingQueryPath = (name: string) => `/api/hunting-queries/${encodeURIComponent(name)}`
+export const listHuntingQueries = () => request<HuntingQuerySummary[]>('GET', '/api/hunting-queries')
+/** The latest version, or `version`. */
+export const getHuntingQuery = (name: string, version?: number) =>
+  request<HuntingQueryVersion>('GET', `${huntingQueryPath(name)}${version === undefined ? '' : `/versions/${version}`}`)
+export const listHuntingQueryVersions = (name: string) =>
+  request<VersionSummary[]>('GET', `${huntingQueryPath(name)}/versions`)
+/** Check exactly as saving would, without saving or sending: the explanation when valid, 422 with the problems. */
+export const checkHuntingQuery = (name: string, document: Record<string, unknown>) =>
+  request<{ errors: string[]; explanation: HuntingExplanation }>('POST', `${huntingQueryPath(name)}/validate`, document)
+
 export const cancelWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/cancel`)
 export const rerunWorkflowRun = (id: number) => request<WorkflowRun>('POST', `/api/workflow-runs/${id}/rerun`)
 

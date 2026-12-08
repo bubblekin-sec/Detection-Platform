@@ -17,6 +17,7 @@ import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
 import { LibraryPage } from './workflows/LibraryPage'
 import { DataQueryEditor } from './workflows/DataQueryEditor'
 import { DataQueryPage } from './workflows/DataQueryPage'
+import { HuntingQueryPage } from './workflows/HuntingQueryPage'
 
 interface Location {
   path: string
@@ -66,7 +67,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -239,6 +240,16 @@ export function App() {
         )}
         {page.page === 'data-query' && (
           <DataQueryPage
+            key={`${page.name}/${page.version}`}
+            name={page.name}
+            version={page.version}
+            search={location.search}
+            notice={notice?.notice}
+            onNavigate={navigate}
+          />
+        )}
+        {page.page === 'hunting-query' && (
+          <HuntingQueryPage
             key={`${page.name}/${page.version}`}
             name={page.name}
             version={page.version}

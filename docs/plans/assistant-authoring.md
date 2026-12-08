@@ -945,3 +945,27 @@ Definitions for the report, agreed with decision 10:
   list, a tuple or list subclass as the value, a value outside an item enum), the largest scalar schema within the
   budget, and which edits to a list are a change of inputs (an item's length or `maxItems`, not an item's
   description).
+- **7.8, library pages and editor: the design pass** (2026-12-08, `ui-designer` with `design-ui`). A detection engineer
+  decides whether this exact text may run against the live tenant, so a query's overview leads with the text sent
+  (full width, never clamped or wrapped, scrolling sideways in its own block), then the warnings about that text (its
+  `query: ` prefix dropped), then the facts in a fixed order: inputs (and how each value is written), what it reads
+  (a table outside `TELEMETRY_TABLES` tagged in words; none for XSIAM), the time range, rows and timeout, who calls
+  it (only a workflow's fixed step), and the notices about running any hunting query. Platform is words only. The
+  editor (7.8.2) is a form, not JSON: the query is a real multi-line code field (`wrap="off"`, a character count of
+  8,000), scalars are native inputs, the input schema a small JSON field whose errors are placed on a line with
+  `jsonLocate.ts`; errors route to their field by the first segment of the path; unknown keys of a loaded document
+  are kept and sent so the server names them; the data query editor's checking, leave guard and save handling are
+  reused, with "What saving approves" beside the form from 1000 px (the text sent folded there, since the query is on
+  screen). Open for 7.8.2: the inputs-change notice is a sentence in `notices`; an `inputs_changed` flag on the
+  explanation would let the editor put it first without matching its wording.
+- **7.8.1, the library section and the read-only page** (2026-12-08). `api.ts` (`listHuntingQueries`,
+  `getHuntingQuery`, `listHuntingQueryVersions`, `checkHuntingQuery` and the types), `huntingQueryHref` and the route
+  `/library/hunting-queries/:name[/versions/:n]?view=overview|json|history`, a "Hunting queries" table in the library
+  (platform as words, matched by the filter), `HuntingQueryPage.tsx` (built from the data query page: header with the
+  platform, lookback and version, a line saying it runs against the live tenant and agents can't call it, banners for
+  a hidden name and an older version, and a version today's checks refuse) and `HuntingExplanation.tsx`, shared with
+  the editor. No Edit or New yet (7.8.2). Tests in `src/workflows/HuntingQuery.test.tsx`: the library lists both
+  platforms and filters by one; the overview shows the text sent first as a `pre`, the warning without its prefix,
+  the uncollected table, how an input is written and the caller link; a refused older version, its history and
+  JSON; an XSIAM query with no inventory tag and no inputs. Seen in headless Edge at 1280 and 600 px with a saved
+  Defender query taking a string and a list (removed from the development database afterwards).

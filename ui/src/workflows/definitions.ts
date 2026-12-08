@@ -266,3 +266,6 @@ export function parseDefinitionView(kind: 'workflow' | 'skill', search: string):
   const views: readonly { id: string }[] = DEFINITION_VIEWS[kind]
   return views.some((candidate) => candidate.id === view) ? view! : views[0].id
 }
+
+/** Short platform names for lists, where no explanation has been fetched (the server's `_SHORT_NAMES`). */
+export const HUNTING_PLATFORMS: Record<string, string> = { defender: 'Defender XDR', xsiam: 'XSIAM' }

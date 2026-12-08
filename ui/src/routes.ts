@@ -18,6 +18,7 @@ export type Route =
   | { page: 'data-query'; name: string; version: number | null } // ?view=overview|json|history
   | { page: 'data-query-edit'; name: string } // ?from=<version> or ?draft=<id>
   | { page: 'data-query-new' } // ?draft=<id>
+  | { page: 'hunting-query'; name: string; version: number | null } // ?view=overview|json|history
   | { page: 'not-found' }
 
 const KINDS: Record<string, DefinitionKind> = { workflows: 'workflow', skills: 'skill' }
@@ -31,6 +32,12 @@ export function definitionHref(kind: DefinitionKind, slug: string, options: { ve
 /** A saved data query's page: the latest version (or `version`), with its view (`?view=`). */
 export function dataQueryHref(name: string, options: { version?: number | null; view?: string } = {}) {
   const base = `/library/data-queries/${name}${options.version ? `/versions/${options.version}` : ''}`
+  return options.view ? `${base}?view=${options.view}` : base
+}
+
+/** A saved hunting query's page: the latest version (or `version`), with its view (`?view=`). */
+export function huntingQueryHref(name: string, options: { version?: number | null; view?: string } = {}) {
+  const base = `/library/hunting-queries/${name}${options.version ? `/versions/${options.version}` : ''}`
   return options.view ? `${base}?view=${options.view}` : base
 }
 
@@ -59,6 +66,8 @@ export function route(path: string): Route {
     if (edit) return { page: 'data-query-edit', name }
     return { page: 'data-query', name, version: version ? Number(version) : null }
   }
+  const hunting = /^\/library\/hunting-queries\/([a-z][a-z0-9_]{2,62})(?:\/versions\/(\d+))?$/.exec(path)
+  if (hunting) return { page: 'hunting-query', name: hunting[1], version: hunting[2] ? Number(hunting[2]) : null }
   // "new" has its own segment: a definition may be called "new"
   const created = /^\/library\/new\/(workflow|skill)$/.exec(path)
   if (created) return { page: 'definition-new', kind: created[1] as DefinitionKind }
