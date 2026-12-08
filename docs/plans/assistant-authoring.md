@@ -67,6 +67,7 @@ Made by the project owner on 2026-12-06, from the increment 7 planning pass.
 | 28 | `cli seed-demo` writes a synthetic platform dataset into the dev database under `demo-` slugs on inactive sources, from builders shared with the tests. | Manual trials of data queries otherwise depend on whatever the real feeds returned. |
 | 29 | The rule "all outbound HTTP goes through `app/sources/fetch.py`" gains one exception: the security platform clients in `app/hunting/`, built only by their factory and only by the worker. | The fetcher is GET-only, takes user URLs and refuses private addresses; these clients POST with a token to one host fixed in settings. |
 | 30 | What can only be checked with a tenant (API shapes, permissions, quotas, catalog drift, Defender's dialect limits, all of XSIAM) is listed in the handoff, with the query corpus as the first thing to run there. | See decision 19. |
+| 31 | The assistant always asks which platform a hunting query is for when neither the message nor the conversation names one; it never infers it from the platforms of saved queries (owner, 2026-12-08). | In the 7.10 trial a request with no platform went to Defender because both saved queries were Defender; what is saved says little about where a new hunt should run. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -1061,7 +1062,8 @@ Definitions for the report, agreed with decision 10:
   count on the emulator, and every reply said nothing runs until a person saves the draft. Not shown: a refused
   draft repaired by a real model, a list input, a change to a saved query through `saved`, and a workflow drafted
   around a saved hunting query. Findings: (1) the platform rule lets saved queries on one platform stand in for an
-  answer, so a request with no platform went to Defender without a question; whether that should ask is open. (2)
+  answer, so a request with no platform went to Defender without a question. Decided (decision 31): always ask; the
+  seeded skill's rule now says so (`PUT` to `/api/skills/assistant` on an existing database). (2)
   A query with no inputs is drafted with `input_schema: {"type": "object", "properties": {}}`, which the checks
   accept and the editor shows as an empty inputs field; harmless. (3) Some projected columns the
   synthetic tables don't fill came back blank on the emulator (`InitiatingProcessCommandLine` in #1 and #2, the
