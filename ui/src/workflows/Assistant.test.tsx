@@ -419,6 +419,49 @@ describe('Editing an assistant draft', () => {
       'Runs for each new article that passes the priority gate.')
   })
 
+  it('says to save the skills drafted with a workflow first, and links each in a new tab', async () => {
+    const uses = {
+      ...DOCUMENT,
+      steps: [
+        ...DOCUMENT.steps,
+        { id: 'sum', type: 'skill', skill: 'summarise', input: {} },
+        { id: 'each', type: 'for_each', items: '$input.x', steps: [{ id: 'c', type: 'skill', skill: 'classify', input: {} }] },
+        { id: 'rw', type: 'skill', skill: 'reword', input: {} },
+      ],
+    }
+    const skill = (over: Partial<Draft>): Draft => ({
+      ...draft, id: 11, kind: 'skill', slug: 'summarise', name: 'Summarise', document: {}, base_version: null,
+      latest_version: null, ...over,
+    })
+    fakeApi({
+      'GET /api/rules/counts': () => ({ status: 200, body: { pending_review: 0, approved: 0, rejected: 0 } }),
+      'GET /api/drafts/12': () => ({ status: 200, body: { ...draft, document: uses, base_version: null, latest_version: null } }),
+      'GET /api/drafts?run_id=42': () => ({
+        status: 200,
+        body: [
+          skill({ id: 8 }), // superseded by #11 in the same run
+          skill({ id: 9, slug: 'reword', base_version: 1, latest_version: 2 }), // saved since
+          skill({ id: 10, slug: 'unused' }),
+          skill({}),
+          skill({ id: 7, slug: 'classify', base_version: 4, latest_version: 4 }),
+          draft,
+          skill({ id: 13 }), // made after the workflow draft
+        ],
+      }),
+    })
+    window.history.pushState(null, '', '/library/new/workflow?draft=12&view=json')
+    render(<App />)
+
+    const notice = (await screen.findByText('Save its skills first.')).closest('[role="note"]') as HTMLElement
+    const links = within(notice).getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual(['Skill draft #7: classify', 'Skill draft #11: summarise'])
+    expect(links[1]).toHaveAttribute('href', '/library/new/skill?draft=11')
+    expect(links[1]).toHaveAttribute('target', '_blank')
+    const items = within(notice).getAllByRole('listitem')
+    expect(items[0]).toHaveTextContent('a change to version 4: saved before it, this workflow runs version 4')
+    expect(items[1]).toHaveTextContent('a new skill: saving this workflow is refused until it is saved')
+  })
+
   it('says when saving a draft would switch a scheduled workflow off, or keep it as it is', async () => {
     const trigger = { type: 'schedule', daily_at: '06:00', input: {} }
     const latest = { slug: 'title-list', name: 'Title list', version: 3, author: 'local', created_at: '2026-12-04T10:00:00Z',

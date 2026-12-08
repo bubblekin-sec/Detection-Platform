@@ -16,6 +16,7 @@ import { formatNumber, plural } from '../format'
 import { dataQueryHref, definitionHref, followLink, huntingQueryHref } from '../routes'
 import { NoWorker, WorkerBanners } from '../RunSections'
 import { AgentCalls } from './AgentCalls'
+import { draftHref } from './drafts'
 import { duration, isRunActive } from './coverage'
 import { useWorkflowRun } from './useWorkflowRun'
 
@@ -55,22 +56,6 @@ function loadEntries(): Entry[] {
 }
 
 /** Where a draft opens: a tool request's own page, the editor of the saved definition or query it changes, or a new one. */
-function draftHref(draft: Draft): string {
-  if (draft.kind === 'tool_request') return `/library/tool-requests/${draft.id}`
-  if (draft.kind === 'data_query') {
-    return draft.latest_version === null
-      ? `/library/new/data-query?draft=${draft.id}`
-      : `${dataQueryHref(draft.slug)}/edit?draft=${draft.id}`
-  }
-  if (draft.kind === 'hunting_query') {
-    return draft.latest_version === null
-      ? `/library/new/hunting-query?draft=${draft.id}`
-      : `${huntingQueryHref(draft.slug)}/edit?draft=${draft.id}`
-  }
-  return draft.latest_version === null
-    ? `/library/new/${draft.kind}?draft=${draft.id}`
-    : `/library/${draft.kind}s/${draft.slug}/edit?draft=${draft.id}`
-}
 
 /** The earlier messages the model sees, oldest first: exchanges that got a reply, never failed or cancelled ones. */
 function history(entries: Entry[]): AssistantTurn[] {

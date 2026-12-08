@@ -1,4 +1,30 @@
 import type { Draft } from '../api'
+import { draftHref } from './drafts'
+
+/** Says which skill drafts to save before this workflow draft, each opening in a new tab. */
+export function SaveSkillsFirst({ drafts }: { drafts: Draft[] }) {
+  if (drafts.length === 0) return null
+  return (
+    <div className="banner banner-info" role="note">
+      <p className="warning">
+        <strong>Save {drafts.length === 1 ? 'its skill' : 'its skills'} first.</strong> This workflow runs{' '}
+        {drafts.length === 1 ? 'a skill' : 'skills'} the assistant drafted alongside it, not saved yet.
+      </p>
+      <ul>
+        {drafts.map((draft) => (
+          <li key={draft.id}>
+            <a href={draftHref(draft)} target="_blank" rel="noreferrer">
+              Skill draft #{draft.id}: {draft.slug}
+            </a>
+            {draft.base_version === null
+              ? ' (a new skill: saving this workflow is refused until it is saved)'
+              : ` (a change to version ${draft.base_version}: saved before it, this workflow runs version ${draft.base_version})`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 /** What saving an assistant draft does, and whether a version saved since the draft was made would lose its changes. */
 export function DraftBanner({

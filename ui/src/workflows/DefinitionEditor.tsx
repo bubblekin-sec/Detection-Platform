@@ -7,13 +7,15 @@ import {
   getDefinition,
   getDraft,
   listDefinitionVersions,
+  listRunDrafts,
   saveDefinition,
   type DefinitionKind,
   type Draft,
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
 import { DraftApproval } from './DraftApproval'
-import { DraftBanner } from './DraftBanner'
+import { DraftBanner, SaveSkillsFirst } from './DraftBanner'
+import { unsavedSkillDrafts } from './drafts'
 import { GraphBoundary } from './GraphBoundary'
 import { canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
@@ -91,6 +93,7 @@ interface Loaded {
   from: number | null // the version the edit started from
   latest: number | null // the latest version when the editor opened
   draft: Draft | null // `?draft=`: the assistant's draft is in the text, not yet saved
+  skillDrafts: Draft[] // a workflow draft's skills drafted with it in its run and not saved yet
 }
 
 function split(kind: DefinitionKind, document: Record<string, unknown>): { text: string; instructions: string } {
@@ -110,9 +113,15 @@ function split(kind: DefinitionKind, document: Record<string, unknown>): { text:
  * unsaved edit, so Save is the only way it becomes a version and leaving asks first.
  */
 async function loadBase(kind: DefinitionKind, slug: string | null, from: number | null): Promise<Loaded> {
-  if (!slug) return { ...split(kind, TEMPLATES[kind]), from: null, latest: null, draft: null }
+  if (!slug) return { ...split(kind, TEMPLATES[kind]), from: null, latest: null, draft: null, skillDrafts: [] }
   const [found, versions] = await Promise.all([getDefinition(kind, slug, from ?? undefined), listDefinitionVersions(kind, slug)])
-  return { ...split(kind, found.document), from: found.version, latest: versions[0]?.version ?? found.version, draft: null }
+  return {
+    ...split(kind, found.document),
+    from: found.version,
+    latest: versions[0]?.version ?? found.version,
+    draft: null,
+    skillDrafts: [],
+  }
 }
 
 async function loadDraft(kind: DefinitionKind, slug: string | null, id: number): Promise<Loaded> {
@@ -120,7 +129,12 @@ async function loadDraft(kind: DefinitionKind, slug: string | null, id: number):
   if (draft.kind !== kind || (slug !== null && draft.slug !== slug)) {
     throw new Error(`draft #${id} is the ${draft.kind} '${draft.slug}', not this one.`)
   }
-  return { ...(await loadBase(kind, slug, null)), draft }
+  const [base, runDrafts] = await Promise.all([
+    loadBase(kind, slug, null),
+    // Only for the notice to save its skills first; without it, saving still refuses a workflow whose skill isn't saved.
+    kind === 'workflow' && draft.run_id !== null ? listRunDrafts(draft.run_id).catch(() => []) : Promise.resolve([]),
+  ])
+  return { ...base, draft, skillDrafts: unsavedSkillDrafts(draft, runDrafts) }
 }
 export function DefinitionEditor({
   kind,
@@ -511,6 +525,7 @@ export function DefinitionEditor({
       {loaded.draft && (
         <DraftBanner noun={kind} draft={loaded.draft} latest={loaded.latest} versionHref={(version) => definitionHref(kind, loaded.draft!.slug, { version })} />
       )}
+      <SaveSkillsFirst drafts={loaded.skillDrafts} />
       {loaded.draft && (
         <DraftApproval
           kind={kind}

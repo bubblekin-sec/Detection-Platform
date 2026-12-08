@@ -443,3 +443,44 @@ def test_a_hunting_draft_over_a_saved_query_says_what_it_replaces(db_client, db_
     assert "replaces version 1 of the saved query 'process_by_host'" in step["trace"]["calls"][0]["output"]["note"]
     (draft,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
     assert (draft["base_version"], draft["latest_version"], draft["document"]["lookback_hours"]) == (1, 1, 48)
+
+
+def test_a_skill_and_the_workflow_that_uses_it_are_drafted_in_one_exchange_and_saved_skill_first(
+        db_client, db_session, monkeypatch, test_settings):
+    from tests.test_workflow_skills_api import SKILL
+    from workflow_engine.store import Draft
+
+    seed(db_session, test_settings)
+    skill = {**SKILL, "kind": "skill", "slug": "summarise-title"}
+    flow = {**TITLE_WORKFLOW, "slug": "title-summary", "name": "Title summary", "steps": [
+        *TITLE_WORKFLOW["steps"],
+        {"id": "summary", "type": "skill", "skill": "summarise-title", "input": {"text": "$steps.article.output.title"}}]}
+
+    def skill_draft_id() -> int:
+        db_session.expire_all()
+        return db_session.scalar(select(Draft.id).where(Draft.kind == "skill", Draft.slug == "summarise-title"))
+
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("save_draft", {"kind": "skill", "document": skill, "note": "Summarises a title."})],
+        [("save_draft", {"kind": "workflow", "document": flow})],  # without the skill draft: refused
+        lambda: [("save_draft", {"kind": "workflow", "document": flow, "skill_drafts": [skill_draft_id()]})],
+        {"reply": "Drafted summarise-title and title-summary: save the skill first.", "needs_answer": False},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "Summarise an article's title"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    calls = step["trace"]["calls"]
+    assert [call["status"] for call in calls] == ["ok", "error", "ok"]
+    assert "no saved skill 'summarise-title'" in calls[1]["error"]
+    assert f"skill draft #{skill_draft_id()} ('summarise-title')" in calls[2]["output"]["note"]
+    skill_draft, flow_draft = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (skill_draft["kind"], flow_draft["kind"]) == ("skill", "workflow")
+
+    # The workflow can't be saved before its skill; then it can.
+    assert db_client.put("/api/workflows/title-summary", json=flow_draft["document"]).status_code == 422
+    assert db_client.put("/api/skills/summarise-title", json=skill_draft["document"]).status_code == 201
+    assert db_client.put("/api/workflows/title-summary", json=flow_draft["document"]).status_code == 201

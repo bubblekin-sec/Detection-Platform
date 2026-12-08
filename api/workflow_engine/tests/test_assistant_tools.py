@@ -29,8 +29,8 @@ from workflow_engine.assistant_tools import (
 )
 from workflow_engine.registry import ToolContext, ToolError
 from workflow_engine.store import (
-    DefinitionVersion, Run, definition_versions, drafts_for_run, get_draft, latest_version, queue_run, save_skill,
-    save_workflow,
+    DefinitionVersion, Run, definition_versions, drafts_for_run, get_draft, latest_skill, latest_version, queue_run,
+    save_skill, save_workflow,
 )
 from workflow_engine.tests.tools import BEHAVIOURS_SKILL, make_registry, workflow
 from workflow_engine.validation import Caps, validate_skill, validate_workflow
@@ -260,3 +260,84 @@ def test_a_tool_request_needs_a_tool_name_and_bounded_text():
                    {"considered": [{"tool": "greet", "why_not": "x"}] * 11}, {"note": "😀" * 300}):
         with pytest.raises(ValueError):
             ToolRequestInput(**{**LOOKUP, **change})
+
+
+FINDING = workflow({"id": "find", "type": "skill", "skill": "find-behaviours", "input": {"text": "$input.who"}})
+
+
+def test_a_workflow_is_checked_against_the_skill_drafts_it_names_and_says_to_save_them_first(session_factory):
+    ctx = AssistantContext(session_factory, make_registry(), Caps(), "analyst", clock=lambda: NOW)
+    skill = save_draft(ctx, DraftInput(kind="skill", document=BEHAVIOURS_SKILL))
+
+    alone = validate_definition(ctx, DocumentInput(kind="workflow", document=FINDING))
+    assert (alone.valid, alone.errors) == (False, ["steps.0.skill: no saved skill 'find-behaviours'"])
+    assert validate_definition(ctx, DocumentInput(kind="workflow", document=FINDING,
+                                                  skill_drafts=[skill.draft_id])).valid
+
+    saved = save_draft(ctx, DraftInput(kind="workflow", document=FINDING, skill_drafts=[skill.draft_id]))
+    assert f"skill draft #{skill.draft_id} ('find-behaviours')" in saved.note
+    assert "save that first" in saved.note
+    assert counts(session_factory) == (0, 0)  # neither draft is a version
+
+
+def test_a_skill_draft_wins_over_the_saved_skill_of_the_same_slug(session_factory):
+    with session_factory() as session:
+        save_skill(session, validate_skill(BEHAVIOURS_SKILL), "someone", NOW)
+    ctx = context(session_factory)
+    changed = {**BEHAVIOURS_SKILL, "input_schema": {"type": "object", "properties": {"words": {"type": "string"}},
+                                                    "required": ["words"]}}
+    skill = save_draft(ctx, DraftInput(kind="skill", document=changed))
+    uses_words = workflow({"id": "find", "type": "skill", "skill": "find-behaviours", "input": {"words": "$input.who"}})
+
+    assert not validate_definition(ctx, DocumentInput(kind="workflow", document=uses_words)).valid
+    assert validate_definition(ctx, DocumentInput(kind="workflow", document=uses_words,
+                                                  skill_drafts=[skill.draft_id])).valid
+    unused = save_draft(ctx, DraftInput(kind="workflow", document=GREETING, skill_drafts=[skill.draft_id]))
+    assert "skill draft" not in unused.note  # it names only the drafts the workflow uses
+
+
+def test_a_workflow_drafted_against_a_changed_skill_says_it_runs_the_saved_version_until_that_is_saved(session_factory):
+    with session_factory() as session:
+        save_skill(session, validate_skill(BEHAVIOURS_SKILL), "someone", NOW)
+    ctx = context(session_factory)
+    skill = save_draft(ctx, DraftInput(kind="skill", document={**BEHAVIOURS_SKILL, "instructions": "List them all."}))
+
+    saved = save_draft(ctx, DraftInput(kind="workflow", document=FINDING, skill_drafts=[skill.draft_id]))
+    assert "a change to saved version 1" in saved.note and "runs with version 1" in saved.note
+    assert "refused" not in saved.note
+    with session_factory() as session:  # as the note says: the workflow saves against the saved skill
+        save_workflow(session, validate_workflow(FINDING, make_registry(), Caps(),
+                                                 skills=lambda slug: latest_skill(session, slug)), "someone", NOW)
+
+
+def test_a_stored_skill_draft_that_no_longer_parses_is_a_problem_not_a_crash(session_factory):
+    ctx = context(session_factory)
+    draft_id = save_draft(ctx, DraftInput(kind="skill", document=BEHAVIOURS_SKILL)).draft_id
+    with session_factory() as session:
+        stored = get_draft(session, draft_id)
+        stored.document = {**stored.document, "model_tier": "enormous"}
+        session.commit()
+
+    (problem,) = validate_definition(ctx, DocumentInput(kind="workflow", document=FINDING, skill_drafts=[draft_id])).errors
+    assert problem.startswith(f"skill_drafts: draft #{draft_id} no longer validates (")
+
+
+def test_skill_drafts_must_be_this_authors_skill_drafts_one_per_slug_and_only_for_a_workflow(session_factory):
+    ctx = context(session_factory)
+    other = AssistantContext(session_factory, make_registry(), Caps(), "someone-else")
+    mine = save_draft(ctx, DraftInput(kind="skill", document=BEHAVIOURS_SKILL)).draft_id
+    again = save_draft(ctx, DraftInput(kind="skill", document=BEHAVIOURS_SKILL)).draft_id
+    theirs = save_draft(other, DraftInput(kind="skill", document=BEHAVIOURS_SKILL)).draft_id
+    flow = save_draft(ctx, DraftInput(kind="workflow", document=GREETING)).draft_id
+
+    def errors(kind, document, ids):
+        return validate_definition(ctx, DocumentInput(kind=kind, document=document, skill_drafts=ids)).errors
+
+    assert errors("workflow", FINDING, [999]) == ["skill_drafts: no draft #999"]
+    assert errors("workflow", FINDING, [flow]) == [f"skill_drafts: draft #{flow} is a workflow, not a skill"]
+    assert errors("workflow", FINDING, [theirs]) == [f"skill_drafts: draft #{theirs} was not drafted for analyst"]
+    assert errors("workflow", FINDING, [mine, again]) == [
+        f"skill_drafts: drafts #{mine} and #{again} are both the skill 'find-behaviours'; name one"]
+    assert errors("skill", BEHAVIOURS_SKILL, [mine]) == ["skill_drafts: only a workflow is checked against skill drafts"]
+    with pytest.raises(ToolError, match="Not saved; fix these and call save_draft again: skill_drafts: no draft #999"):
+        save_draft(ctx, DraftInput(kind="workflow", document=FINDING, skill_drafts=[999]))

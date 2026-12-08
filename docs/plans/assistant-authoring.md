@@ -1,7 +1,7 @@
 # Plan: Developing skills and tools through the library assistant
 
 Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
-2026-12-04; see their notes. Increment 4 is optional and not built. Increment 5 (the `article_stats` tool and the
+2026-12-04; see their notes. Increment 4 (a skill and its workflow in one exchange) was built on 2026-12-08. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
 2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
@@ -281,6 +281,36 @@ Definitions for the report, agreed with decision 10:
   this is the first thing to revisit: the smallest step is listing a run's requests on its run page.
 - **Existing databases** need the new skill document `PUT` to `/api/skills/assistant`.
 - **Not yet shown:** `request_tool` with a real model, and the page in a browser.
+
+## Increment 4 notes
+
+- **Built** (2026-12-08, at the owner's request). `validate_definition` and `save_draft` take `skill_drafts`: at most
+  five ids of skill drafts made for the same author, one per slug, checked first when a workflow's step names a skill
+  (`assistant_tools._skill_drafts`); a skill document refuses the field, and a missing id, a draft of another kind or
+  author, or two drafts of one slug is a `skill_drafts:` error, so the model fixes it like any other. A draft wins
+  over the saved skill of its slug, so a changed skill and the workflow it fits come together too. The workflow
+  draft's output note names each skill draft the workflow uses (found by recording which lookups a draft answered)
+  and says to save it first. Nothing is stored about the link: saving the workflow checks it against the saved skills
+  as always, so one that needs a new skill is refused until the skill is saved (one drafted against a changed skill
+  saves and runs the saved version), and a skill edited before saving can still refuse it. The
+  seeded assistant prompt's step 3 says to draft the skill, then the workflow with `skill_drafts`, and to tell the
+  engineer to save the skill first (data and hunting queries still take an exchange each, since a workflow names them
+  as tools). The UI: a workflow draft whose run also drafted a skill it runs, not saved since, shows "Save its skill
+  first" with a link to each skill draft in a new tab (`SaveSkillsFirst` in `DraftBanner.tsx`, the logic in
+  `drafts.ts`, which now also holds `draftHref`); if the run's drafts can't be read the notice is left out, since
+  saving refuses the workflow anyway. The notice is read when the editor opens, so it stays after the skill is
+  saved in the other tab until the page is reloaded. `ScriptedLLM` turns may be functions, for an argument known only
+  when the turn comes (a draft's id). Tests: the engine (checked against drafts, a draft over a saved skill, unused
+  drafts left out of the note, each refusal), the API through the worker (refused without the skill draft, drafted
+  with it, the workflow's `PUT` refused until the skill's is made), and the editor's notice. PORTING.md "Assistant
+  tools" and the handoff's assistant row updated. On an existing database the seeded skill is not updated by
+  `seed-workflows`: `PUT` it to `/api/skills/assistant`. Not tried with a real model.
+  From review: a draft that changes a saved skill does not hold the workflow back (it saves against the saved
+  version and runs it), so the note and the editor's notice say "refused" only for a new skill and otherwise that
+  the workflow runs the saved version; step 1 of the prompt still said a workflow may use only saved skills; the
+  notice links, per skill, only the run's last draft made before the workflow draft (an earlier, superseded draft of
+  the same skill is left out); and a stored skill draft that no longer parses is a `skill_drafts:` error, not a
+  crash.
 
 ## Increment 5 notes
 

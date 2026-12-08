@@ -28,12 +28,12 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from workflow_engine.definitions import fits_nvarchar
+from workflow_engine.definitions import SkillDefinition, fits_nvarchar
 from workflow_engine.generate import json_schema
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
 from workflow_engine.schemas import check_schema, model_from_schema
 from workflow_engine.store import (
-    TOOL_REQUEST, Definition, add_draft, add_tool_request, definition_version, latest_skill, latest_version,
+    TOOL_REQUEST, Definition, add_draft, add_tool_request, definition_version, get_draft, latest_skill, latest_version,
 )
 from workflow_engine.validation import Caps, Invalid, pydantic_errors, validate_skill, validate_workflow
 
@@ -100,9 +100,15 @@ class SchemaOutput(BaseModel):
     json_schema: dict[str, Any] = Field(description="The JSON Schema every saved document of this kind must match.")
 
 
+MAX_SKILL_DRAFTS = 5
+
+
 class DocumentInput(BaseModel):
     kind: Kind
     document: dict[str, Any] = Field(description="A whole workflow or skill document, as the JSON Schema describes it.")
+    skill_drafts: list[int] = Field(default_factory=list, max_length=MAX_SKILL_DRAFTS, description=(
+        "For a workflow only: ids of skill drafts you saved (save_draft) to check it against, in place of the saved "
+        "skill of the same slug or where none is saved yet. A person must save those skills before the workflow."))
 
 
 class ValidationOutput(BaseModel):
@@ -204,7 +210,7 @@ def validate_definition(context: AssistantContext, given: DocumentInput) -> Vali
     """The same checks as saving through the library: unknown tools and skills, wiring, types and platform caps."""
     try:
         with context.session_factory() as session:
-            _validated(session, context, given)
+            _validated(session, context, given, used={})
     except Invalid as invalid:
         return ValidationOutput(valid=False, errors=invalid.errors)
     return ValidationOutput(valid=True, errors=[])
@@ -214,15 +220,27 @@ def save_draft(context: AssistantContext, given: DraftInput) -> DraftOutput:
     """Store a valid document as a draft for a person to open in the editor. Refuses an invalid one with every
     problem, so the model can correct it and call again. Never saves a version and never runs anything."""
     with context.session_factory() as session:
+        used: dict[str, int] = {}
         try:
-            definition = _validated(session, context, given)
+            definition = _validated(session, context, given, used)
         except Invalid as invalid:
             raise ToolError("Not saved; fix these and call save_draft again: " + "; ".join(invalid.errors)) from None
         draft = add_draft(session, definition, context.author, context.clock(), note=given.note.strip(),
                           run_id=context.run_id)
+        first = "".join(_save_first(session, slug, draft_id)
+                        for slug, draft_id in sorted(used.items(), key=lambda item: item[1]))
         return DraftOutput(draft_id=draft.id, kind=given.kind, slug=definition.slug,
                            note="Saved as a draft. It is not a version and cannot run until a person opens it in the "
-                                "editor and saves it.")
+                                "editor and saves it." + first)
+
+
+def _save_first(session: Session, slug: str, draft_id: int) -> str:
+    saved = latest_version(session, "skill", slug)
+    if saved is None:
+        return (f" It uses skill draft #{draft_id} ('{slug}'), a new skill: a person must open and save that first, or "
+                "saving this workflow is refused.")
+    return (f" It uses skill draft #{draft_id} ('{slug}'), a change to saved version {saved.version}: a person must "
+            f"open and save that first, or this workflow saves and runs with version {saved.version}.")
 
 
 MAX_REQUEST_CHARS = 20_000  # a specification, not a document store
@@ -269,11 +287,48 @@ def request_tool(context: AssistantContext, given: ToolRequestInput) -> ToolRequ
                                       "register it, and until then no workflow or skill can use this name.")
 
 
-def _validated(session: Session, context: AssistantContext, given: DocumentInput):
+def _validated(session: Session, context: AssistantContext, given: DocumentInput, used: dict[str, int]):
+    """Validate as saving would. A workflow's skills come from the named skill drafts first, then the saved skills;
+    `used` collects the slug and id of each draft the workflow uses."""
     if given.kind == "skill":
+        if given.skill_drafts:
+            raise Invalid(["skill_drafts: only a workflow is checked against skill drafts"])
         return validate_skill(given.document, context.caps, context.registry)
-    return validate_workflow(given.document, context.registry, context.caps,
-                             skills=lambda slug: latest_skill(session, slug))
+    drafted = _skill_drafts(session, context, given.skill_drafts)
+
+    def skill(slug: str) -> SkillDefinition | None:
+        if slug in drafted:
+            used[slug] = drafted[slug][0]
+            return drafted[slug][1]
+        return latest_skill(session, slug)
+
+    return validate_workflow(given.document, context.registry, context.caps, skills=skill)
+
+
+def _skill_drafts(session: Session, context: AssistantContext, ids: list[int]) -> dict[str, tuple[int, SkillDefinition]]:
+    """The named skill drafts by slug; only skill drafts saved for this author, one per slug."""
+    found: dict[str, tuple[int, SkillDefinition]] = {}
+    problems = []
+    for draft_id in dict.fromkeys(ids):
+        draft = get_draft(session, draft_id)
+        if draft is None:
+            problems.append(f"skill_drafts: no draft #{draft_id}")
+        elif draft.kind != "skill":
+            problems.append(f"skill_drafts: draft #{draft_id} is a {draft.kind.replace('_', ' ')}, not a skill")
+        elif draft.author != context.author:
+            problems.append(f"skill_drafts: draft #{draft_id} was not drafted for {context.author}")
+        elif draft.slug in found:
+            problems.append(f"skill_drafts: drafts #{found[draft.slug][0]} and #{draft_id} are both the skill "
+                            f"'{draft.slug}'; name one")
+        else:
+            try:
+                found[draft.slug] = (draft_id, SkillDefinition.model_validate(draft.document))
+            except ValidationError as error:
+                problems.extend(f"skill_drafts: draft #{draft_id} no longer validates ({problem}); draft the skill again"
+                                for problem in pydantic_errors(error))
+    if problems:
+        raise Invalid(problems)
+    return found
 
 
 @dataclass(frozen=True)
@@ -296,10 +351,12 @@ ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
     AssistantTool("get_definition_schema", "The JSON Schema of workflow or skill documents.", KindInput, SchemaOutput,
                   get_definition_schema),
     AssistantTool("validate_definition", "Check a whole workflow or skill document as saving would; returns every "
-                  "problem as \"field.path: message\".", DocumentInput, ValidationOutput, validate_definition),
+                  "problem as \"field.path: message\". A workflow may be checked against skill drafts you saved "
+                  "(skill_drafts).", DocumentInput, ValidationOutput, validate_definition),
     AssistantTool("save_draft", "Save a valid workflow or skill document as a draft for a person to review and save "
                   "in the editor. It does not create a version or run anything; an invalid document is refused with "
-                  "its problems.", DraftInput, DraftOutput, save_draft),
+                  "its problems. A workflow that uses a skill you drafted names that draft in skill_drafts, and the "
+                  "person must save the skill first.", DraftInput, DraftOutput, save_draft),
     AssistantTool("request_tool", "File a request for a tool that is not registered: its name, purpose, input and "
                   "output JSON Schemas, one example and what it must reach. A developer builds it later; nothing is "
                   "registered now and no workflow can use the name until then. A registered name or a spec that does "

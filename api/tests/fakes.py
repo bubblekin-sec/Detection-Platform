@@ -44,7 +44,8 @@ class ScriptedLLM:
         self.tool_turns: list = []  # replies to complete_with_tools, in order
 
     def queue_tool_turns(self, *turns) -> None:
-        """Each turn: a list of (tool name, arguments) the model calls, a dict answer, or an exception to raise."""
+        """Each turn: a list of (tool name, arguments) the model calls, a dict answer, an exception to raise, or a
+        function returning one of those when the turn comes (for arguments known only then, such as a draft's id)."""
         self.tool_turns.extend(turns)
 
     def complete_with_tools(self, *, model, system, user, history, tools, schema, final=False, effort=None,
@@ -56,6 +57,8 @@ class ScriptedLLM:
         if not self.tool_turns:
             raise AssertionError("ScriptedLLM has no queued tool turn")
         reply = self.tool_turns.pop(0)
+        if callable(reply) and not isinstance(reply, BaseException):
+            reply = reply()
         if isinstance(reply, BaseException):
             raise reply
         usage = LLMUsage(input_tokens=1000, output_tokens=100, cache_read_tokens=0)

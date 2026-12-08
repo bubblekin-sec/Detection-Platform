@@ -292,16 +292,25 @@ functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel
 | `list_definitions` | Saved workflows or skills: slug, name, description, latest version |
 | `get_definition` | One saved document, the latest version or a given one |
 | `get_definition_schema` | The JSON Schema of workflow or skill documents (as in `schema/`) |
-| `validate_definition` | The same checks as saving: `{valid, errors: ["field.path: message"]}` |
-| `save_draft` | Stores a valid document in `wf_drafts`; refuses an invalid one with every problem (a `ToolError`) |
+| `validate_definition` | The same checks as saving: `{valid, errors: ["field.path: message"]}`; a workflow may name `skill_drafts` to be checked against |
+| `save_draft` | Stores a valid document in `wf_drafts`; refuses an invalid one with every problem (a `ToolError`); takes `skill_drafts` as `validate_definition` does |
 | `request_tool` | Stores the specification of a tool nobody has registered in `wf_drafts` (`kind` `tool_request`), for a developer to build; refuses a registered name, schemas outside the skill subset, and an example that does not match them |
 
 None of them queues, runs, cancels or saves a version (a test reads the module's source to keep it so). A draft is never
 runnable and never one of the library's versions: a person opens it in the host's editor and saving it there, through
 the host's normal save (`save_workflow` / `save_skill`), creates the version. `wf_drafts.base_version` is the latest
 saved version when the draft was made (NULL: new); a later version means saving the draft would drop that version's
-changes, so the editor should say so. A workflow draft is validated against saved skills only, so a workflow that needs
-a new skill takes two drafts, the skill saved first.
+changes, so the editor should say so. A workflow that needs a new or changed skill takes two drafts, which the assistant
+can make in one exchange: `validate_definition` and `save_draft` take `skill_drafts`, at most five ids of skill drafts
+made for the same `author`, one per slug, and look a workflow's skills up in them before the saved skills (a skill's
+document refuses the field; a draft of another kind or author, or two of one slug, is a `skill_drafts:` error). The
+workflow draft's output note names each skill draft it uses and says to save that first: a new skill holds the
+workflow back (its save is refused until then), a changed one does not (the workflow saves and runs the saved
+version), and the note says which. Nothing records the link in
+`wf_drafts`: the person saves the skill draft, then the workflow draft, whose save checks it against the saved skills
+as always, so a skill edited before saving can still refuse the workflow. A host's editor can find the skill drafts
+a workflow draft depends on among its run's drafts (`drafts_for_run`): a skill draft whose slug a step uses and that
+no saved version has replaced since.
 
 A tool is code, so the assistant cannot draft one. When a request needs a tool that is not registered,
 `request_tool` files a specification instead: a `wf_drafts` row with `kind` `tool_request`, the tool's name in `slug`
