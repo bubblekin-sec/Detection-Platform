@@ -7,8 +7,9 @@ and "done" needs its first run (see its notes). Increment 6 (data query tools th
 2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
 built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
-the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and is built
-in the order of its sub-increments.
+the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and built
+in the order of its sub-increments; 7.10 (the paid trial) ran on 2026-12-08, see its notes. Increment 8 is not
+agreed.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -1043,3 +1044,26 @@ Definitions for the report, agreed with decision 10:
   The document format now states this process's lookback cap and the platform's row cap, so a draft isn't refused
   for a lookback the assistant couldn't know. A test keeps the XQL rules in step with the checker's refused words.
   An editor that can't load a draft says "Draft #N could not be loaded" and offers a way back.
+- **7.10, the paid trial** (2026-12-08, decision 27). A real model (the configured `claude-*` default) through the
+  compose API rebuilt from b563fa9, the `assistant` skill `PUT` as version 2 (11 tools), and a local worker pointed
+  at the fake security API with the Kusto emulator behind it. Four messages, 152,289 tokens in all, 18 to 21 s each.
+  Each draft was saved unchanged as a reviewer would (`PUT` of the draft's document), wrapped in a one-step manual
+  workflow, and run by the worker through the Defender or XSIAM client:
+
+  | # | Message | Outcome | Run against a hand count | Tokens |
+  | --- | --- | --- | --- | --- |
+  | 1 | Defender: PowerShell or pwsh started with `-enc`/`-EncodedCommand` in 7 days; time, device, account, command line, parent | `powershell_encoded_command`, valid first time: `FileName in~`, a case-insensitive `matches regex` on `[-/]enc[a-z]*`, `lookback_hours` 168; the reply names what the regex misses (`-e`, `-ec`, renamed binaries) | 2 rows, as counted | 42,106 |
+  | 2 | Defender: every process on the device an alert names, two days before; the device differs each time | `device_process_history`, valid first time, a required `device_name` string input (`maxLength` 255) used as `DeviceName =~ device_name`; the reply says the lookback counts back from the run, not the alert | `WS-FIN-07`: 2 rows; `ws-hr-11`: 0 (its start is at 50 h), as counted | 42,085 |
+  | 3 | Outbound connections to port 4444 in 3 days, host, remote IP, who was logged on (no platform named) | No question: it chose Defender because both saved hunting queries are Defender, and said so; `outbound_port_4444_connections`, valid first time; "who was logged on" read as the connecting process's account, stated | 1 row, as counted (the other two are at 98 and 99 h) | 41,783 |
+  | 4 | Follow-up: the same hunt on XSIAM | `outbound_port_4444_connections_xsiam`, valid XQL first time (`event_type = ENUM.NETWORK and action_remote_port = 4444`), the port written into the text and the reply says changing it is a new version; one catalog call, for `xdr_data`'s fields only | The fake evaluates no XQL: 9 rows (every event in 72 h) where a tenant should return 1. The plumbing ran; the XQL's correctness is unproven, as the handoff says | 26,315 |
+
+  Every draft passed the checks on its first `draft_hunting_query` call, every Defender result matched its hand
+  count on the emulator, and every reply said nothing runs until a person saves the draft. Not shown: a refused
+  draft repaired by a real model, a list input, a change to a saved query through `saved`, and a workflow drafted
+  around a saved hunting query. Findings: (1) the platform rule lets saved queries on one platform stand in for an
+  answer, so a request with no platform went to Defender without a question; whether that should ask is open. (2)
+  A query with no inputs is drafted with `input_schema: {"type": "object", "properties": {}}`, which the checks
+  accept and the editor shows as an empty inputs field; harmless. (3) The Defender drafts project
+  `InitiatingProcess*` columns the synthetic tables leave empty, so the account and parent columns came back blank
+  on the emulator; that is the test data, not the query. The four saved queries and their `trial-*` workflows are
+  left in the development database to look at.
