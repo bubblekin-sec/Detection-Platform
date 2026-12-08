@@ -5,22 +5,29 @@ reaches a network."""
 
 import hashlib
 import json
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from app import worker
 from app.hunting.client import HuntingError, HuntingResult
 from app.hunting.xsiam import XsiamClient
 from app.models import HuntingQueryCall
 from app.workflows import build_registry
+from stand_ins import security_api
+from stand_ins.security_api import app as fake_security_api
 from tests.fakes import FakeHuntingClient
 from tests.test_hunting_queries import XSIAM, _run
+from tests.test_workflows_api import run_worker_once
 from workflow_engine import ToolError
 
 KEY = "xsiam-key-value"
 QUERY = "dataset = xdr_data\n| fields agent_hostname\n| limit 201"
+CORPUS = Path(__file__).parent / "fixtures" / "hunting" / "xsiam"
 
 
 class Clock:
@@ -223,3 +230,122 @@ def test_the_platform_counting_more_makes_the_output_truncated(db_client, db_ses
     output = _run(registry, "encoded_powershell")
 
     assert (output["row_count"], output["truncated"]) == (1, True)
+
+
+# The fake security API's XQL endpoints (assistant authoring increment 7.6.4). Counted by hand from
+# stand_ins/xsiam_events.py: ten events 1, 2, 3, 5, 8, 12, 20, 30, 50 and 100 hours before its clock, newest first;
+# the first three on ws-fin-07.
+
+def _fake(key=security_api.XSIAM_KEY) -> tuple[XsiamClient, Clock]:
+    clock = Clock()
+    return XsiamClient(url="http://security-api:8100", key_id=security_api.XSIAM_KEY_ID, key=key,
+                       http_client=TestClient(fake_security_api), clock=clock, sleep=clock.sleep), clock
+
+
+@pytest.mark.parametrize(("hours", "limit", "hosts", "more"), [
+    (24, 201, ["ws-fin-07"] * 3 + ["srv-app-02", "ws-hr-11", "ws-hr-11", "srv-app-02"], False),
+    (4, 201, ["ws-fin-07"] * 3, False),
+    (200, 2, ["ws-fin-07", "ws-fin-07"], False),
+])
+def test_the_fake_answers_xql_as_counted_by_hand(hours, limit, hosts, more):
+    client, clock = _fake()
+
+    result = client.run(f"dataset = xdr_data // all of it\n| limit {limit}", lookback_hours=hours, timeout_seconds=60)
+
+    assert [row["agent_hostname"] for row in result.rows] == hosts
+    assert (result.more, clock.slept) == (more, [1.0])  # one PENDING first
+    assert result.columns[0] == {"name": "_time", "type": "number"}
+
+
+@pytest.mark.parametrize(("query", "message"), [
+    ("dataset = xdr_data // fake: refuse", "XSIAM could not run the query: fake: ERR_XQL_SYNTAX; "
+                                           "validation_message: Syntax error at 'fake' (fake)"),
+    ("dataset = okta_sso_raw", "XSIAM could not run the query: Dataset okta_sso_raw does not exist (the fake knows "
+                               "xdr_data)"),
+    ("dataset = xdr_data // fake: throttle", "XSIAM is throttling XQL queries (HTTP 429); try again in 30 s."),
+    ("dataset = xdr_data // fake: parallel", "XSIAM is already running as many queries as it allows (HTTP 500); "
+                                             "try again later."),
+    ("dataset = xdr_data // fake: slow", "XSIAM had not finished the query after 60 s (HUNTING_TIMEOUT_SECONDS). It "
+                                         "may still be running on the tenant and using its quota; no cancel is sent."),
+])
+def test_the_fakes_markers_fail_a_query_as_xsiam_would(query, message):
+    client, _ = _fake()
+
+    with pytest.raises(HuntingError) as raised:
+        client.run(query, lookback_hours=24, timeout_seconds=60)
+
+    assert str(raised.value) == message
+
+
+def test_the_fake_refuses_a_wrong_key_and_a_body_it_does_not_understand():
+    client, _ = _fake(key="wrong")
+    with pytest.raises(HuntingError, match="refused the API key .HTTP 401."):
+        client.run("dataset = xdr_data", lookback_hours=1, timeout_seconds=60)
+
+    signed, _ = _fake()
+    odd = TestClient(fake_security_api).post("/public_api/v1/xql/start_xql_query", headers=signed._headers(), json={
+        "request_data": {"query": "dataset = xdr_data", "timeframe": {"from": 0, "to": 1}}})
+    assert odd.status_code == 400
+
+
+@pytest.mark.parametrize("path", sorted((CORPUS / "accepted").glob("*.xql")), ids=lambda path: path.stem)
+def test_every_accepted_corpus_query_reaches_success_on_the_fake(path):
+    """The plumbing only: the fake evaluates no XQL."""
+    client, _ = _fake()
+
+    result = client.run(path.read_text(encoding="utf-8").rstrip() + "\n| limit 201", lookback_hours=24,
+                        timeout_seconds=60)
+
+    assert len(result.rows) == 7
+
+
+WORKFLOW = {"name": "Encoded PowerShell", "inputs": [], "limits": {"token_budget": 1000},
+            "steps": [{"id": "hunt", "type": "tool", "tool": "encoded_powershell", "input": {}}]}
+
+
+def test_a_workflow_runs_a_saved_xql_query_on_the_fake_through_the_worker(db_client, db_session, monkeypatch,
+                                                                          test_settings):
+    assert db_client.put("/api/hunting-queries/encoded_powershell", json=XSIAM).status_code == 201
+    assert db_client.put("/api/workflows/encoded-powershell", json=WORKFLOW).status_code == 201
+    queued = db_client.post("/api/workflows/encoded-powershell/runs", json={"input": {}})
+    client, _ = _fake()
+    monkeypatch.setattr(worker, "build_hunting_clients", lambda settings: {"xsiam": client})
+
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{queued.json()['id']}").json()
+    assert (run["status"], run["error"]) == ("succeeded", None)
+    output = run["steps"][0]["output"]
+    assert (output["platform"], output["row_count"], output["truncated"], output["untrusted"]) == (
+        "xsiam", 7, False, True)
+    assert output["rows"][0]["action_process_image_command_line"] == "powershell.exe -nop -w hidden -enc SQBFAFgA"
+    call = db_session.scalars(select(HuntingQueryCall)).one()
+    assert (call.platform, call.kind, call.query_name, call.query_version, call.status, call.row_count) == (
+        "xsiam", "hunting_query", "encoded_powershell", 1, "succeeded", 7)
+
+
+def test_a_smaller_limit_on_the_fake_says_truncated(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/encoded_powershell", json={**XSIAM, "limit": 3})
+    client, _ = _fake()
+
+    output = _run(build_registry(sessionmaker(db_session.get_bind()), test_settings, hunting={"xsiam": client}),
+                  "encoded_powershell")
+
+    assert (output["row_count"], output["truncated"]) == (3, True)  # four came back for `| limit 4`
+
+
+def test_a_refused_query_on_the_fake_counts_and_the_days_cap_still_applies(db_client, db_session, test_settings):
+    db_client.put("/api/hunting-queries/encoded_powershell", json={
+        **XSIAM, "query": XSIAM["query"] + " // fake: refuse"})
+    client, _ = _fake()
+    settings = test_settings.model_copy(update={"hunting_max_calls_per_day": 1})
+    registry = build_registry(sessionmaker(db_session.get_bind()), settings, hunting={"xsiam": client})
+
+    with pytest.raises(ToolError, match="XSIAM could not run the query"):
+        _run(registry, "encoded_powershell")
+    with pytest.raises(ToolError, match="used up"):
+        _run(registry, "encoded_powershell")
+
+    db_session.expire_all()
+    assert db_session.scalars(select(HuntingQueryCall.status).order_by(HuntingQueryCall.id)).all() == [
+        "failed", "refused"]

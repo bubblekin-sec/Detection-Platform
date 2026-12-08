@@ -813,3 +813,16 @@ Definitions for the report, agreed with decision 10:
   still be running on the tenant." The test clock now charges each request's time to the deadline, which is how the
   gap got through, and a numeric query id is tested. CLAUDE.md says the fake has no XQL endpoints until 7.6.4. A
   throttled poll is not retried, as planned; the handoff lists it with the tenant checks.
+- **7.6.4, the fake's XQL endpoints** (2026-12-08). `stand_ins/xsiam_events.py`: ten `xdr_data` events over the
+  event types the XSOAR module's built-in queries use (its DNS query reads `event_type = STORY`), on the synthetic
+  alerts' hosts, every row with every field, `_time` in milliseconds back from `defender_data.NOW`. The fake's
+  `start_xql_query` and `get_query_results` check the key and take only the client's bodies; no XQL is evaluated: the
+  first poll answers PENDING, the next SUCCESS with the rows inside `relativeTime`, newest first, cut by the final
+  `| limit N`, and a query on another dataset FAILs. `// fake: refuse` (FAIL), `throttle` (429 to the start),
+  `parallel` (the parallel-queries error) and `slow` (PENDING for ever) cover the client's failures. Tests in
+  `tests/test_xsiam_xql.py`: the fake's answers against hand counts, each marker's message, a wrong key and a body it
+  doesn't understand, every accepted corpus query reaching SUCCESS (the plumbing only), a workflow running a saved XQL
+  query through the worker (output and call `succeeded` with 7 rows), a smaller limit giving `truncated`, and a
+  refused query counting toward the day's cap. Checked by hand: the factory-built client against the fake under
+  uvicorn over HTTP, 7 rows after one real one-second poll, and the refuse marker's message. With this, 7.6 is built;
+  everything about XQL remains a tenant check (the handoff lists them), and nothing local evaluates it.

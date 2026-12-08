@@ -4,12 +4,18 @@ defender_data.NOW (2026-12-01 12:00 UTC), and Graph's alerts_v2 over the synthet
 dated from `alerts_clock` (the wall clock unless a test pins it), and Graph's beta detectionRules over the synthetic
 rules in defender_rules.py, all in the shapes app/hunting/defender.py speaks; and Cortex XSIAM's
 get_alerts_multi_events over the synthetic alerts in xsiam_data.py (also dated from `alerts_clock`) and its
-correlations/get over the synthetic rules in xsiam_rules.py, signed with an advanced API key as app/hunting/xsiam.py
-signs it.
+correlations/get over the synthetic rules in xsiam_rules.py, and its XQL start_xql_query and get_query_results over
+the synthetic `xdr_data` in xsiam_events.py (whose clock is defender_data.NOW too), signed with an advanced API key as
+app/hunting/xsiam.py signs it.
 
 Run it from api/ with `uv run uvicorn stand_ins.security_api:app --port 8100`, or in compose with
 `docker compose --profile hunting up -d --wait kusto security-api`, and point the worker at it with the
-HUNTING_DEFENDER_* values in api/.env.example.
+HUNTING_DEFENDER_* and HUNTING_XSIAM_* values in api/.env.example.
+
+XQL is never evaluated: the first poll of a query answers PENDING, the next SUCCESS with the `xdr_data` rows inside
+its `relativeTime`, newest first, cut by the final `| limit N`; a query on any other dataset FAILs. Comments make it
+behave otherwise: `// fake: refuse` (FAIL), `// fake: throttle` (HTTP 429 to the start), `// fake: parallel` (the
+parallel-queries error) and `// fake: slow` (PENDING for ever).
 
 With FAKE_SECURITY_KUSTO_URL (the Kusto emulator; compose sets it) a query runs there for real, over the synthetic
 tables, which it loads on first use (every catalog table is created; those without synthetic rows are empty) and
@@ -30,7 +36,8 @@ takes `$top` and `$skip` the same way, and only `$orderby=lastModifiedDateTime d
 endpoints check the key's hash and that its timestamp is within five minutes, and understand only the body the
 client builds: for alerts a `creation_time` `gte` filter, an optional `severity` `in` filter, `search_from` 0,
 `search_to` up to 100, newest first; for correlation rules no filter, `search_from` 0, `search_to` up to 100 and
-`extended_view` false.
+`extended_view` false; for XQL a query and a `relativeTime`, then the query id with `pending_flag` true and `format`
+json.
 Not part of the application or its image.
 """
 
@@ -49,7 +56,7 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data, xsiam_rules
+from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data, xsiam_events, xsiam_rules
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
@@ -292,3 +299,73 @@ def xsiam_correlation_rules(body: dict[str, Any], request: Request) -> JSONRespo
     every = xsiam_rules.rules()
     # Top-level, as the XSOAR integration's tests mock it; alerts come under `reply`
     return JSONResponse({"objects_count": len(every), "objects": every[: data["search_to"]]})
+
+
+_xql_queries: dict[str, dict[str, Any]] = {}  # query id -> its text, the oldest _time it reads and its polls so far
+_xql_lock = threading.Lock()
+_XQL_HEAD = re.compile(r"\s*dataset\s*(?:=\s*(\w+)|in\s*\(\s*(\w+))", re.IGNORECASE)
+_XQL_LIMIT = re.compile(r"\|\s*limit\s+(\d+)\s*$", re.IGNORECASE)
+
+
+@app.post("/public_api/v1/xql/start_xql_query")
+def xql_start(body: dict[str, Any], request: Request) -> JSONResponse:
+    if not _xsiam_signed(request):
+        return _xsiam_error(401, "Public API request unauthorized")
+    data = body.get("request_data")
+    timeframe = data.get("timeframe") if isinstance(data, dict) else None
+    if not (set(body) == {"request_data"} and isinstance(data, dict) and set(data) == {"query", "timeframe"}
+            and isinstance(data["query"], str) and data["query"].strip() and isinstance(timeframe, dict)
+            and set(timeframe) == {"relativeTime"} and _integer(timeframe["relativeTime"])
+            and timeframe["relativeTime"] > 0):
+        return _xsiam_error(400, "The fake understands only the request body the client builds.")
+    query = data["query"]
+    if "// fake: throttle" in query:
+        return JSONResponse({"reply": {"err_code": 429, "err_msg": "Too many requests (fake)"}}, status_code=429,
+                            headers={"Retry-After": "30"})
+    if "// fake: parallel" in query:
+        return _xsiam_error(500, "Reached max allowed amount of parallel running queries (fake)")
+    since = int(defender_data.NOW.timestamp() * 1000) - timeframe["relativeTime"]
+    with _xql_lock:
+        query_id = f"fake-{len(_xql_queries) + 1}-{secrets.token_hex(4)}"
+        _xql_queries[query_id] = {"query": query, "since": since, "polls": 0}
+    return JSONResponse({"reply": query_id})
+
+
+@app.post("/public_api/v1/xql/get_query_results")
+def xql_results(body: dict[str, Any], request: Request) -> JSONResponse:
+    if not _xsiam_signed(request):
+        return _xsiam_error(401, "Public API request unauthorized")
+    data = body.get("request_data")
+    if not (set(body) == {"request_data"} and isinstance(data, dict)
+            and set(data) == {"query_id", "pending_flag", "format"} and isinstance(data["query_id"], str)
+            and data["pending_flag"] is True and data["format"] == "json"):
+        return _xsiam_error(400, "The fake understands only the request body the client builds.")
+    with _xql_lock:
+        entry = _xql_queries.get(data["query_id"])
+        if entry is not None:
+            entry["polls"] += 1
+    if entry is None:
+        return _xsiam_error(500, "Unknown query id (fake)")
+    query = entry["query"]
+    if entry["polls"] == 1 or "// fake: slow" in query:
+        return JSONResponse({"reply": {"status": "PENDING"}})
+    with _xql_lock:
+        _xql_queries.pop(data["query_id"], None)  # finished: nothing more to answer
+    if "// fake: refuse" in query:
+        return _xql_failed({"fake": "ERR_XQL_SYNTAX", "validation_message": "Syntax error at 'fake' (fake)"})
+    code = re.sub(r"//[^\n]*", "", query)
+    head = _XQL_HEAD.match(code)
+    dataset = (head.group(1) or head.group(2)) if head else ""
+    if dataset != "xdr_data":
+        return _xql_failed(f"Dataset {dataset or '(none)'} does not exist (the fake knows xdr_data)")
+    rows = [row for row in xsiam_events.rows() if row["_time"] >= entry["since"]]
+    limit = _XQL_LIMIT.search(code.rstrip())
+    if limit:
+        rows = rows[: int(limit.group(1))]
+    return JSONResponse({"reply": {"status": "SUCCESS", "number_of_results": len(rows),
+                                   "query_cost": {data["query_id"]: 0.001}, "remaining_quota": 1000.0,
+                                   "results": {"data": rows}}})
+
+
+def _xql_failed(error: Any) -> JSONResponse:
+    return JSONResponse({"reply": {"status": "FAIL", "error": error, "number_of_results": 0}})
