@@ -311,6 +311,21 @@ Definitions for the report, agreed with decision 10:
   notice links, per skill, only the run's last draft made before the workflow draft (an earlier, superseded draft of
   the same skill is left out); and a stored skill draft that no longer parses is a `skill_drafts:` error, not a
   crash.
+- **Real-model trial** (2026-12-09, at the owner's request; `claude-opus-5-5`, the `assistant` skill version 4, API
+  and UI rebuilt from d80ecab). One message: "a workflow I run by hand on one article: it reads the article and has
+  the model write a short briefing for a SOC analyst: three sentences on what happened, the affected products or
+  platforms, and the ATT&CK technique ids the article mentions." Run 12, 43 s, 151,443 tokens, 10 turns, 9 tool calls,
+  none refused: it listed the tools and skills, read `extract-behaviours` and ruled it out (it infers ids; this
+  should copy the ones written), validated and saved skill draft #5 `soc-briefing` (title and text in; `summary`,
+  `affected`, `techniques` with an id pattern out; strong tier; no tools), then validated and saved workflow draft #6
+  (`get_article`, then the skill) with `skill_drafts: [5]` both times. The note said a new skill must be saved first,
+  and the reply told the engineer to save #5 before #6. It left out `check_techniques` and said why. In headless Edge
+  (1400 px) the workflow draft showed "Save its skill first" with a link to skill draft #5 marked as a new skill.
+  Saving #6 first was refused (`steps.1.skill: no saved skill 'soc-briefing'`); saving #5, then #6, succeeded. The
+  workflow was not run. Finding: the exchange used every one of the skill's 10 turns and ran past its 150,000-token
+  step limit (the limit is checked before a turn, so the last turn went over): a request needing one more lookup, or
+  one problem to fix, would have failed after both drafts were stored. Two of the turns are `validate_definition`
+  calls that `save_draft` repeats, since it refuses an invalid document with the same problems.
 
 ## Increment 5 notes
 
