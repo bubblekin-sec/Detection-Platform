@@ -246,7 +246,7 @@ from a workflow run instead of a pipeline run (`workflow_run_id`, `behaviour`, `
 drafts in its own review path instead.
 
 Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET`, `WORKFLOW_MAX_STEPS` and
-`WORKFLOW_MAX_TURNS` (platform maximums a definition may ask for), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
+`WORKFLOW_MAX_TURNS` (platform maximums a definition may ask for; `WORKFLOW_MAX_TURNS` defaults to 16 because the seeded `assistant` skill asks for 16 turns, so a lower cap needs that skill's `limits.max_turns` lowered to match), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
 for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
 `Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 turns the assistant off) caps assistant messages, each a worker run.

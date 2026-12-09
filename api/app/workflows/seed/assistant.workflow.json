@@ -16,7 +16,7 @@
     }
   ],
   "limits": {
-    "token_budget": 150000
+    "token_budget": 250000
   },
   "steps": [
     {

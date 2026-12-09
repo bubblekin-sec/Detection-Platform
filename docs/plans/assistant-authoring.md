@@ -68,6 +68,7 @@ Made by the project owner on 2026-12-06, from the increment 7 planning pass.
 | 29 | The rule "all outbound HTTP goes through `app/sources/fetch.py`" gains one exception: the security platform clients in `app/hunting/`, built only by their factory and only by the worker. | The fetcher is GET-only, takes user URLs and refuses private addresses; these clients POST with a token to one host fixed in settings. |
 | 30 | What can only be checked with a tenant (API shapes, permissions, quotas, catalog drift, Defender's dialect limits, all of XSIAM) is listed in the handoff, with the query corpus as the first thing to run there. | See decision 19. |
 | 31 | The assistant always asks which platform a hunting query is for when neither the message nor the conversation names one; it never infers it from the platforms of saved queries (owner, 2026-12-08). | In the 7.10 trial a request with no platform went to Defender because both saved queries were Defender; what is saved says little about where a new hunt should run. |
+| 32 | The assistant calls `save_draft` without a `validate_definition` first, and its skill may take 16 turns and 250,000 tokens a message (the run's budget too); `WORKFLOW_MAX_TURNS` defaults to 16 so the seeded skill validates (owner, 2026-12-09). | In increment 4's trial one exchange used all 10 turns and ran past 150,000 tokens; two turns were validations that `save_draft` repeats. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -195,7 +196,7 @@ Definitions for the report, agreed with decision 10:
 - **No route is authenticated here.** "Approval" means a route the assistant's tools cannot call. The enterprise must
   put the save routes behind sign-in. A version does not record which draft it came from, so "model-written, approved
   by X" is not auditable yet.
-- **Cost.** The ceiling is 150,000 tokens a message and 20 messages a day. Every turn re-reads the library, because
+- **Cost.** The ceiling is 250,000 tokens a message (decision 32; 150,000 until 2026-12-09) and 20 messages a day. Every turn re-reads the library, because
   the history the browser sends is reply text only.
 
 ## Increment 1 notes
@@ -325,7 +326,10 @@ Definitions for the report, agreed with decision 10:
   workflow was not run. Finding: the exchange used every one of the skill's 10 turns and ran past its 150,000-token
   step limit (the limit is checked before a turn, so the last turn went over): a request needing one more lookup, or
   one problem to fix, would have failed after both drafts were stored. Two of the turns are `validate_definition`
-  calls that `save_draft` repeats, since it refuses an invalid document with the same problems.
+  calls that `save_draft` repeats, since it refuses an invalid document with the same problems. Changed (decision
+  32): the prompt says to call `save_draft` directly and fix what it refuses, and the skill's limits are 16 turns and
+  250,000 tokens, with the assistant workflow's budget and `WORKFLOW_MAX_TURNS` raised to match. On an existing
+  database, `PUT` the seeded skill to `/api/skills/assistant` and the workflow to `/api/workflows/assistant`.
 
 ## Increment 5 notes
 

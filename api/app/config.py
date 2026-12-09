@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     workflow_max_token_budget: int = 1_000_000
     workflow_max_steps: int = 50
     # The most model turns a skill that calls tools (an agent step) may ask for.
-    workflow_max_turns: int = 10
+    workflow_max_turns: int = 16
     # Skills name a tier, never a model; these map the tiers to models (worker only, like the pipeline's models).
     workflow_fast_model: str = "claude-haiku-5-5"
     workflow_strong_model: str = "claude-opus-5-5"
