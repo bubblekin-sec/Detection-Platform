@@ -2,8 +2,8 @@
 
 Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves) and 3 (tool requests) built on
 2026-12-04; see their notes. Increment 4 (a skill and its workflow in one exchange) was built on 2026-12-08. Increment 5 (the `article_stats` tool and the
-daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
-and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
+daily report workflow) was built on 2026-12-05 and finished on 2026-12-09 with the workflow's first scheduled run
+(see its notes). Increment 6 (data query tools the assistant can draft) was planned on
 2026-12-06 and built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
 built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
@@ -338,6 +338,17 @@ Definitions for the report, agreed with decision 10:
 - **Not done yet:** saving draft #6 in the editor (a person's step: opening it there should show the "switches it on"
   warning, and since 07:00 has passed it runs on the worker's next pass), then reading its first run and comparing
   it with the hand count for the same window. The request page and the warning have not been checked in a browser.
+- **Done** (2026-12-09). The development database had been reset, so draft #6 was gone and the newest real article was
+  a week old. The workflow was recreated by hand from the document above (`daily-article-stats`: the `schedule`
+  trigger at 07:00 UTC passing `hours: 24` and `profile: detection`, one `article_stats` step, a `token_budget` of
+  100,000) and saved through `PUT /api/workflows/daily-article-stats` at the owner's word, after `cli seed-demo` put
+  synthetic articles in the window. One worker pass with `LLM_PROVIDER=offline` (so nothing could spend) fired the
+  schedule (`wf_trigger_fires` key `schedule:2026-12-09`) and ran it: run 11 succeeded, started by `trigger`, 0
+  tokens. Its output (profile version 2, threshold 37.5): 8 fetched, 7 scored, 1 unscored, 5 high priority, 1
+  extracted, 3 with no finished run, 20.0%; Demo Alpha 4/4/0/4/1/2 (25.0%), Demo Beta 4/3/1/1/0/1 (0.0%). A separate
+  SQL count over the run's exact window, written without the app's metrics code, gave the same numbers per source
+  and in total, as does `tests/test_demo.py`'s hand count. A second pass fired nothing (once a day). Still unchecked:
+  the editor's "switches it on" warning in a real browser (it is covered in jsdom), since no draft was opened.
 
 ## Increment 6 notes
 
