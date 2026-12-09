@@ -330,6 +330,16 @@ Definitions for the report, agreed with decision 10:
   32): the prompt says to call `save_draft` directly and fix what it refuses, and the skill's limits are 16 turns and
   250,000 tokens, with the assistant workflow's budget and `WORKFLOW_MAX_TURNS` raised to match. On an existing
   database, `PUT` the seeded skill to `/api/skills/assistant` and the workflow to `/api/workflows/assistant`.
+- **Trial after decision 32** (2026-12-09; skill version 5, workflow version 2). A request of the same shape that
+  needed a new skill: "a workflow I run by hand on one article: it reads the article and has the model list the
+  indicators of compromise the article names (IP addresses, domains, URLs, file hashes and file paths), each with its
+  type and the sentence it appears in." Run 13, 33 s, 151,262 tokens, 10 of 16 turns, 9 tool calls, none refused, and
+  no `validate_definition`: it saved skill draft #7 `extract-iocs` (refanged values, the verbatim sentence, five
+  types as an enum) and then workflow draft #8 `article-iocs` with `skill_drafts: [7]`, and told the engineer to
+  save #7 first. The two turns it no longer spent validating went on reading `article-behaviours`, from which it
+  added a `verify_quotes` step on each indicator's sentence, unasked and said so in the reply. So the change bought
+  headroom (6 turns and about 99,000 tokens to spare), not a cheaper exchange: the model reads more when it can. The
+  drafts were left unsaved.
 
 ## Increment 5 notes
 
