@@ -4,7 +4,7 @@ Status: increments 1 (ask instead of guess), 2 (skill gaps, what a save approves
 2026-12-04; see their notes. Increment 4 (a skill and its workflow in one exchange) was built on 2026-12-08. Increment 5 (the `article_stats` tool and the
 daily report workflow) was built on 2026-12-05 up to the save: the drafted workflow waits for a person to save it,
 and "done" needs its first run (see its notes). Increment 6 (data query tools the assistant can draft) was planned on
-2026-12-06 and is being built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
+2026-12-06 and built in the order of its sub-increments; 6.1 (the interpreter), 6.2 (the reader role), 6.3 (saved queries as tools), 6.4 (profile fields, `pipeline_runs`
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
 built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
 the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and built
