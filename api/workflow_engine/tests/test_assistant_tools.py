@@ -16,12 +16,14 @@ from workflow_engine.assistant_tools import (
     GetDefinitionInput,
     KindInput,
     ListToolsInput,
+    ProposeRunInput,
     ToolRequestInput,
     assistant_tool_specs,
     get_definition,
     get_definition_schema,
     list_definitions,
     list_tools,
+    propose_run,
     request_tool,
     save_draft,
     register_assistant_tools,
@@ -52,10 +54,10 @@ def counts(session_factory) -> tuple[int, int]:
 def test_the_tool_set_is_read_check_and_draft_only():
     assert [tool.name for tool in ASSISTANT_TOOLS] == [
         "list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition", "save_draft",
-        "request_tool"]
+        "propose_run", "request_tool"]
     source = Path(assistant_tools.__file__).read_text(encoding="utf-8")
-    for forbidden in ("queue_run", "queue_rerun", "save_definition", "save_workflow", "save_skill", "claim_",
-                      "request_cancel"):
+    for forbidden in ("queue_run", "queue_rerun", "queue_checked_run", "new_run", "fire_", "save_definition",
+                      "save_workflow", "save_skill", "claim_", "request_cancel"):
         assert forbidden not in source, forbidden
     # Only register_assistant_tools registers anything, and only the tool set itself: a tool request never does.
     assert source.count("registry.tool(") == 1
@@ -341,3 +343,62 @@ def test_skill_drafts_must_be_this_authors_skill_drafts_one_per_slug_and_only_fo
     assert errors("skill", BEHAVIOURS_SKILL, [mine]) == ["skill_drafts: only a workflow is checked against skill drafts"]
     with pytest.raises(ToolError, match="Not saved; fix these and call save_draft again: skill_drafts: no draft #999"):
         save_draft(ctx, DraftInput(kind="workflow", document=FINDING, skill_drafts=[999]))
+
+
+def test_a_run_is_proposed_for_a_person_to_start_and_nothing_is_queued(session_factory):
+    registry = make_registry()
+    with session_factory() as session:
+        save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+        save_workflow(session, validate_workflow({**GREETING, "description": "Second."}, registry, Caps()), "someone", NOW)
+    ctx = AssistantContext(session_factory, registry, Caps(), "analyst", run_id=None, clock=lambda: NOW)
+    before = counts(session_factory)
+
+    proposed = propose_run(ctx, ProposeRunInput(workflow="greeting", input={"who": "Ana"}, note="  Greets Ana.  "))
+
+    assert (proposed.workflow, proposed.version, proposed.input) == ("greeting", 2, {"who": "Ana"})
+    assert "a person starts it" in proposed.note and "you cannot" in proposed.note
+    with session_factory() as session:
+        draft = get_draft(session, proposed.draft_id)
+        assert (draft.kind, draft.slug, draft.name, draft.base_version, draft.author, draft.note) == (
+            "run_request", "greeting", "Greeting", 2, "analyst", "Greets Ana.")
+        assert draft.document == {"kind": "run_request", "workflow": "greeting", "version": 2, "input": {"who": "Ana"}}
+    assert counts(session_factory) == before  # no run, no version
+
+
+def test_a_proposal_that_would_not_run_is_refused_with_its_problems(session_factory):
+    registry = make_registry()
+    with session_factory() as session:
+        save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+    ctx = context(session_factory, registry)
+
+    with pytest.raises(ToolError, match="No saved workflow 'nope'"):
+        propose_run(ctx, ProposeRunInput(workflow="nope"))
+    with pytest.raises(ToolError, match="Not proposed: input.who"):
+        propose_run(ctx, ProposeRunInput(workflow="greeting", input={}))
+
+    refusing = AssistantContext(session_factory, registry, Caps(), "analyst",
+                                run_refusal=lambda definition: f"'{definition.slug}' is not offered here")
+    with pytest.raises(ToolError, match="Not proposed: 'greeting' is not offered here"):
+        propose_run(refusing, ProposeRunInput(workflow="greeting", input={"who": "Ana"}))
+
+    without_greet = make_registry()
+    without_greet._tools.pop("greet")
+    with pytest.raises(ToolError, match="version 1 no longer fits today's skills or tools"):
+        propose_run(context(session_factory, without_greet), ProposeRunInput(workflow="greeting", input={"who": "Ana"}))
+    with pytest.raises(ToolError) as both:  # a bad input and a stale version: both at once
+        propose_run(context(session_factory, without_greet), ProposeRunInput(workflow="greeting", input={}))
+    assert "input.who" in str(both.value) and "version 1 no longer fits" in str(both.value)
+    with session_factory() as session:
+        assert get_draft(session, 1) is None
+
+
+def test_the_host_refusal_reaches_proposals_made_by_an_agent_step(session_factory):
+    registry = make_registry()
+    with session_factory() as session:
+        save_workflow(session, validate_workflow(GREETING, registry, Caps()), "someone", NOW)
+    register_assistant_tools(registry, session_factory, Caps(), author_of_run=lambda run_id: "ana",
+                             run_refusal=lambda definition: "never here")
+    with pytest.raises(ToolError, match="never here"):
+        registry.get("propose_run").run(ProposeRunInput(workflow="greeting", input={"who": "Ana"}),
+                                        ToolContext(run_id=7, step_id="assist"))
+

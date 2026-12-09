@@ -4,6 +4,7 @@ import { dataQueryHref, huntingQueryHref } from '../routes'
 /** Where a draft opens: its editor over the latest version (or as new), or a tool request's read-only page. */
 export function draftHref(draft: Draft): string {
   if (draft.kind === 'tool_request') return `/library/tool-requests/${draft.id}`
+  if (draft.kind === 'run_request') return `/library/workflows/${draft.slug}` // a proposal opens nowhere: its workflow
   if (draft.kind === 'data_query') {
     return draft.latest_version === null
       ? `/library/new/data-query?draft=${draft.id}`

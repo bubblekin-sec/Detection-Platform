@@ -283,8 +283,8 @@ eval-coverage --judge both` runs the coverage judge as a skill after one catalog
 
 ## Assistant tools
 
-`assistant_tools.py` is what a chat assistant needs to write workflow and skill definitions, and nothing more. Seven
-functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel`:
+`assistant_tools.py` is what a chat assistant needs to write workflow and skill definitions and propose runs of saved
+workflows, and nothing more. Eight functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel`:
 
 | Tool | Does |
 | --- | --- |
@@ -294,6 +294,7 @@ functions, each `fn(context: AssistantContext, given: InputModel) -> OutputModel
 | `get_definition_schema` | The JSON Schema of workflow or skill documents (as in `schema/`) |
 | `validate_definition` | The same checks as saving: `{valid, errors: ["field.path: message"]}`; a workflow may name `skill_drafts` to be checked against |
 | `save_draft` | Stores a valid document in `wf_drafts`; refuses an invalid one with every problem (a `ToolError`); takes `skill_drafts` as `validate_definition` does |
+| `propose_run` | Stores a proposed run of a saved workflow's latest version (`wf_drafts`, `kind` `run_request`) for a person to start; checked as queuing would (`triggers.check_runnable`: the input, the version against today's skills and tools) and against the host's `AssistantContext.run_refusal`; never queues |
 | `request_tool` | Stores the specification of a tool nobody has registered in `wf_drafts` (`kind` `tool_request`), for a developer to build; refuses a registered name, schemas outside the skill subset, and an example that does not match them |
 
 None of them queues, runs, cancels or saves a version (a test reads the module's source to keep it so). A draft is never
@@ -311,6 +312,19 @@ version), and the note says which. Nothing records the link in
 as always, so a skill edited before saving can still refuse the workflow. A host's editor can find the skill drafts
 a workflow draft depends on among its run's drafts (`drafts_for_run`): a skill draft whose slug a step uses and that
 no saved version has replaced since.
+
+The assistant cannot start a run either. `propose_run` stores a proposal: a `wf_drafts` row with `kind` `run_request`
+(`store.RUN_REQUEST`, written only by `store.add_run_request`), the workflow's slug in `slug`, the version to run in
+`base_version`, and `{kind, workflow, version, input}` in `document`, the input as the run would store it. It is
+checked by `triggers.check_runnable`, the checks `queue_checked_run` makes before queuing, so a proposal that would be
+refused is refused now, with every problem (`triggers.stale_reasons` adds the version's when the input is refused
+first). `register_assistant_tools(..., run_refusal=)` (or
+`AssistantContext.run_refusal`) is the host's rule for workflows it won't offer, given the parsed definition: the
+source repository refuses those with a fixed step that calls a saved hunting query or a platform read
+(`app/workflows/run_proposals.py`), since they use a tenant's quota. The host shows the proposal with its input and a
+Run button that calls its normal run route with `version` pinned; the source repository's is
+`ui/src/workflows/RunProposal.tsx`, which remembers the run it started per proposal for the browser tab. Nothing
+records that a proposal was started; starting one twice is two runs.
 
 A tool is code, so the assistant cannot draft one. When a request needs a tool that is not registered,
 `request_tool` files a specification instead: a `wf_drafts` row with `kind` `tool_request`, the tool's name in `slug`

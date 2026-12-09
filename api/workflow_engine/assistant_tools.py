@@ -4,6 +4,10 @@ Every function here reads, or checks, or saves a draft. None queues, runs, cance
 (`wf_drafts`) is never runnable and never listed with the library's versions, and only a person saving it in the
 editor turns it into a version. `tests/test_assistant_tools.py` holds this to the source as well as the behaviour.
 
+Nor can the assistant start a run. `propose_run` checks that a saved workflow would run with the given input, as
+queuing would, and stores the proposal (a `run_request` draft) for a person to start with one click; the host may
+refuse workflows it won't offer (`run_refusal`, this repository's: those that reach a security platform's tenant).
+
 A tool is code, so the assistant cannot draft one. `request_tool` stores a specification of a missing tool (a
 `tool_request` draft) for a developer to implement and register through the host's normal code review; nothing in a
 request is ever executed, and it registers nothing.
@@ -28,13 +32,15 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from workflow_engine.definitions import SkillDefinition, fits_nvarchar
+from workflow_engine.definitions import SkillDefinition, WorkflowDefinition, fits_nvarchar
 from workflow_engine.generate import json_schema
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
 from workflow_engine.schemas import check_schema, model_from_schema
 from workflow_engine.store import (
-    TOOL_REQUEST, Definition, add_draft, add_tool_request, definition_version, get_draft, latest_skill, latest_version,
+    TOOL_REQUEST, Definition, add_draft, add_run_request, add_tool_request, definition_version, get_draft, latest_skill,
+    latest_version,
 )
+from workflow_engine.triggers import NoLongerFits, check_runnable, stale_reasons
 from workflow_engine.validation import Caps, Invalid, pydantic_errors, validate_skill, validate_workflow
 
 Kind = Literal["workflow", "skill"]
@@ -48,6 +54,8 @@ class AssistantContext:
     author: str  # who the assistant works for: drafts are saved under this name
     run_id: int | None = None  # the run whose agent step is the assistant, if any; recorded on its drafts
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # Why a workflow may not be proposed to run (None: it may); the host's own rule, such as "it reaches a tenant"
+    run_refusal: Callable[[WorkflowDefinition], str | None] | None = None
 
 
 class ListToolsInput(BaseModel):
@@ -243,6 +251,56 @@ def _save_first(session: Session, slug: str, draft_id: int) -> str:
             f"open and save that first, or this workflow saves and runs with version {saved.version}.")
 
 
+class ProposeRunInput(BaseModel):
+    workflow: str = Field(max_length=63, description="The saved workflow's slug, as list_definitions shows it.")
+    input: dict[str, Any] = Field(default_factory=dict, description="Its run input: a value for each input it "
+                                  "declares (get_definition shows them), e.g. {\"article_id\": 23}.")
+    note: Annotated[str, fits_nvarchar(300)] = Field(default="", max_length=300, description="One sentence for the "
+                                                     "person who starts it: what the run will do.")
+
+
+class ProposeRunOutput(BaseModel):
+    draft_id: int
+    workflow: str
+    version: int = Field(description="The saved version that would run.")
+    input: dict[str, Any] = Field(description="The input as the run would get it.")
+    note: str = Field(description="What happens next: nothing runs until a person starts it.")
+
+
+def propose_run(context: AssistantContext, given: ProposeRunInput) -> ProposeRunOutput:
+    """Store a proposed run of a saved workflow's latest version for a person to start. It is checked as queuing
+    would check it (the input against the workflow's inputs, the version against today's skills and tools) and
+    against the host's `run_refusal`; a proposal that would not run is refused with every problem. It never queues."""
+    with context.session_factory() as session:
+        version = latest_version(session, "workflow", given.workflow)
+        if version is None:
+            raise ToolError(f"No saved workflow '{given.workflow}'. list_definitions shows the saved ones; a draft "
+                            "can't run until a person saves it.")
+        problems = []
+        try:
+            definition, run_input = check_runnable(session, version, given.input, context.registry)
+        except NoLongerFits as stale:
+            problems.extend(f"version {version.version} no longer fits today's skills or tools: {error}"
+                            for error in stale.errors)
+            definition, run_input = WorkflowDefinition.model_validate(version.document), {}
+        except Invalid as invalid:  # the input was refused first: report the version's problems with it
+            problems.extend(invalid.errors)
+            problems.extend(f"version {version.version} no longer fits today's skills or tools: {error}"
+                            for error in stale_reasons(session, version, context.registry))
+            definition, run_input = WorkflowDefinition.model_validate(version.document), {}
+        refusal = context.run_refusal(definition) if context.run_refusal is not None else None
+        if refusal:
+            problems.append(refusal)
+        if problems:
+            raise ToolError("Not proposed: " + "; ".join(problems))
+        draft = add_run_request(session, version, given.workflow, definition.name, run_input, context.author,
+                                context.clock(), note=given.note.strip(), run_id=context.run_id)
+        return ProposeRunOutput(
+            draft_id=draft.id, workflow=given.workflow, version=version.version, input=run_input,
+            note="Proposed, not started: a person starts it with one click in the assistant's transcript, and you "
+                 "cannot. Say in your reply which workflow will run, on what input, and that they start it there.")
+
+
 MAX_REQUEST_CHARS = 20_000  # a specification, not a document store
 
 
@@ -357,6 +415,10 @@ ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
                   "in the editor. It does not create a version or run anything; an invalid document is refused with "
                   "its problems. A workflow that uses a skill you drafted names that draft in skill_drafts, and the "
                   "person must save the skill first.", DraftInput, DraftOutput, save_draft),
+    AssistantTool("propose_run", "Propose a run of a saved workflow with its input, for a person to start with one "
+                  "click; you cannot start runs. Checked as queuing would check it: an unknown workflow, an input that "
+                  "doesn't fit, or a workflow this platform won't offer is refused with its problems.",
+                  ProposeRunInput, ProposeRunOutput, propose_run),
     AssistantTool("request_tool", "File a request for a tool that is not registered: its name, purpose, input and "
                   "output JSON Schemas, one example and what it must reach. A developer builds it later; nothing is "
                   "registered now and no workflow can use the name until then. A registered name or a spec that does "
@@ -373,9 +435,10 @@ def assistant_tool_specs() -> list[dict[str, Any]]:
 def register_assistant_tools(
     registry: ToolRegistry, session_factory: Callable[[], Session], caps: Caps,
     author_of_run: Callable[[int], str] | None = None,
+    run_refusal: Callable[[WorkflowDefinition], str | None] | None = None,
 ) -> None:
     """Register the tool set in `registry` for agent steps. `author_of_run(run_id)` names who a run works for (the
-    default reads `wf_runs.started_by`)."""
+    default reads `wf_runs.started_by`); `run_refusal` is the host's rule for workflows propose_run won't offer."""
     def author(run_id: int) -> str:
         if author_of_run is not None:
             return author_of_run(run_id)
@@ -388,7 +451,7 @@ def register_assistant_tools(
     for tool in ASSISTANT_TOOLS:
         def run(given: BaseModel, context: ToolContext, function=tool.function) -> BaseModel:
             return function(AssistantContext(session_factory, registry, caps, author(context.run_id),
-                                             run_id=context.run_id), given)
+                                             run_id=context.run_id, run_refusal=run_refusal), given)
 
         registry.tool(name=tool.name, description=tool.description, input_model=tool.input_model,
                       output_model=tool.output_model, for_agents=True)(run)

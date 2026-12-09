@@ -607,7 +607,9 @@ export interface AssistantTurn {
 /** A definition the assistant saved for a person to review; it becomes a version only when saved in the editor. */
 /** What the assistant proposed: a definition or data query to save in its editor, or the spec of a tool for a developer
  * to build. */
-export type DraftKind = DefinitionKind | 'tool_request' | 'data_query' | 'hunting_query'
+/** `run_request`: a run of a saved workflow the assistant proposed; document is {kind, workflow, version, input},
+ * base_version the version it would run. Only a person starts it (startWorkflowRun). */
+export type DraftKind = DefinitionKind | 'tool_request' | 'data_query' | 'hunting_query' | 'run_request'
 
 export interface Draft {
   id: number

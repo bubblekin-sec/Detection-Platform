@@ -59,6 +59,7 @@ describe('ArticlesPage', () => {
     const item = (await screen.findByRole('heading', { name: 'Operation Paper Lantern' })).closest('li')!
     expect(within(item).getByText('Cisco Talos')).toBeInTheDocument()
     expect(within(item).getByText(/1,840 words/)).toBeInTheDocument()
+    expect(within(item).getByTitle("Article ID: what a workflow's article_id input takes")).toHaveTextContent(/^#\d+$/)
     expect(within(item).getByText('17 Nov 2026')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Quiet Heron loader' })).toBeInTheDocument()
   })

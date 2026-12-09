@@ -121,6 +121,7 @@ class StepResult(EngineBase):
 
 
 TOOL_REQUEST = "tool_request"  # a Draft.kind beside "workflow" and "skill"; a host may add kinds of its own
+RUN_REQUEST = "run_request"  # a proposed run of a saved workflow version, which only a person can start
 
 
 class Draft(EngineBase):
@@ -128,8 +129,10 @@ class Draft(EngineBase):
     never a version: a person opens it in the editor and saving it there creates the version. A tool request
     (`kind` "tool_request", assistant_tools.request_tool) is the specification of a tool nobody has registered: `slug`
     and `name` hold the tool's name, `document` the spec, `base_version` is always NULL, and it never becomes anything
-    here; a developer builds the tool in code. A host may store drafts of its own kinds here too; the engine never
-    interprets them (PORTING.md, "Assistant tools")."""
+    here; a developer builds the tool in code. A run request (`kind` "run_request", assistant_tools.propose_run) is a
+    proposed run of a saved workflow: `slug` names the workflow, `base_version` the version to run, and `document`
+    holds `{kind, workflow, version, input}`; it queues nothing, and only a person starts the run. A host may store
+    drafts of its own kinds here too; the engine never interprets them (PORTING.md, "Assistant tools")."""
 
     __tablename__ = "wf_drafts"
 
@@ -416,6 +419,20 @@ def add_tool_request(
     """Store the specification of a requested tool. It registers nothing."""
     draft = Draft(kind=TOOL_REQUEST, slug=name, name=name, document=document, note=note, author=author,
                   base_version=None, run_id=run_id, created_at=now)
+    session.add(draft)
+    session.commit()
+    return draft
+
+
+def add_run_request(
+    session: Session, version: DefinitionVersion, slug: str, name: str, run_input: dict[str, Any], author: str,
+    now: datetime, *, note: str = "", run_id: int | None = None,
+) -> Draft:
+    """Store a proposed run: the workflow `slug`, the version to run (`base_version`) and its checked input. It
+    queues nothing; a person starts it through the host's normal run route."""
+    draft = Draft(kind=RUN_REQUEST, slug=slug, name=name, note=note, author=author, base_version=version.version,
+                  run_id=run_id, created_at=now,
+                  document={"kind": RUN_REQUEST, "workflow": slug, "version": version.version, "input": run_input})
     session.add(draft)
     session.commit()
     return draft

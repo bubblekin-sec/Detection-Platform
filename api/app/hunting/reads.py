@@ -33,6 +33,8 @@ DEFENDER_ALERTS = "defender_alerts"
 DEFENDER_DETECTION_RULES = "defender_detection_rules"
 XSIAM_ALERTS = "xsiam_alerts"
 XSIAM_DETECTION_RULES = "xsiam_detection_rules"
+# Every platform read register_platform_reads registers: each reaches a tenant (app/workflows/run_proposals.py)
+PLATFORM_READ_TOOLS = frozenset({DEFENDER_ALERTS, DEFENDER_DETECTION_RULES, XSIAM_ALERTS, XSIAM_DETECTION_RULES})
 MAX_ALERTS = 1000
 MAX_RULES = 1000
 MAX_RULE_QUERY_CHARS = 10_000  # a rule's query is longer than a cell; the owner chose to keep it (2026-12-06)

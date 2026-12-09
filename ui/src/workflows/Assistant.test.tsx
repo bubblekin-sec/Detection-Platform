@@ -1,11 +1,15 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../App'
 import type { Draft, WorkflowRun } from '../api'
 import { fakeApi } from '../test/fakeApi'
 import { AssistantPage } from './AssistantPage'
+
+// A page still mounted when afterEach runs can write its transcript back to session storage (a drafts refresh
+// resolving late), so each test also starts from an empty one.
+beforeEach(() => sessionStorage.clear())
 
 afterEach(() => {
   window.history.pushState(null, '', '/')
@@ -96,6 +100,91 @@ describe('Library assistant', () => {
         { role: 'assistant', text: 'Drafted title-list with a description.' },
       ],
     })
+  })
+
+  it('lists each proposed run with its exact input and starts it only on Run, with the proposed version', async () => {
+    const proposal = (id: number, articleId: number): Draft => ({
+      ...draft, id, kind: 'run_request', slug: 'soc-briefing', name: 'SOC briefing for one article', note: `Briefs article ${articleId}.`,
+      document: { kind: 'run_request', workflow: 'soc-briefing', version: 1, input: { article_id: articleId } },
+      base_version: 1, latest_version: 2,
+    })
+    const api = fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: ALIVE }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: 'Proposed two briefings.' }) }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [proposal(20, 23), proposal(21, 24)] }),
+      'POST /api/workflows/soc-briefing/runs': () => ({ status: 202, body: { ...run('queued'), id: 77 } }),
+    })
+    const navigate = vi.fn()
+    const user = userEvent.setup()
+    const { unmount } = render(<AssistantPage onNavigate={navigate} pollMs={5} />)
+    await user.type(screen.getByLabelText('Message'), 'Brief articles 23 and 24')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    const proposed = await screen.findByRole('region', { name: 'Proposed runs' })
+    expect(within(proposed).getByText(/Proposed runs \(2\): nothing runs until you click Run/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Drafts' })).not.toBeInTheDocument()
+    const rows = within(proposed).getAllByRole('listitem')
+    expect(rows).toHaveLength(2) // one workflow on two articles: two proposals
+    expect(rows[0]).toHaveTextContent('article_id = 23')
+    expect(rows[0]).toHaveTextContent('v2 saved since; this runs v1, as proposed')
+    expect(api.calls.some((call) => call.route === 'POST /api/workflows/soc-briefing/runs')).toBe(false)
+
+    await user.click(within(rows[0]).getByRole('button', { name: 'Run SOC briefing for one article' }))
+    expect(api.calls.find((call) => call.route === 'POST /api/workflows/soc-briefing/runs')?.body).toEqual({
+      input: { article_id: 23 }, version: 1 })
+    const started = await within(rows[0]).findByRole('link', { name: 'Started: run #77' })
+    expect(started).toHaveAttribute('href', '/workflow-runs/77')
+    expect(within(rows[1]).getByRole('button', { name: 'Run SOC briefing for one article' })).toBeInTheDocument()
+
+    // Coming back to the page keeps it started, so a second click can't start it twice.
+    unmount()
+    render(<AssistantPage onNavigate={navigate} pollMs={5} />)
+    expect(await screen.findByRole('link', { name: 'Started: run #77' })).toBeInTheDocument()
+  })
+
+  it('marks proposals from a reply that stopped part way, and a start whose answer never came back', async () => {
+    const proposal: Draft = {
+      ...draft, id: 20, kind: 'run_request', slug: 'soc-briefing', name: 'SOC briefing',
+      document: { kind: 'run_request', workflow: 'soc-briefing', version: 1, input: { article_id: 23 } }, base_version: 1, latest_version: 1 }
+    sessionStorage.setItem('library-assistant-started', JSON.stringify({ 20: 0 })) // Run clicked, page left before the answer
+    fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: ALIVE }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: run('failed') }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [proposal] }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={vi.fn()} pollMs={5} />)
+    await user.type(screen.getByLabelText('Message'), 'Brief 23')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    const proposed = await screen.findByRole('region', { name: 'Proposed runs' })
+    expect(within(proposed).getByText('It proposed 1 run before it stopped: check each before you click Run')).toBeInTheDocument()
+    expect(within(proposed).queryByRole('button', { name: 'Run SOC briefing' })).not.toBeInTheDocument()
+    expect(within(proposed).getByRole('link', { name: 'Start sent: see its runs' })).toHaveAttribute(
+      'href', '/library/workflows/soc-briefing/versions/1')
+  })
+
+  it('says why a proposed run could not start', async () => {
+    fakeApi({
+      'GET /api/worker': () => ({ status: 200, body: ALIVE }),
+      'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
+      'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: 'Proposed one.' }) }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [{
+        ...draft, id: 20, kind: 'run_request', slug: 'soc-briefing', name: 'SOC briefing',
+        document: { kind: 'run_request', workflow: 'soc-briefing', version: 1, input: { article_id: 23 } }, base_version: 1, latest_version: 1 }] }),
+      'POST /api/workflows/soc-briefing/runs': () => ({ status: 409, body: { detail: { errors: [
+        "Version 1 of 'soc-briefing' no longer fits the current skills or tools; save a corrected version to run it."] } } }),
+    })
+    const user = userEvent.setup()
+    render(<AssistantPage onNavigate={vi.fn()} pollMs={5} />)
+    await user.type(screen.getByLabelText('Message'), 'Brief 23')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await user.click(await screen.findByRole('button', { name: 'Run SOC briefing' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Not started: .*no longer fits/)
+    expect(screen.getByRole('button', { name: 'Run SOC briefing' })).toBeEnabled()
   })
 
   it('keeps the message when the day’s messages are used up, and offers Send again after a failed run', async () => {

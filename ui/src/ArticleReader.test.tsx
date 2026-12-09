@@ -509,6 +509,7 @@ describe('ArticleReader text', () => {
       normalizeWhitespace: false,
     })
     expect(screen.getByRole('link', { name: /Open original/ })).toHaveAttribute('href', detail.url)
+    expect(screen.getByTitle("Article ID: what a workflow's article_id input takes")).toHaveTextContent(`#${detail.id}`)
   })
 
   const text = 'Intro.\nThe operators ran schtasks /create /tn Updater and wrote HKLM keys.'

@@ -21,7 +21,7 @@ from app.workflows.query_drafts import DATA_QUERY_DRAFT
 from app.workflows.router import WorkflowRunOut, _not_found, queue_version
 from app.workflows.saved_queries import latest_query
 from workflow_engine.assistant_tools import assistant_tool_specs
-from workflow_engine.store import Draft, drafts_for_run, get_draft, latest_version
+from workflow_engine.store import RUN_REQUEST, Draft, drafts_for_run, get_draft, latest_version
 
 router = APIRouter(tags=["assistant"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -56,6 +56,8 @@ def _draft_out(session: Session, draft: Draft) -> DraftOut:
         latest = latest_query(session, draft.slug)
     elif draft.kind == HUNTING_QUERY_DRAFT:
         latest = latest_hunting_query(session, draft.slug)
+    elif draft.kind == RUN_REQUEST:  # a proposed run: the workflow's latest version, beside the one it would run
+        latest = latest_version(session, "workflow", draft.slug)
     else:
         latest = latest_version(session, draft.kind, draft.slug)
     return DraftOut(id=draft.id, kind=draft.kind, slug=draft.slug, name=draft.name, note=draft.note,

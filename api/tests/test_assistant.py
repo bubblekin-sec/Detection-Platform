@@ -141,7 +141,7 @@ def test_the_assistant_cannot_reach_tools_outside_its_list(db_client, db_session
     (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
     assert step["trace"]["calls"][0]["status"] == "refused"
     assert set(llm.calls[0]["tools"]) == {"list_tools", "list_definitions", "get_definition", "get_definition_schema",
-                                          "validate_definition", "save_draft", "request_tool", "list_datasets",
+                                          "validate_definition", "save_draft", "propose_run", "request_tool", "list_datasets",
                                           "draft_data_query", "list_hunting_catalog", "draft_hunting_query"}
     assert count(db_session, Run) == 1
 
@@ -169,7 +169,7 @@ def test_a_message_is_bounded_and_needs_the_seeded_workflow(db_client, db_sessio
     assert db_client.get("/api/drafts/999").status_code == 404
     names = [spec["name"] for spec in db_client.get("/api/assistant/tools").json()]
     assert names == ["list_tools", "list_definitions", "get_definition", "get_definition_schema", "validate_definition",
-                     "save_draft", "request_tool"]
+                     "save_draft", "propose_run", "request_tool"]
 
 
 def test_a_message_is_refused_when_the_assistant_skill_no_longer_fits(db_client, db_session, test_settings):
@@ -484,3 +484,79 @@ def test_a_skill_and_the_workflow_that_uses_it_are_drafted_in_one_exchange_and_s
     assert db_client.put("/api/workflows/title-summary", json=flow_draft["document"]).status_code == 422
     assert db_client.put("/api/skills/summarise-title", json=skill_draft["document"]).status_code == 201
     assert db_client.put("/api/workflows/title-summary", json=flow_draft["document"]).status_code == 201
+
+
+def test_a_run_is_proposed_for_a_person_to_start_and_tenant_workflows_are_not_offered(db_client, db_session,
+                                                                                       monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    assert db_client.put("/api/workflows/article-title", json=TITLE_WORKFLOW).status_code == 201
+    assert db_client.put("/api/hunting-queries/process_by_host", json=HUNT).status_code == 201
+    hunt = {"slug": "host-hunt", "name": "Host hunt", "inputs": [{"name": "host", "type": "string"}],
+            "steps": [{"id": "hunt", "type": "tool", "tool": "process_by_host", "input": {"host": "$input.host"}}]}
+    assert db_client.put("/api/workflows/host-hunt", json=hunt).status_code == 201
+    llm = ScriptedLLM()
+    llm.queue_tool_turns(
+        [("propose_run", {"workflow": "article-title", "input": {"article_id": 23}, "note": "Reads article 23."}),
+         ("propose_run", {"workflow": "host-hunt", "input": {"host": "ws-1"}}),
+         ("propose_run", {"workflow": "article-title", "input": {"article_id": "twenty-three"}})],
+        {"reply": "Proposed article-title on article 23: start it with Run.", "needs_answer": False},
+    )
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+    runs_before = count(db_session, Run)
+
+    run_id = db_client.post("/api/assistant/messages", json={"message": "Run article-title on #23"}).json()["id"]
+    run_worker_once(monkeypatch, test_settings)
+
+    (step,) = db_client.get(f"/api/workflow-runs/{run_id}").json()["steps"]
+    calls = step["trace"]["calls"]
+    assert [call["status"] for call in calls] == ["ok", "error", "error"]
+    assert "step 'hunt' calls 'process_by_host', which queries a security platform's tenant" in calls[1]["error"]
+    assert "input.article_id" in calls[2]["error"]
+    (proposal,) = db_client.get(f"/api/drafts?run_id={run_id}").json()
+    assert (proposal["kind"], proposal["slug"], proposal["note"], proposal["base_version"], proposal["latest_version"]) == (
+        "run_request", "article-title", "Reads article 23.", 1, 1)
+    assert proposal["document"] == {"kind": "run_request", "workflow": "article-title", "version": 1,
+                                    "input": {"article_id": 23}}
+    db_session.expire_all()
+    assert count(db_session, Run) == runs_before + 1  # only the assistant's own run: a proposal queues nothing
+
+    # The person's click: the normal run route, with the proposed version and input.
+    started = db_client.post("/api/workflows/article-title/runs", json={
+        "version": proposal["document"]["version"], "input": proposal["document"]["input"]})
+    assert (started.status_code, started.json()["input"], started.json()["workflow_version"]) == (
+        202, {"article_id": 23}, 1)
+
+
+def test_a_platform_read_inside_a_for_each_is_found_too(db_session, test_settings):
+    from sqlalchemy.orm import sessionmaker
+    from app.workflows.run_proposals import tenant_refusal
+    from workflow_engine.definitions import WorkflowDefinition
+
+    refuse = tenant_refusal(sessionmaker(db_session.get_bind()))
+    nested = WorkflowDefinition.model_validate({
+        "kind": "workflow", "slug": "alerts-each", "name": "Alerts each", "inputs": [{"name": "ids", "type": "array"}],
+        "steps": [{"id": "each", "type": "for_each", "items": "$input.ids", "steps": [
+            {"id": "alerts", "type": "tool", "tool": "defender_alerts", "input": {}}]}]})
+    assert "step 'alerts' calls 'defender_alerts'" in refuse(nested)
+    assert refuse(WorkflowDefinition.model_validate({**TITLE_WORKFLOW, "kind": "workflow"})) is None
+
+
+def test_every_registered_platform_read_and_the_assistant_itself_are_refused(db_session, test_settings):
+    from sqlalchemy.orm import sessionmaker
+    from app.hunting.calls import CallLog
+    from app.hunting.reads import register_platform_reads
+    from app.workflows.run_proposals import tenant_refusal
+    from workflow_engine.definitions import WorkflowDefinition
+    from workflow_engine.registry import ToolRegistry
+
+    factory = sessionmaker(db_session.get_bind())
+    reads = ToolRegistry()
+    register_platform_reads(reads, {}, test_settings, CallLog(factory, test_settings))
+    refuse = tenant_refusal(factory)
+    for tool in reads:  # a read added later is refused without anyone updating a list
+        flow = WorkflowDefinition.model_validate({"kind": "workflow", "slug": "reads", "name": "Reads", "steps": [
+            {"id": "read", "type": "tool", "tool": tool.name, "input": {}}]})
+        assert f"calls '{tool.name}'" in refuse(flow)
+    assistant = WorkflowDefinition.model_validate({**TITLE_WORKFLOW, "kind": "workflow", "slug": "assistant"})
+    assert "runs only from the assistant page" in refuse(assistant)
+

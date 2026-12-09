@@ -9,7 +9,7 @@ and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 
 built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
 the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and built
 in the order of its sub-increments; 7.10 (the paid trial) ran on 2026-12-08, see its notes. Increment 8 is not
-agreed.
+agreed. Increment 9 (runs proposed by the assistant) was built on 2026-12-09, see its notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -69,6 +69,8 @@ Made by the project owner on 2026-12-06, from the increment 7 planning pass.
 | 30 | What can only be checked with a tenant (API shapes, permissions, quotas, catalog drift, Defender's dialect limits, all of XSIAM) is listed in the handoff, with the query corpus as the first thing to run there. | See decision 19. |
 | 31 | The assistant always asks which platform a hunting query is for when neither the message nor the conversation names one; it never infers it from the platforms of saved queries (owner, 2026-12-08). | In the 7.10 trial a request with no platform went to Defender because both saved queries were Defender; what is saved says little about where a new hunt should run. |
 | 32 | The assistant calls `save_draft` without a `validate_definition` first, and its skill may take 16 turns and 250,000 tokens a message (the run's budget too); `WORKFLOW_MAX_TURNS` defaults to 16 so the seeded skill validates (owner, 2026-12-09). | In increment 4's trial one exchange used all 10 turns and ran past 150,000 tokens; two turns were validations that `save_draft` repeats. |
+| 33 | The assistant may propose a run of a saved workflow (`propose_run`, a `run_request` draft) and never starts one: a person starts it with one click on the proposal in the transcript, which goes through the normal run route with the proposed version (owner, 2026-12-09). | Asking for a run in plain words ("a SOC briefing on article 23") without opening the workflow, while text in an article or definition still can't make the assistant spend or query a tenant on its own. |
+| 34 | The assistant doesn't offer workflows with a fixed step that calls a saved hunting query or a platform read: those are started from the workflow's page (owner, 2026-12-09). | They use the tenant's quota and send text a person reviewed for runs they choose. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -185,6 +187,11 @@ Definitions for the report, agreed with decision 10:
 8. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
    with secrets named by a developer. It would cover the VirusTotal case from increment 1's trial, and it gives the
    worker an outbound route, so it needs its own decision and `check-portability`.
+9. **Runs from the assistant** (decisions 33 and 34). The engine's assistant tool set gains `propose_run`: it checks a
+   saved workflow's latest version would run with the given input, as queuing would, asks the host's `run_refusal`,
+   and stores a `run_request` draft. The transcript shows each proposal with its input and a Run button. Article ids
+   are shown on the article list and page, so a request can name one. Ported interface: PORTING.md and the handoff in
+   the same commit.
 
 ## Risks to keep in view
 
@@ -282,6 +289,43 @@ Definitions for the report, agreed with decision 10:
   this is the first thing to revisit: the smallest step is listing a run's requests on its run page.
 - **Existing databases** need the new skill document `PUT` to `/api/skills/assistant`.
 - **Not yet shown:** `request_tool` with a real model, and the page in a browser.
+
+## Increment 9 notes
+
+- **Built** (2026-12-09, at the owner's request, decisions 33 and 34). Engine: `triggers.check_runnable` is the
+  check `queue_checked_run` made before queuing (the input against the workflow's inputs, the version against today's
+  skills and tools), now shared; `store.RUN_REQUEST` and `add_run_request` store a proposal (`slug` the workflow,
+  `base_version` the version, `document` `{kind, workflow, version, input}`); `assistant_tools.propose_run` takes the
+  workflow's slug, its input and a note, refuses an unknown workflow (a draft can't run), an input that doesn't fit,
+  a version that no longer fits and the host's `run_refusal`, all at once, and says in its output that a person
+  starts it. `AssistantContext.run_refusal` and `register_assistant_tools(run_refusal=)` carry the host's rule; the
+  source test that the module never queues still holds. Host: `app/workflows/run_proposals.py` refuses a workflow
+  with a fixed step (inside a `for_each` too) calling a platform read or a saved hunting query; agent steps can't
+  call either. The drafts API gives a proposal's `latest_version` from the workflow. The seeded assistant skill has
+  `propose_run` (12 tools) and a rule: find the workflow and its inputs, one proposal per workflow asked for, ask only
+  for a missing required input, say a draft must be saved first, send tenant workflows to their page, and say the
+  engineer starts each with Run; it never sees a result. UI: a reply's proposals are listed apart from its drafts,
+  each with its version (and a warning when a newer one was saved since), its exact input and Run, which calls
+  `POST /api/workflows/{slug}/runs` with the version pinned and becomes "Started: run #N" (kept for the tab in
+  session storage, so a reload can't start it twice from the same card); a refused start says why and keeps Run.
+  Proposals are not merged by workflow (one workflow on two articles is two). Article ids show as `#N` first in
+  the meta line of the article list and page. Tests: the engine (a proposal stored and nothing queued, each refusal,
+  the host rule through an agent step), the API through the worker (a proposal, a tenant workflow and a bad input
+  refused, nothing queued until the run route is called with the proposal), the refusal inside a `for_each`, and
+  the UI (two proposals, Run sending the exact version and input, the started link surviving a reload, a refused
+  start). The assistant tests now clear session storage before each test too: a page still mounted when
+  `afterEach` ran could write its transcript back. On an existing database, `PUT` the seeded skill to
+  `/api/skills/assistant`. Not tried with a real model yet.
+  From review (nothing blocking): a bad input hid a stale version (the input is checked first), so `propose_run`
+  now also reports `triggers.stale_reasons` when the input is refused; a reply that stopped part way showed its
+  proposals as finished ones, so their heading now says it proposed them before it stopped; a card wrote the run it
+  started only when the answer came, so leaving mid-request and coming back offered Run again: it now records the
+  start as sent first and, coming back to one with no answer, links to the workflow's runs instead of offering Run;
+  the platform read names had a second, hand-kept list, now `PLATFORM_READ_TOOLS` beside the registration, with a
+  test that every registered read is refused; the source test that the assistant tools never queue also forbids
+  `queue_checked_run`, `new_run` and `fire_`; the assistant workflow itself is refused (its reply would never reach
+  the transcript); and the article page's `#N` is tested. Not done: two proposals of the same run, made after the
+  model corrected itself, are two cards; a refusal names only the first tenant step.
 
 ## Increment 4 notes
 

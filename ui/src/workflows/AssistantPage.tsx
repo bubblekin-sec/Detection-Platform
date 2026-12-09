@@ -17,6 +17,7 @@ import { dataQueryHref, definitionHref, followLink, huntingQueryHref } from '../
 import { NoWorker, WorkerBanners } from '../RunSections'
 import { AgentCalls } from './AgentCalls'
 import { draftHref } from './drafts'
+import { RunProposal } from './RunProposal'
 import { duration, isRunActive } from './coverage'
 import { useWorkflowRun } from './useWorkflowRun'
 
@@ -69,10 +70,12 @@ function history(entries: Entry[]): AssistantTurn[] {
   return turns.slice(-HISTORY_TURNS)
 }
 
-/** A run saved the same definition twice when the assistant revised it: the last one is the draft. */
+/** A run saved the same definition twice when the assistant revised it: the last one is the draft. Each proposed
+ * run stands on its own (one workflow on two articles is two proposals). */
 function latestDrafts(drafts: Draft[]): Draft[] {
-  const last = new Map(drafts.map((draft) => [`${draft.kind}/${draft.slug}`, draft]))
-  return drafts.filter((draft) => last.get(`${draft.kind}/${draft.slug}`) === draft)
+  const key = (draft: Draft) => (draft.kind === 'run_request' ? `run/${draft.id}` : `${draft.kind}/${draft.slug}`)
+  const last = new Map(drafts.map((draft) => [key(draft), draft]))
+  return drafts.filter((draft) => last.get(key(draft)) === draft)
 }
 
 function finished(run: WorkflowRun, drafts: Draft[]): Reply {
@@ -232,8 +235,9 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
           </a>
           <h1>Library assistant</h1>
           <p className="muted">
-            Describe a workflow or skill. The assistant reads the library, asks when a request is unclear and saves
-            validated drafts. Nothing runs or becomes a version until you save a draft in the editor.
+            Describe a workflow or skill, or ask it to run a saved workflow. The assistant reads the library, asks when
+            a request is unclear and saves validated drafts; a run it proposes waits for you to click Run here.
+            Nothing runs or becomes a version until you do, or until you save a draft in the editor.
           </p>
         </div>
         {entries.length > 0 && (
@@ -250,7 +254,9 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
           <p>
             It can list the tools and saved definitions, start from an existing one, check a document as saving would,
             and save drafts. A workflow can only use saved skills, so a new skill is drafted and saved first. When a
-            workflow needs a tool nobody has built, it files a request for a developer instead.
+            workflow needs a tool nobody has built, it files a request for a developer instead. Asked to run a saved
+            workflow (“run soc-briefing on article 23”), it proposes the run for you to start; workflows that query a
+            security platform's tenant are started from their own page.
           </p>
           <p>
             For example: “{EXAMPLE}”{' '}
@@ -386,16 +392,19 @@ function ReplyBody({
   const runHref = `/workflow-runs/${entry.runId}`
   const calls = entry.trace?.calls ?? []
   const problems = calls.filter((call) => call.status !== 'ok').length
-  // A tool request is stored beside the drafts but is not one: nothing to save, a developer builds it.
-  const requests = entry.drafts.filter((draft) => draft.kind === 'tool_request').length
-  const definitions = entry.drafts.length - requests
+  // A tool request is stored beside the drafts but is not one: nothing to save, a developer builds it. Nor is a
+  // proposed run: nothing to save, a person starts it here.
+  const proposals = entry.drafts.filter((draft) => draft.kind === 'run_request')
+  const saved = entry.drafts.filter((draft) => draft.kind !== 'run_request')
+  const requests = saved.filter((draft) => draft.kind === 'tool_request').length
+  const definitions = saved.length - requests
   return (
     <>
       {awaiting && (
         <p id="assistant-awaiting" className="assistant-awaiting small">
           <strong>Needs your answer</strong>{' '}
           <span className="muted">
-            {definitions === 0 && 'No draft yet. '}Answer in the message box; your answer is sent with this
+            {definitions === 0 && proposals.length === 0 && 'No draft yet. '}Answer in the message box; your answer is sent with this
             question.
           </span>
         </p>
@@ -406,7 +415,21 @@ function ReplyBody({
           {entry.failure}
         </p>
       )}
-      {entry.drafts.length > 0 && (
+      {proposals.length > 0 && (
+        <section className="assistant-drafts" aria-label="Proposed runs">
+          <h3 className="small">
+            {entry.reply
+              ? `Proposed ${proposals.length === 1 ? 'run' : `runs (${proposals.length})`}: nothing runs until you click Run`
+              : `It proposed ${plural(proposals.length, 'run')} before it stopped: check each before you click Run`}
+          </h3>
+          <ul className="plain-list">
+            {proposals.map((draft) => (
+              <RunProposal key={draft.id} draft={draft} go={go} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {saved.length > 0 && (
         <section className="assistant-drafts" aria-label={definitions === 0 ? 'Tool requests' : 'Drafts'}>
           <h3 className="small">
             {entry.reply
@@ -418,7 +441,7 @@ function ReplyBody({
                   .join(' and ')} before it stopped`}
           </h3>
           <ul className="plain-list">
-            {entry.drafts.map((draft) => (
+            {saved.map((draft) => (
               <DraftRow key={draft.id} draft={draft} go={go} />
             ))}
           </ul>
@@ -452,7 +475,7 @@ function ReplyBody({
   )
 }
 
-const DRAFT_KIND_TEXT: Record<Exclude<Draft['kind'], 'tool_request'>, string> = {
+const DRAFT_KIND_TEXT: Record<Exclude<Draft['kind'], 'tool_request' | 'run_request'>, string> = {
   workflow: 'Workflow',
   skill: 'Skill',
   data_query: 'Data query',
@@ -461,6 +484,7 @@ const DRAFT_KIND_TEXT: Record<Exclude<Draft['kind'], 'tool_request'>, string> = 
 
 function DraftRow({ draft, go }: { draft: Draft; go: (event: MouseEvent<HTMLAnchorElement>, href: string) => void }) {
   const href = draftHref(draft)
+  if (draft.kind === 'run_request') return null // never passed here (listed as a proposed run); narrows the kind
   if (draft.kind === 'tool_request') {
     return (
       <li className="draft-row">

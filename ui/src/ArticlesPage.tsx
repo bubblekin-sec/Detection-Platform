@@ -20,10 +20,15 @@ function formatDate(value: string | null): string | null {
   return value ? DATE_FORMAT.format(new Date(value)) : null
 }
 
-export function Meta({ article }: { article: Pick<ArticleSummary, 'source' | 'published_at' | 'author' | 'word_count'> }) {
+/** An article's source, date, author and length, after its id: the number a workflow's article_id (and the
+ * assistant, asked to run one "on article 23") takes. */
+export function Meta({ article }: { article: Pick<ArticleSummary, 'id' | 'source' | 'published_at' | 'author' | 'word_count'> }) {
   const published = formatDate(article.published_at)
   return (
     <p className="article-meta">
+      <span className="article-id" title="Article ID: what a workflow's article_id input takes">
+        #{article.id}
+      </span>
       <span className="tag tag-user">{article.source.name}</span>
       {published && <span>{published}</span>}
       {article.author && <span>{article.author}</span>}

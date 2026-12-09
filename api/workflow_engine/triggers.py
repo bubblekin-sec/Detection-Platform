@@ -41,6 +41,30 @@ class NoLongerFits(Invalid):
     tool was removed). Saving a corrected version fixes it."""
 
 
+def check_runnable(
+    session: Session, version: DefinitionVersion, given: Any, registry: ToolRegistry,
+) -> tuple[WorkflowDefinition, dict[str, Any]]:
+    """The checks a run of `version` with `given` input must pass to be queued, without queuing it: Invalid when the
+    input doesn't fit, NoLongerFits when the version doesn't fit the current skills or tools. Returns the definition
+    and the input as it would be stored. queue_checked_run uses it, and so does the assistant's propose_run."""
+    definition = WorkflowDefinition.model_validate(version.document)
+    run_input = validate_run_input(definition, given)
+    stale = stale_reasons(session, version, registry)
+    if stale:
+        raise NoLongerFits(stale)
+    return definition, run_input
+
+
+def stale_reasons(session: Session, version: DefinitionVersion, registry: ToolRegistry) -> list[str]:
+    """Why `version` no longer fits today's skills and tools (empty when it does): check_runnable's second check, on
+    its own, so a caller whose input was refused can report both at once."""
+    try:
+        validate_workflow(version.document, registry, _NO_LIMITS, skills=lambda slug: latest_skill(session, slug))
+    except Invalid as invalid:
+        return list(invalid.errors)
+    return []
+
+
 def queue_checked_run(
     session: Session, version: DefinitionVersion, given: Any, registry: ToolRegistry, *, max_budget: int,
     started_by: str, now: datetime, commit: bool = True,
@@ -49,12 +73,7 @@ def queue_checked_run(
     the current skills or tools, SkillMissing when a skill is gone. The budget is the definition's, clamped to
     `max_budget`. Every way of starting a run goes through here, so a run never starts from a version that would fail
     part way."""
-    definition = WorkflowDefinition.model_validate(version.document)
-    run_input = validate_run_input(definition, given)
-    try:
-        validate_workflow(version.document, registry, _NO_LIMITS, skills=lambda slug: latest_skill(session, slug))
-    except Invalid as invalid:
-        raise NoLongerFits(invalid.errors) from None
+    definition, run_input = check_runnable(session, version, given, registry)
     run = new_run(session, version, run_input, started_by=started_by,
                   token_budget=min(definition.limits.token_budget, max_budget), now=now)
     if commit:
