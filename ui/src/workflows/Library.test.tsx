@@ -215,7 +215,7 @@ describe('Workflow page', () => {
 
     open('/library/workflows/article-coverage?view=runs')
     const row = (await screen.findByRole('link', { name: '#9' })).closest('tr')!
-    expect(within(row).getByText('Queued by the daily schedule (2026-12-04)')).toBeInTheDocument()
+    expect(within(row).getByText('Queued by the schedule (2026-12-04)')).toBeInTheDocument()
     expect(within(screen.getByRole('link', { name: '#8' }).closest('tr')!).queryByText(/Queued by/)).not.toBeInTheDocument()
   })
 

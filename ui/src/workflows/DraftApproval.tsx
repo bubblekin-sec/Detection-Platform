@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { listTools, type DefinitionKind, type ToolInfo } from '../api'
 import { formatNumber } from '../format'
 import { dataQueryHref } from '../routes'
-import { TIER_TEXT, triggerText, type SkillDoc, type TriggerDoc, type WorkflowDoc } from './definitions'
+import { scheduleDays, scheduleTimes, TIER_TEXT, triggerText, type SkillDoc, type TriggerDoc, type WorkflowDoc } from './definitions'
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
 
@@ -60,6 +60,21 @@ function selfStarting(document: WorkflowDoc | null): TriggerDoc | null {
   return isObject(trigger) && (trigger.type === 'schedule' || trigger.type === 'new_article') ? (trigger as TriggerDoc) : null
 }
 
+/** The same trigger, however its fields are ordered or written ("07:00" or ["07:00"]; all seven days or none). */
+function sameTrigger(a: TriggerDoc, b: TriggerDoc): boolean {
+  const canonical = (trigger: TriggerDoc) =>
+    trigger.type === 'schedule'
+      ? JSON.stringify([trigger.type, scheduleTimes(trigger), scheduleDays(trigger) ?? null, sortedKeys(trigger.input ?? {})])
+      : JSON.stringify(sortedKeys(trigger))
+  return canonical(a) === canonical(b)
+}
+
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys)
+  if (!isObject(value)) return value
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]))
+}
+
 /**
  * Only the latest version's trigger is live, so saving a draft can switch a workflow on, change what starts it, or
  * switch it off. Says which; nothing when it is run by hand before and after.
@@ -78,7 +93,7 @@ function TriggerChange({ document, base, latest }: { document: WorkflowDoc; base
       </div>
     )
   }
-  if (before && JSON.stringify(before) === JSON.stringify(next)) {
+  if (before && sameTrigger(before, next)) {
     return (
       <p className="banner banner-info">
         This workflow already starts by itself, and saving keeps that. {triggerText(next)} Its runs use the saved version
@@ -92,7 +107,7 @@ function TriggerChange({ document, base, latest }: { document: WorkflowDoc; base
       <p className="warning">
         <strong>{before ? 'Saving this draft changes what starts the workflow.' : 'Saving this draft switches it on.'}</strong>{' '}
         {triggerText(next)}
-        {next.type === 'schedule' && ' If that time has already passed today, the first run starts as soon as a worker picks it up.'}{' '}
+        {next.type === 'schedule' && ' If it runs today and a time has already passed, the run for the latest one starts as soon as a worker picks it up, unless it already ran for that time today.'}{' '}
         No one starts those runs. Each has a budget of {formatNumber(budget)} tokens, and the platform caps triggered runs
         a day. To try it by hand first, set Trigger to “Only when someone runs it” in the workflow's settings on the
         canvas before saving.

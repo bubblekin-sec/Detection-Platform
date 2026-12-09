@@ -218,7 +218,7 @@ def _workflow_summaries(session: Session) -> list[DefinitionSummary]:
         summaries.append(_summary(slug, version) if workflow is None else _summary(
             slug, version, inputs=[WorkflowInputOut(name=i.name, type=i.type) for i in workflow.inputs],
             steps=len(workflow.steps), loops=sum(step.type == "for_each" for step in workflow.steps),
-            trigger=workflow.trigger.model_dump(mode="json")))
+            trigger=workflow.trigger.model_dump(mode="json", exclude_none=True)))
     return summaries
 
 

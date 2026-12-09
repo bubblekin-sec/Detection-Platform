@@ -189,12 +189,48 @@ def test_a_schedule_runs_daily_at_a_utc_time_with_fixed_input_checked_like_a_run
         "type": "schedule", "daily_at": "06:30", "input": {"who": "ada"}}
 
     assert errors_for(triggered({"type": "schedule", "daily_at": "25:00"}, [])) == [
-        "trigger.daily_at: String should match pattern '^([01][0-9]|2[0-3]):[0-5][0-9]$'"]
+        "trigger.daily_at: '25:00' isn't a time as HH:MM (UTC), e.g. 09:00"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": ["09:00", "9:30"]}, [])) == [
+        "trigger.daily_at: '9:30' isn't a time as HH:MM (UTC), e.g. 09:00"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": "09:00\n"}, [])) == [
+        "trigger.daily_at: '09:00\\n' isn't a time as HH:MM (UTC), e.g. 09:00"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": 9}, [])) == [
+        "trigger.daily_at: give a time as HH:MM (UTC), e.g. 09:00, or a list of them"]
     assert errors_for(triggered({"type": "schedule", "daily_at": "06:00", "input": {"who": 3}},
                                 [{"name": "who", "type": "string"}])) == [
         "trigger.input.who: Input should be a valid string"]
     assert errors_for(triggered({"type": "schedule", "daily_at": "06:00"}, [{"name": "who", "type": "string"}])) == [
         "trigger.input.who: Field required"]
+
+
+def test_a_schedule_takes_days_and_several_times_stored_in_order():
+    def stored(trigger):
+        return validate_workflow(triggered(trigger, []), make_registry()).document()["trigger"]
+
+    assert stored({"type": "schedule", "daily_at": ["17:00", "09:00"], "days": ["fri", "mon"]}) == {
+        "type": "schedule", "daily_at": ["09:00", "17:00"], "days": ["mon", "fri"], "input": {}}
+    assert stored({"type": "schedule", "daily_at": ["09:00"]})["daily_at"] == "09:00"  # one time is a string
+    assert "days" not in stored({"type": "schedule", "daily_at": "09:00",
+                                 "days": ["sun", "sat", "fri", "thu", "wed", "tue", "mon"]})  # every day
+
+    assert errors_for(triggered({"type": "schedule", "daily_at": "09:00", "days": ["monday"]}, [])) == [
+        "trigger.days.0: Input should be 'mon', 'tue', 'wed', 'thu', 'fri', 'sat' or 'sun'"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": "09:00", "days": ["mon", "mon"]}, [])) == [
+        "trigger.days: mon is listed twice"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": ["09:00", "09:00"]}, [])) == [
+        "trigger.daily_at: 09:00 is listed twice"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": []}, [])) == [
+        "trigger.daily_at: List should have at least 1 item after validation, not 0"]
+    assert errors_for(triggered({"type": "schedule", "daily_at": "09:00", "days": []}, [])) == [
+        "trigger.days: List should have at least 1 item after validation, not 0"]
+
+
+def test_a_schedule_may_not_ask_for_more_times_than_the_platform_runs_a_day():
+    hourly = triggered({"type": "schedule", "daily_at": [f"{hour:02}:00" for hour in range(24)]}, [])
+    assert errors_for(hourly, Caps(max_triggered_runs_per_day=10)) == [
+        "trigger.daily_at: 24 times a day is more than the 10 triggered runs a workflow may queue a day on this platform"]
+    validate_workflow(hourly, make_registry(), Caps(max_triggered_runs_per_day=24))
+    validate_workflow(hourly, make_registry())  # the host didn't say: not checked
 
 
 def test_every_seeded_workflow_still_stores_its_document_unchanged():

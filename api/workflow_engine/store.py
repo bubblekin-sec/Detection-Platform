@@ -162,7 +162,7 @@ class TriggerFire(EngineBase):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     definition_id: Mapped[int] = mapped_column(ForeignKey("wf_definitions.id"))
     trigger_type: Mapped[str] = mapped_column(Unicode(20))  # new_article or schedule
-    fire_key: Mapped[str] = mapped_column(Unicode(200))  # "article:<id>", "schedule:<YYYY-MM-DD>"
+    fire_key: Mapped[str] = mapped_column(Unicode(200))  # "article:<id>", "schedule:<YYYY-MM-DD>[T<HH:MM>]"
     status: Mapped[str] = mapped_column(Unicode(20))  # queued, deferred (over the daily cap) or skipped
     # The run it queued. Not unique: SQL Server lets a unique column hold only one NULL.
     run_id: Mapped[int | None] = mapped_column(ForeignKey("wf_runs.id"), nullable=True, index=True)

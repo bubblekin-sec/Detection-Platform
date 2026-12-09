@@ -24,9 +24,11 @@ its for_each and earlier sub-steps of the same item; steps after the for_each re
 the for_each's output.
 """
 
+import re
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, WithJsonSchema, field_serializer,
+                      field_validator, model_validator)
 
 FORMAT_VERSION = 1
 
@@ -77,13 +79,71 @@ class NewArticleTrigger(_Strict):
     input: Identifier = Field(description="The integer workflow input that receives the article id.")
 
 
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # in week order; Python's date.weekday() indexes it
+Day = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+TIME_PATTERN = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+Time = Annotated[str, StringConstraints(pattern=TIME_PATTERN)]
+TIMES_SCHEMA = {
+    "anyOf": [{"type": "string", "pattern": TIME_PATTERN},
+              {"type": "array", "items": {"type": "string", "pattern": TIME_PATTERN}, "minItems": 1, "maxItems": 24,
+               "uniqueItems": True}],
+    "description": "When to run, in UTC: \"HH:MM\", or a list of up to 24 times a day (\"every 6 hours\" is "
+                   "[\"00:00\", \"06:00\", \"12:00\", \"18:00\"]). Stored sorted; one time is stored as a string. No "
+                   "more times than the platform's triggered runs a workflow may queue a day (10 by default).",
+}
+
+
 class ScheduleTrigger(_Strict):
-    """A run once a day, at or after `daily_at` (UTC), with the fixed `input`. A day the runner was down is run when it
-    comes back, if still the same day; missed days are not made up."""
+    """A run at or after each of the `daily_at` times (UTC), on the `days` listed (every day when omitted), with the
+    fixed `input`. When the runner was down, the latest time that has passed today runs when it comes back; earlier
+    times that day and missed days are not made up."""
 
     type: Literal["schedule"]
-    daily_at: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$", description="HH:MM, UTC.")
+    daily_at: Annotated[list[Time], WithJsonSchema(TIMES_SCHEMA)] = Field(min_length=1, max_length=24)
+    days: list[Day] | None = Field(
+        default=None, min_length=1, max_length=7, json_schema_extra={"uniqueItems": True},
+        description="The days to run on (UTC), e.g. [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"] for weekdays. "
+                    "Omit it to run every day.")
     input: dict[str, Any] = Field(default_factory=dict, description="The run input, checked like a run's.")
+
+    @field_validator("daily_at", mode="before")
+    @classmethod
+    def _one_time(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            raise ValueError("give a time as HH:MM (UTC), e.g. 09:00, or a list of them")
+        for time in value:
+            if isinstance(time, str) and not re.fullmatch(TIME_PATTERN, time):
+                raise ValueError(f"{time!r} isn't a time as HH:MM (UTC), e.g. 09:00")
+        return value
+
+    @field_validator("daily_at")
+    @classmethod
+    def _times(cls, value: list[str]) -> list[str]:
+        for time in value:
+            if value.count(time) > 1:
+                raise ValueError(f"{time} is listed twice")
+        return sorted(value)
+
+    @field_serializer("daily_at")
+    def _stored(self, value: list[str]) -> str | list[str]:
+        return value[0] if len(value) == 1 else value  # one time is stored as it always was
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        for day in value:
+            if value.count(day) > 1:
+                raise ValueError(f"{day} is listed twice")
+        return None if len(value) == len(DAYS) else sorted(value, key=DAYS.index)  # all seven: every day
+
+
+    def runs_on(self, weekday: int) -> bool:
+        """Whether it runs on this day of the week (Monday is 0)."""
+        return self.days is None or DAYS[weekday] in self.days
 
 
 Trigger = Annotated[ManualTrigger | NewArticleTrigger | ScheduleTrigger, Field(discriminator="type")]

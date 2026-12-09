@@ -4,7 +4,7 @@ The engine decides what a fire does; the host decides when one happens:
   new_article  the host calls `fire_trigger` for each workflow in `triggered_workflows(session, "new_article")` when it
                stores an article that passes its priority gate, with the key "article:<id>";
   schedule     the host calls `fire_due_schedules` regularly (here: every worker pass), which fires each scheduled
-               workflow once per UTC day, at or after its `daily_at`.
+               workflow at or after each of its `daily_at` times (UTC) on its `days`.
 Only the latest version of a workflow is triggered. A fire is recorded in wf_trigger_fires whatever its outcome, under
 a key unique per workflow, so it never happens twice. Fires are capped per workflow per UTC day (`max_per_day`, the
 host's setting; 0 turns triggers off); fires past the cap are recorded `deferred` and not retried.
@@ -174,15 +174,23 @@ def fire_due_schedules(
     session: Session, registry: ToolRegistry, *, max_budget: int, max_per_day: int, now: datetime,
     skip_reason: Callable[[str], str | None] = lambda slug: None,
 ) -> list[TriggerFire]:
-    """Fire every scheduled workflow whose `daily_at` has passed today (UTC) and that hasn't fired today. Cheap
+    """Fire every scheduled workflow that runs today (UTC) and has a time that has passed, once per time: a workflow
+    with one time fires once a day (key `schedule:<date>`), one with several once per time (`schedule:<date>T<HH:MM>`),
+    the latest time that has passed only, so earlier ones missed while the runner was down are not made up. Cheap
     enough to call every few seconds: one query for the latest versions, one per due workflow."""
     utc = now.astimezone(UTC)
+    clock = utc.strftime("%H:%M")
     fired = []
     for slug, version, definition in triggered_workflows(session, "schedule"):
-        if utc.strftime("%H:%M") < definition.trigger.daily_at:
+        trigger = definition.trigger
+        passed = [time for time in trigger.daily_at if time <= clock]
+        if not trigger.runs_on(utc.weekday()) or not passed:
             continue
+        key = f"schedule:{utc.date().isoformat()}"
+        if len(trigger.daily_at) > 1:
+            key += f"T{passed[-1]}"
         try:  # one workflow's problem must not stop the others' schedules
-            fire = fire_trigger(session, version, f"schedule:{utc.date().isoformat()}", definition.trigger.input,
+            fire = fire_trigger(session, version, key, trigger.input,
                                 registry=registry, max_budget=max_budget, max_per_day=max_per_day, now=now,
                                 skip_reason=skip_reason(slug))
         except Exception:

@@ -300,7 +300,7 @@ describe('Workflow canvas', () => {
     expect(document.steps![0].input).toEqual({ article_id: '$input.id' })
   })
 
-  it('sets the trigger to new articles or a daily time, in the same document', async () => {
+  it('sets the trigger to new articles or a schedule with times and days, in the same document', async () => {
     routes()
     const user = userEvent.setup()
     await openCanvas()
@@ -309,19 +309,37 @@ describe('Workflow canvas', () => {
     expect(screen.getByText('Runs for each new article that passes the priority gate.')).toBeInTheDocument()
     expect(within(trigger).getByLabelText('Article id goes to')).toHaveValue('article_id')
 
-    await user.click(within(trigger).getByRole('radio', { name: /every day/i }))
-    const time = within(trigger).getByLabelText('Time (UTC)')
+    await user.click(within(trigger).getByRole('radio', { name: 'On a schedule' }))
+    expect(screen.getByText('Runs every day at 06:00 UTC.')).toBeInTheDocument()
+    const time = within(trigger).getByLabelText('Times (UTC)')
     await user.clear(time)
     await user.type(time, '7am{Enter}')
-    expect(within(trigger).getByText('A time as HH:MM, 24-hour, UTC.')).toBeInTheDocument()
+    expect(within(trigger).getByText("7am isn't a time as HH:MM, 24-hour, UTC.")).toBeInTheDocument()
     await user.clear(time)
-    await user.type(time, '07:30{Enter}')
+    await user.type(time, '17:00, 07:30{Enter}')
+    expect(screen.getByText('Runs every day at 07:30 and 17:00 UTC.')).toBeInTheDocument()
+    const days = within(trigger).getByRole('group', { name: 'Days (UTC)' })
+    await user.click(within(days).getByRole('button', { name: 'Weekdays' }))
+    expect(screen.getByText('Runs on weekdays at 07:30 and 17:00 UTC.')).toBeInTheDocument()
+    await user.click(within(days).getByRole('checkbox', { name: 'Tue' }))
+    await user.click(within(days).getByRole('checkbox', { name: 'Thu' }))
+    expect(screen.getByText('Runs on Mon, Wed and Fri at 07:30 and 17:00 UTC.')).toBeInTheDocument()
+    await user.click(within(days).getByRole('checkbox', { name: 'Mon' }))
+    await user.click(within(days).getByRole('checkbox', { name: 'Wed' }))
+    await user.click(within(days).getByRole('checkbox', { name: 'Fri' })) // the last one stays, and says why
+    expect(within(days).getByRole('alert')).toHaveTextContent('A schedule runs on at least one day.')
+    expect(within(days).getByRole('checkbox', { name: 'Fri' })).toBeChecked()
+    await user.click(within(days).getByRole('checkbox', { name: 'Mon' }))
+    await user.click(within(days).getByRole('checkbox', { name: 'Wed' }))
+    expect(within(days).queryByRole('alert')).not.toBeInTheDocument()
     const fixed = within(trigger).getByLabelText('Run input (JSON)')
     await user.clear(fixed)
     await user.type(fixed, '{{"article_id": 12}')
     await user.tab()
     await user.click(screen.getByRole('link', { name: 'JSON' }))
     const document = JSON.parse((screen.getByLabelText('Definition (JSON)') as HTMLTextAreaElement).value) as WorkflowDoc
-    expect(document.trigger).toEqual({ type: 'schedule', daily_at: '07:30', input: { article_id: 12 } })
+    expect(document.trigger).toEqual({
+      type: 'schedule', daily_at: ['07:30', '17:00'], days: ['mon', 'wed', 'fri'], input: { article_id: 12 },
+    })
   })
 })

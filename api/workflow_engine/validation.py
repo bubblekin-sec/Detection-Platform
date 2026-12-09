@@ -33,6 +33,9 @@ class Caps:
     max_steps: int = 50  # counting the steps inside each for_each
     max_items: int = 100  # the largest for_each `max_items` a definition may ask for
     max_turns: int = 10  # the largest `limits.max_turns` a skill that calls tools may ask for
+    # The triggered runs a workflow may queue a day (the host's cap on fire_trigger), so a schedule can't ask for more
+    # times a day than will run; None (or 0, triggers off) doesn't check.
+    max_triggered_runs_per_day: int | None = None
 
 
 class Invalid(ValueError):
@@ -188,7 +191,7 @@ def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, s
         if item.name in inputs:
             errors.append(f"inputs.{index}.name: '{item.name}' is used by another input")
         inputs.setdefault(item.name, item)
-    errors += _trigger_errors(definition)
+    errors += _trigger_errors(definition, caps)
     inside = {sub.id: step.id for step in definition.steps if step.type == "for_each" for sub in step.steps}
     scope = _Scope(inputs, {}, inside)
     ids: set[str] = set()
@@ -204,15 +207,21 @@ def _check(definition: WorkflowDefinition, registry: ToolRegistry, caps: Caps, s
     return errors
 
 
-def _trigger_errors(definition: WorkflowDefinition) -> list[str]:
-    """A triggered run has no one to ask for input: the trigger must supply every required input."""
+def _trigger_errors(definition: WorkflowDefinition, caps: Caps) -> list[str]:
+    """A triggered run has no one to ask for input: the trigger must supply every required input. A schedule may not
+    ask for more times a day than the platform lets a workflow's trigger queue."""
     trigger = definition.trigger
     if trigger.type == "schedule":
+        errors = []
+        cap = caps.max_triggered_runs_per_day
+        if cap and len(trigger.daily_at) > cap:
+            errors.append(f"trigger.daily_at: {len(trigger.daily_at)} times a day is more than the {cap} triggered runs "
+                          "a workflow may queue a day on this platform")
         try:
             validate_run_input(definition, trigger.input)
         except Invalid as invalid:
-            return [f"trigger.{error}" for error in invalid.errors]
-        return []
+            errors += [f"trigger.{error}" for error in invalid.errors]
+        return errors
     if trigger.type != "new_article":
         return []
     named = next((item for item in definition.inputs if item.name == trigger.input), None)

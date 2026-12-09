@@ -32,7 +32,44 @@ export interface StepDoc {
 export type TriggerDoc =
   | { type: 'manual' }
   | { type: 'new_article'; input: string }
-  | { type: 'schedule'; daily_at: string; input?: Record<string, unknown> }
+  | { type: 'schedule'; daily_at: string | string[]; days?: Day[]; input?: Record<string, unknown> }
+
+/** Days of the week as a schedule names them, in week order. */
+export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
+export type Day = (typeof DAYS)[number]
+export const DAY_NAMES: Record<Day, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' }
+export const WEEKDAYS: Day[] = ['mon', 'tue', 'wed', 'thu', 'fri']
+
+/**
+ * A schedule's times of day, sorted ("07:00" or ["09:00", "17:00"] in the document). Tolerates a half-edited document
+ * (anything else is no times), since banners read drafts before the API has checked them.
+ */
+export function scheduleTimes(trigger: { daily_at?: unknown }): string[] {
+  const value = trigger.daily_at
+  const times = Array.isArray(value) ? value : [value]
+  return [...new Set(times.filter((time): time is string => typeof time === 'string'))].sort()
+}
+
+/** A schedule's days in week order; undefined (every day) for none, all seven, or anything that isn't a list. */
+export function scheduleDays(trigger: { days?: unknown }): Day[] | undefined {
+  if (!Array.isArray(trigger.days)) return undefined
+  const days = DAYS.filter((day) => (trigger.days as unknown[]).includes(day))
+  return days.length === 0 || days.length === DAYS.length ? undefined : days
+}
+
+/** "a, b and c". */
+function listed(words: string[]): string {
+  return words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
+}
+
+/** "every day", "on weekdays", "at weekends", "on Mon, Wed and Fri". */
+export function daysText(days: Day[] | undefined): string {
+  const chosen = Array.isArray(days) ? DAYS.filter((day) => days.includes(day)) : [...DAYS]
+  if (chosen.length === DAYS.length) return 'every day'
+  if (chosen.join() === WEEKDAYS.join()) return 'on weekdays'
+  if (chosen.join() === 'sat,sun') return 'at weekends'
+  return `on ${listed(chosen.map((day) => DAY_NAMES[day]))}`
+}
 
 export interface WorkflowDoc {
   slug?: string
@@ -148,16 +185,22 @@ export function conditionText(when: ConditionDoc): string {
 /** The trigger in one sentence, for the definition page and the canvas. */
 export function triggerText(trigger: TriggerDoc | undefined): string {
   if (trigger?.type === 'new_article') return 'Runs for each new article that passes the priority gate.'
-  if (trigger?.type === 'schedule') return `Runs every day at ${trigger.daily_at} UTC.`
+  if (trigger?.type === 'schedule') return `Runs ${daysText(scheduleDays(trigger))} at ${listed(scheduleTimes(trigger))} UTC.`
   return 'Runs only when someone starts it.'
 }
 
-/** What queued a run, from its trigger fire ("article:12", "schedule:2026-12-04"); null for a run someone started. */
+/**
+ * What queued a run, from its trigger fire ("article:12", "schedule:2026-12-04", "schedule:2026-12-04T09:00" for a
+ * schedule with several times); null for a run someone started.
+ */
 export function queuedBy(trigger: { type: string; key: string } | null | undefined): { text: string; articleId: number | null } | null {
   if (!trigger) return null
-  const [, value = ''] = trigger.key.split(':', 2)
+  const value = trigger.key.slice(trigger.key.indexOf(':') + 1) // only the first colon: a time has its own
   if (trigger.type === 'new_article') return { text: `Queued by new article #${value}`, articleId: Number(value) || null }
-  if (trigger.type === 'schedule') return { text: `Queued by the daily schedule (${value})`, articleId: null }
+  if (trigger.type === 'schedule') {
+    const [date, time] = value.split('T')
+    return { text: `Queued by the schedule (${time ? `${date} ${time} UTC` : date})`, articleId: null }
+  }
   return { text: `Queued by ${trigger.type}`, articleId: null }
 }
 

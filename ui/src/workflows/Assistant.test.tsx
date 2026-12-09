@@ -501,7 +501,7 @@ describe('Editing an assistant draft', () => {
 
     const warning = await screen.findByText('Saving this draft switches it on.')
     expect(warning.parentElement).toHaveTextContent(
-      'Runs every day at 06:00 UTC. If that time has already passed today, the first run starts as soon as a worker picks it up.')
+      'Runs every day at 06:00 UTC. If it runs today and a time has already passed, the run for the latest one starts as soon as a worker picks it up, unless it already ran for that time today.')
     expect(warning.parentElement).toHaveTextContent('Each has a budget of 1,000 tokens')
 
     // Text that parses but is no document says nothing about triggers, and the edit is still there to fix.
@@ -583,6 +583,20 @@ describe('Editing an assistant draft', () => {
     await user.paste(JSON.stringify({ ...DOCUMENT, trigger }))
     expect(screen.getByText(/already starts by itself, and saving keeps that/)).toBeInTheDocument()
     expect(screen.queryByText(/switches/)).not.toBeInTheDocument()
+
+    // The same schedule written another way (a one-item list, all seven days, keys reordered) is still the same.
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(JSON.stringify({ ...DOCUMENT, trigger: {
+      input: {}, days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], daily_at: ['06:00'], type: 'schedule' } }))
+    expect(screen.getByText(/already starts by itself, and saving keeps that/)).toBeInTheDocument()
+
+    // A half-edited schedule never takes the page down.
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(JSON.stringify({ ...DOCUMENT, trigger: { type: 'schedule', daily_at: 7, days: true, input: {} } }))
+    expect(screen.getByText(/Saving this draft changes what starts the workflow/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Definition (JSON)')).toBeInTheDocument()
   })
 
   it('says when the tools of a skill draft could not be checked, and keeps the panel to drafts', async () => {

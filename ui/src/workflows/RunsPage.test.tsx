@@ -52,7 +52,7 @@ describe('Workflow runs', () => {
     expect(rows[2]).toHaveTextContent('Daily article stats')
     expect(rows[2]).toHaveTextContent('hours 24 · profile detection')
     expect(rows[2]).toHaveTextContent('Failed')
-    expect(rows[2]).toHaveTextContent('Queued by the daily schedule (2026-12-09)')
+    expect(rows[2]).toHaveTextContent('Queued by the schedule (2026-12-09)')
     // The assistant's own runs aren't offered as one of "all workflows", only on their own.
     const options = within(screen.getByLabelText('Workflow')).getAllByRole('option').map((option) => option.textContent)
     expect(options).toEqual(['All workflows', 'SOC briefing with IOCs', 'Daily article stats', 'Library assistant (its messages)'])

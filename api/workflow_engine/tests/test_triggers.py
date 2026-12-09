@@ -112,6 +112,56 @@ def test_a_schedule_fires_once_a_day_at_or_after_its_time(session_factory):
     assert [run.input for run in runs(session_factory)] == [{"who": "ada"}, {"who": "ada"}]
 
 
+def _due(session_factory, now):
+    with session_factory() as session:
+        return [fire.fire_key for fire in fire_due_schedules(session, make_registry(), max_budget=500, max_per_day=10,
+                                                             now=now)]
+
+
+def test_a_schedule_with_days_runs_only_on_them(session_factory):
+    save(session_factory, {"type": "schedule", "daily_at": "07:00", "days": ["mon", "tue", "wed", "thu", "fri"],
+                           "input": {"who": "ada"}}, inputs=[{"name": "who", "type": "string"}])
+    friday, saturday, monday = NOW, NOW + timedelta(days=1), NOW + timedelta(days=3)  # 2026-12-04 is a Friday
+
+    assert _due(session_factory, friday.replace(hour=8)) == ["schedule:2026-12-04"]
+    assert _due(session_factory, saturday.replace(hour=8)) == []
+    assert _due(session_factory, monday.replace(hour=6, minute=59)) == []
+    assert _due(session_factory, monday.replace(hour=7)) == ["schedule:2026-12-07"]
+    assert [fire.fire_key for fire in fires(session_factory)] == ["schedule:2026-12-04", "schedule:2026-12-07"]
+
+
+def test_a_schedule_with_several_times_fires_once_per_time_and_only_the_latest_one_missed(session_factory):
+    save(session_factory, {"type": "schedule", "daily_at": ["17:00", "09:00", "12:00"], "input": {"who": "ada"}},
+         inputs=[{"name": "who", "type": "string"}])
+
+    assert _due(session_factory, NOW.replace(hour=8)) == []
+    assert _due(session_factory, NOW.replace(hour=9)) == ["schedule:2026-12-04T09:00"]
+    assert _due(session_factory, NOW.replace(hour=11)) == []
+    # Down from 11:00 to 18:00: 12:00 is not made up, 17:00 fires once.
+    assert _due(session_factory, NOW.replace(hour=18)) == ["schedule:2026-12-04T17:00"]
+    assert _due(session_factory, NOW.replace(hour=23)) == []
+    assert _due(session_factory, (NOW + timedelta(days=1)).replace(hour=9, minute=30)) == ["schedule:2026-12-05T09:00"]
+    assert len(runs(session_factory)) == 3
+
+
+def test_several_times_share_the_daily_cap_and_switching_back_to_one_time_can_add_a_run(session_factory):
+    inputs = [{"name": "who", "type": "string"}]
+    save(session_factory, {"type": "schedule", "daily_at": ["06:00", "08:00", "10:00"], "input": {"who": "ada"}},
+         inputs=inputs)
+
+    def due(now):
+        with session_factory() as session:
+            return [(fire.fire_key, fire.status) for fire in
+                    fire_due_schedules(session, make_registry(), max_budget=500, max_per_day=2, now=now)]
+
+    assert due(NOW.replace(hour=6)) + due(NOW.replace(hour=8)) + due(NOW.replace(hour=10)) == [
+        ("schedule:2026-12-04T06:00", QUEUED), ("schedule:2026-12-04T08:00", QUEUED),
+        ("schedule:2026-12-04T10:00", DEFERRED)]
+    # One time a day uses the date key, which hasn't fired: documented, it can add a run that day (here deferred).
+    save(session_factory, {"type": "schedule", "daily_at": "06:00", "input": {"who": "ada"}}, inputs=inputs)
+    assert due(NOW.replace(hour=11)) == [("schedule:2026-12-04", DEFERRED)]
+
+
 def _together(session_factory, version, keys, max_per_day):
     """Fire `keys` from as many threads at once, each with its own session, as concurrent fetches or runners would."""
     start = threading.Barrier(len(keys))

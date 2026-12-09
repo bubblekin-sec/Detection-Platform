@@ -197,8 +197,8 @@ placed on their lines. A workflow is also edited on a canvas over the same docum
 moved by dragging or from the keyboard, and wired with a per-input source picker read from the tools' and skills'
 schemas (`GET /api/tools`), with a Check that validates without saving (`POST /api/workflows/{slug}/validate`). A library assistant (`/library/assistant`) drafts workflows and skills on request with the
 engine's assistant tool set; a draft is never runnable and becomes a version only when a person saves it in the
-editor. A workflow can also be started by a trigger: each new article that passes the priority gate, or once a day
-at a UTC time, capped per workflow per day (`wf_trigger_fires` makes each fire happen once); the canvas sets the
+editor. A workflow can also be started by a trigger: each new article that passes the priority gate, or a schedule
+of one or more UTC times a day on chosen days (every day, weekdays, any days), capped per workflow per day (`wf_trigger_fires` makes each fire happen once); the canvas sets the
 trigger and run pages say what queued a run. `cli export-workflows` writes the library to files for git, modelled
 on `sync-rules`. The step-by-step instructions are in
 [api/workflow_engine/PORTING.md](../api/workflow_engine/PORTING.md), which travels with the folder.
@@ -206,6 +206,13 @@ on `sync-rules`. The step-by-step instructions are in
 Definition format change (2026-12-08): a skill may list at most 16 `allowed_tools`, up from 10 (`SkillDefinition` in
 `definitions.py` and the generated `schema/skill-v1.schema.json`), because the library assistant now also drafts
 hunting queries (`list_hunting_catalog`, `draft_hunting_query`, 11 tools in all). Existing skills stay valid.
+
+Definition format change (2026-12-09): a schedule trigger's `daily_at` may be a list of up to 24 UTC times, and an
+optional `days` list (`mon` … `sun`) limits the days it runs (`ScheduleTrigger` in `definitions.py`, the generated
+`schema/workflow-v1.schema.json`, and `fire_due_schedules`). A schedule with one time and no days is stored and fires
+exactly as before, with the same fire key; one with several times fires once per time (`schedule:<date>T<HH:MM>`).
+No table changes. `Caps.max_triggered_runs_per_day` (new, optional) refuses a schedule with more times than the
+per-workflow daily cap. Times are UTC only: a `timezone` field can be added later without breaking documents.
 
 ### What to copy and what to rewrite
 

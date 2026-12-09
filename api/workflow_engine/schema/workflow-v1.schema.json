@@ -240,13 +240,55 @@
     },
     "ScheduleTrigger": {
       "additionalProperties": false,
-      "description": "A run once a day, at or after `daily_at` (UTC), with the fixed `input`. A day the runner was down is run when it\ncomes back, if still the same day; missed days are not made up.",
+      "description": "A run at or after each of the `daily_at` times (UTC), on the `days` listed (every day when omitted), with the\nfixed `input`. When the runner was down, the latest time that has passed today runs when it comes back; earlier\ntimes that day and missed days are not made up.",
       "properties": {
         "daily_at": {
-          "description": "HH:MM, UTC.",
-          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-          "title": "Daily At",
-          "type": "string"
+          "anyOf": [
+            {
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": "string"
+            },
+            {
+              "items": {
+                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                "type": "string"
+              },
+              "maxItems": 24,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "description": "When to run, in UTC: \"HH:MM\", or a list of up to 24 times a day (\"every 6 hours\" is [\"00:00\", \"06:00\", \"12:00\", \"18:00\"]). Stored sorted; one time is stored as a string. No more times than the platform's triggered runs a workflow may queue a day (10 by default).",
+          "title": "Daily At"
+        },
+        "days": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "mon",
+                  "tue",
+                  "wed",
+                  "thu",
+                  "fri",
+                  "sat",
+                  "sun"
+                ],
+                "type": "string"
+              },
+              "maxItems": 7,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The days to run on (UTC), e.g. [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"] for weekdays. Omit it to run every day.",
+          "title": "Days",
+          "uniqueItems": true
         },
         "input": {
           "additionalProperties": true,

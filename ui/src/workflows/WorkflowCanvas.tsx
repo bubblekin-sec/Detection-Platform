@@ -19,7 +19,7 @@ import {
   type Place,
 } from './canvasEdit'
 import {
-  agentLimitsText, allSteps, parseReference, triggerText, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
+  agentLimitsText, allSteps, DAY_NAMES, DAYS, parseReference, scheduleDays, scheduleTimes, triggerText, WEEKDAYS, type Day, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
 } from './definitions'
 import { GraphBoundary } from './GraphBoundary'
 import { forEachOutput, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
@@ -514,7 +514,7 @@ function WorkflowSettings({
 const TRIGGER_CHOICES: { type: TriggerDoc['type']; label: string }[] = [
   { type: 'manual', label: 'Only when someone runs it' },
   { type: 'new_article', label: 'For each new article that passes the priority gate' },
-  { type: 'schedule', label: 'Every day at a set time' },
+  { type: 'schedule', label: 'On a schedule' },
 ]
 
 /** The trigger: who or what queues a run. Each choice writes the document's `trigger`; the API checks it on Check and Save. */
@@ -560,11 +560,17 @@ function TriggerSettings({ document, problems, onChange }: {
       {trigger.type === 'schedule' && (
         <>
           <TextField
-            label="Time (UTC)"
-            value={trigger.daily_at}
-            validate={(text) => (/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(text.trim()) ? null : 'A time as HH:MM, 24-hour, UTC.')}
-            onChange={(text) => set({ ...trigger, daily_at: text.trim() }, `Runs every day at ${text.trim()} UTC.`)}
+            label="Times (UTC)"
+            value={scheduleTimes(trigger).join(', ')}
+            hint="One or more times a day, 24-hour, separated by commas: 09:00, 17:00."
+            validate={timesProblem}
+            onChange={(text) => {
+              const times = parseTimes(text)
+              const next = { ...trigger, daily_at: times.length === 1 ? times[0] : times }
+              set(next, triggerText(next))
+            }}
           />
+          <DaysField trigger={trigger} onChange={(next) => set(next, triggerText(next))} />
           <TextField
             label="Run input (JSON)"
             value={JSON.stringify(trigger.input ?? {})}
@@ -586,10 +592,73 @@ function TriggerSettings({ document, problems, onChange }: {
         {trigger.type === 'manual'
           ? 'Runs from the library or an article page.'
           : trigger.type === 'schedule'
-            ? 'Fires once a day, at the first worker pass at or after this time. Saved after today’s time, it runs on the next pass; a day it has already run, a new time waits until tomorrow. Only the latest saved version’s trigger is live, and the platform caps triggered runs a day.'
+            ? 'Fires at the first worker pass at or after each time, on the days ticked. If the worker was down, only the latest time that has passed that day runs; missed days are not made up. With one time a day, a day it has already run, a new time waits until tomorrow. Only the latest saved version’s trigger is live, and the platform caps triggered runs a day: times past the cap don’t run.'
             : 'Each workflow gets a few triggered runs a day (the platform sets how many), and nothing runs without a worker. Only the latest saved version’s trigger is live.'}
       </p>
       {problems.length > 0 && <ProblemList problems={problems} />}
+    </fieldset>
+  )
+}
+
+const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
+
+function parseTimes(text: string): string[] {
+  return [...new Set(text.split(/[\s,]+/).filter(Boolean))].sort()
+}
+
+function timesProblem(text: string): string | null {
+  const times = text.split(/[\s,]+/).filter(Boolean)
+  if (times.length === 0) return 'At least one time, as HH:MM.'
+  const bad = times.find((time) => !TIME.test(time))
+  if (bad) return `${bad} isn't a time as HH:MM, 24-hour, UTC.`
+  if (new Set(times).size > 24) return 'At most 24 times a day.'
+  return null
+}
+
+/** The days a schedule runs on: a box per day, with Every day and Weekdays as shortcuts. All seven means every day. */
+function DaysField({ trigger, onChange }: {
+  trigger: Extract<TriggerDoc, { type: 'schedule' }>
+  onChange: (next: Extract<TriggerDoc, { type: 'schedule' }>) => void
+}) {
+  const chosen: Day[] = scheduleDays(trigger) ?? [...DAYS]
+  const [lastDay, setLastDay] = useState(false)
+  // Written in the stored order (type, daily_at, days, input), so an unchanged trigger reads as unchanged.
+  const write = (days: Day[]) => {
+    setLastDay(false)
+    const { type, daily_at, input } = trigger
+    onChange(days.length === DAYS.length ? { type, daily_at, input } : { type, daily_at, days: DAYS.filter((day) => days.includes(day)), input })
+  }
+  const toggle = (day: Day, on: boolean) => {
+    if (on && chosen.length === 1) return setLastDay(true) // a schedule runs on at least one day
+    write(on ? chosen.filter((other) => other !== day) : [...chosen, day])
+  }
+  return (
+    <fieldset className="schedule-days">
+      <legend>Days (UTC)</legend>
+      <div className="trigger-options">
+        {DAYS.map((day) => {
+          const on = chosen.includes(day)
+          return (
+            <label key={day} className="inline-label">
+              <input type="checkbox" checked={on} onChange={() => toggle(day, on)} />
+              {DAY_NAMES[day]}
+            </label>
+          )
+        })}
+      </div>
+      <div className="trigger-options">
+        <button type="button" className="link-button small" onClick={() => write([...DAYS])}>
+          Every day
+        </button>
+        <button type="button" className="link-button small" onClick={() => write(WEEKDAYS)}>
+          Weekdays
+        </button>
+      </div>
+      {lastDay && (
+        <p className="field-error" role="alert">
+          A schedule runs on at least one day. Tick another day first, or switch the trigger off.
+        </p>
+      )}
     </fieldset>
   )
 }

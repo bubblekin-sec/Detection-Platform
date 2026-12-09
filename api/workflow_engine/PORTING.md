@@ -11,7 +11,7 @@ technique ids, search a detection catalog and build a coverage report. An agent 
 in a loop the engine owns, with turn and token limits (see "Agent steps"). Drafting rules for coverage gaps is the
 host's (see "Drafting rules"). An assistant tool set lets a chat assistant read the library, validate documents and
 save drafts that a person turns into versions (see "Assistant tools"). A workflow can be started by a trigger (each
-new article the host lets through, or once a day), and the library can be exported to files for git (see "Triggers and
+new article the host lets through, or a schedule of UTC times on chosen days), and the library can be exported to files for git (see "Triggers and
 export").
 
 ## What this package is
@@ -41,8 +41,10 @@ Step ids are unique across the whole workflow, sub-steps included.
 
 A workflow's `trigger` says what starts it besides a person: `{"type": "manual"}` (the default), `{"type":
 "new_article", "input": "<integer input>"}` (a run per new article, with its id in that input; no other input may be
-required), or `{"type": "schedule", "daily_at": "HH:MM", "input": {...}}` (once a day, UTC, with that run input,
-checked like a run's). Only the latest version's trigger is live.
+required), or `{"type": "schedule", "daily_at": "HH:MM" or ["HH:MM", ...], "days": ["mon", ...], "input": {...}}` (at
+each of up to 24 UTC times a day, on the days listed or every day when `days` is omitted, with that run input,
+checked like a run's; times are stored sorted, one time as a string, and all seven days as no `days`). Only the
+latest version's trigger is live.
 
 It depends only on the Python standard library, `pydantic` (v2) and `sqlalchemy` (2.x). `tests/test_package.py`
 fails if any other import appears, including one from the host application.
@@ -198,9 +200,10 @@ fails if any other import appears, including one from the host application.
       (`api/app/workflows/triggers.py`) for articles at or above a priority profile's threshold, and never lets a
       failure there fail the fetch.
 11. **Set the caps** from the host's settings: `Caps(max_token_budget=..., max_steps=..., max_items=...,
-    max_turns=...)` for validation (`max_steps` counts sub-steps; `max_items` bounds each `for_each`'s `max_items`,
-    default 100; `max_turns` bounds an agent skill's `limits.max_turns`, default 10), and the same budget maximum when
-    queueing.
+    max_turns=..., max_triggered_runs_per_day=...)` for validation (`max_steps` counts sub-steps; `max_items` bounds
+    each `for_each`'s `max_items`, default 100; `max_turns` bounds an agent skill's `limits.max_turns`, default 10;
+    `max_triggered_runs_per_day`, the same number as `fire_trigger`'s `max_per_day`, bounds a schedule's times a day,
+    unchecked when None or 0), and the same budget maximum when queueing.
 12. **Run the engine's tests** against the host's database (below).
 
 ## Triggers and export
@@ -217,8 +220,13 @@ fires count the cap one at a time. Outcomes:
 | `skipped` | The run could not start (the version no longer fits its skills or tools; `detail` says why), or the host passed `skip_reason` (the source repository does for its assistant's own daily cap) |
 
 `max_per_day` 0 fires nothing and records nothing. `fire_due_schedules` fires each workflow whose latest version has a
-schedule once per UTC day, with the key `schedule:<YYYY-MM-DD>`, at the first call at or after `daily_at`; a day the
-runner was down is fired when it comes back that day, and missed days are not made up.
+schedule, on a UTC day in its `days`, at the first call at or after each `daily_at` time: with one time, once that day
+with the key `schedule:<YYYY-MM-DD>` (as before `days` and several times existed); with several, once per time with
+`schedule:<YYYY-MM-DD>T<HH:MM>`. Only the latest time that has passed fires, so times missed while the runner was down
+are not made up (nor are missed days), and nothing is recorded for them; a worker busy with a long run between two
+close times skips the earlier one the same way. Switching a workflow between one time and several on a day it already
+fired can add one run that day, since the two use different keys. Several times share the per-day cap, and validation
+refuses more times than `Caps.max_triggered_runs_per_day`; fires past the cap are recorded `deferred`.
 
 **Export.** `export_definitions(session, folder)` writes the latest version of every skill and workflow as
 `skills/<slug>.json` and `workflows/<slug>.json` (the canonical document, two-space JSON, UTF-8, LF), plus
@@ -485,6 +493,5 @@ no system driver.
 
 ## What is not here yet
 
-Every planned slice is built. Deferred in the design (`docs/plans/workflow-builder.md`, "Deferred"): XQL drafting,
-parallel `for_each`, pausing a run for approval, permissions on definitions, importing definitions from files, and
-schedules other than once a day.
+Every planned slice is built. Deferred in the design (`docs/plans/workflow-builder.md`, "Deferred"): parallel `for_each`, pausing a run for approval, permissions on definitions, importing definitions from files,
+schedules in a time zone other than UTC, and intervals other than a list of times.
