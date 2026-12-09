@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "soc-briefing",
+  "name": "SOC briefing for one article",
+  "description": "Run by hand on one ingested article: fetches it and has the model write a short SOC analyst briefing (three sentences on what happened, affected products or platforms, and the ATT&CK technique ids the article mentions).",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "article_id",
+      "type": "integer",
+      "description": "The id of the ingested article to brief.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 100000
+  },
+  "steps": [
+    {
+      "id": "article",
+      "type": "tool",
+      "tool": "get_article",
+      "input": {
+        "article_id": "$input.article_id"
+      }
+    },
+    {
+      "id": "briefing",
+      "type": "skill",
+      "skill": "soc-briefing",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text"
+      }
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "format_version": 1,
+  "kind": "skill",
+  "slug": "extract-iocs",
+  "name": "Extract indicators of compromise",
+  "description": "Lists the indicators of compromise a threat intelligence article names (IP addresses, domains, URLs, file hashes and file paths), each with its type and the sentence it appears in, copied verbatim. Follow it with verify_quotes on the sentence field.",
+  "instructions": "You are a detection engineer reading a threat intelligence article (title and text in the input). List every indicator of compromise the article names, of these types only:\n- ip: an IPv4 or IPv6 address.\n- domain: a domain or host name.\n- url: a full URL (with scheme or path). List the URL once as a url; do not also list its domain separately unless the article names the domain on its own elsewhere.\n- hash: a file hash (MD5, SHA-1, SHA-256 or SHA-512).\n- file_path: a file or directory path on a system (Windows, Linux or macOS).\n\nFor each indicator:\n- type: one of the types above.\n- value: the indicator as the article writes it. If the article defangs it (for example hxxp://, [.] or [:]), give it refanged in value (http://, ., :).\n- sentence: the sentence of the article the indicator appears in, copied character for character, including any defanging, as it appears in the text. Do not paraphrase, shorten with ellipses, fix typos, or join separate passages. When the indicator sits in a list or table rather than a sentence, copy the line it is on. At most 500 characters; if the sentence is longer, copy the shortest contiguous part of it that contains the indicator.\n\nList an indicator once, with the first sentence it appears in. Include only indicators the article attributes to malicious or suspicious activity; leave out legitimate examples such as the vendor's own sites, reference links, documentation URLs and well-known public services named only as context. Do not invent or complete indicators the article does not give in full. If the article names no indicators, return an empty list.",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "title",
+      "text"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "The article's title."
+      },
+      "text": {
+        "type": "string",
+        "description": "The article's text."
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "iocs"
+    ],
+    "properties": {
+      "iocs": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "required": [
+            "type",
+            "value",
+            "sentence"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ip",
+                "domain",
+                "url",
+                "hash",
+                "file_path"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 2000,
+              "description": "The indicator, refanged."
+            },
+            "sentence": {
+              "type": "string",
+              "maxLength": 1000,
+              "description": "The sentence or line of the article it appears in, verbatim."
+            }
+          }
+        }
+      }
+    }
+  },
+  "model_tier": "strong",
+  "allowed_tools": [],
+  "limits": {
+    "max_output_tokens": 16000
+  }
+}

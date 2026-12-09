@@ -1,0 +1,60 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "soc-briefing-iocs",
+  "name": "SOC briefing with IOCs for one article",
+  "description": "Run by hand on one ingested article: fetches it, extracts its indicators of compromise (IPs, domains, URLs, hashes, file paths), keeps only those whose sentence is really in the article, and writes a SOC analyst briefing (what happened, affected products, ATT&CK ids the article mentions, the verified IOCs with their roles, and suggested analyst actions).",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "article_id",
+      "type": "integer",
+      "description": "The id of the ingested article to brief.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 150000
+  },
+  "steps": [
+    {
+      "id": "article",
+      "type": "tool",
+      "tool": "get_article",
+      "input": {
+        "article_id": "$input.article_id"
+      }
+    },
+    {
+      "id": "extract",
+      "type": "skill",
+      "skill": "extract-iocs",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text"
+      }
+    },
+    {
+      "id": "verify",
+      "type": "tool",
+      "tool": "verify_quotes",
+      "input": {
+        "text": "$steps.article.output.text",
+        "items": "$steps.extract.output.iocs",
+        "field": "sentence"
+      }
+    },
+    {
+      "id": "briefing",
+      "type": "skill",
+      "skill": "soc-briefing-iocs",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text",
+        "iocs": "$steps.verify.output.verified"
+      }
+    }
+  ]
+}

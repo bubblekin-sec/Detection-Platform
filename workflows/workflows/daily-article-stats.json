@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "daily-article-stats",
+  "name": "Daily article stats",
+  "description": "Every day at 07:00 UTC: articles fetched in the last 24 hours per source, how many were high priority under the detection profile, how many of those were extracted, and the percentage.",
+  "trigger": {
+    "type": "schedule",
+    "daily_at": "07:00",
+    "input": {
+      "hours": 24,
+      "profile": "detection"
+    }
+  },
+  "inputs": [
+    {
+      "name": "hours",
+      "type": "integer",
+      "description": "The window, in hours, ending when the step runs.",
+      "required": true
+    },
+    {
+      "name": "profile",
+      "type": "string",
+      "description": "The profile whose latest version and threshold are used.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 100000
+  },
+  "steps": [
+    {
+      "id": "stats",
+      "type": "tool",
+      "tool": "article_stats",
+      "input": {
+        "hours": "$input.hours",
+        "profile": "$input.profile"
+      }
+    }
+  ]
+}
