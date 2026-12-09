@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
 from app.db import make_engine, make_session_factory
+from app.enrichment.factory import LookupNotConfigured, build_lookup_clients
 from app.llm.factory import LLMNotConfigured, build_llm_client
 from app.pipeline.run import process_next_run
 from app.pipeline.workers import BEAT_INTERVAL, beat, forget, register
@@ -56,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
     except HuntingNotConfigured as error:
         print(f"Worker cannot start: {error}", file=sys.stderr)
         return 2
+    try:
+        lookups = build_lookup_clients(settings)
+    except LookupNotConfigured as error:
+        print(f"Worker cannot start: {error}", file=sys.stderr)
+        return 2
     # Azure stops revisions with SIGTERM: turn it into KeyboardInterrupt so an in-flight run is marked failed.
     signal.signal(signal.SIGTERM, _raise_interrupt)
 
@@ -67,11 +73,11 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     beating = threading.Thread(target=_beat_until, args=(stop, session_factory, worker_id, llm.provider), daemon=True)
     beating.start()
-    registry = build_registry(session_factory, settings, hunting=hunting)
+    registry = build_registry(session_factory, settings, hunting=hunting, lookups=lookups)
     workflow_runner = runner_settings(settings, session_factory)
     workflow_model = LLMModelClient(llm, settings)
-    log.info("Worker started (provider=%s, relevance=%s, hunting=%s)", llm.provider, settings.relevance_model,
-             ",".join(sorted(hunting)) or "off")
+    log.info("Worker started (provider=%s, relevance=%s, hunting=%s, lookups=%s)", llm.provider,
+             settings.relevance_model, ",".join(sorted(hunting)) or "off", ",".join(sorted(lookups)) or "off")
     try:
         while True:
             # Scheduled workflows first, so a run that falls due is claimed in the same pass.

@@ -1,12 +1,11 @@
 """The one place hunting clients are built, and only the worker calls it."""
 
-import ipaddress
 import re
-from urllib.parse import urlsplit
 
 from app.config import Settings
 from app.hunting.client import PlatformClient
 from app.hunting.defender import DefenderClient
+from app.hunting.transport import fixed_origin
 from app.hunting.xsiam import XsiamClient
 
 _TENANT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?")  # it becomes a path segment of the sign-in URL
@@ -50,21 +49,7 @@ def _all_or_none(settings: Settings, names: tuple[str, ...], platform: str) -> b
 
 
 def _origin(url: str, setting: str) -> str:
-    """An https origin, or http to this machine or to a single-label name (a compose service or a container app in
-    the same environment): a credential (Defender's client secret and token, XSIAM's key id and signed hash) travels
-    to it."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if parts.scheme not in ("https", "http") or not host or parts.path.strip("/") or parts.query or parts.fragment \
-            or parts.username or parts.password:
-        raise HuntingNotConfigured(f"{setting} must be an origin such as https://example.com, with no path.")
-    if parts.scheme == "http" and not (host == "localhost" or "." not in host or _loopback(host)):
-        raise HuntingNotConfigured(f"{setting} must use https unless it names this machine or a local service.")
-    return f"{parts.scheme}://{parts.netloc}"
-
-
-def _loopback(host: str) -> bool:
     try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+        return fixed_origin(url, setting)
+    except ValueError as error:
+        raise HuntingNotConfigured(str(error)) from None

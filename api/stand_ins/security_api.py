@@ -38,6 +38,11 @@ client builds: for alerts a `creation_time` `gte` filter, an optional `severity`
 `search_to` up to 100, newest first; for correlation rules no filter, `search_from` 0, `search_to` up to 100 and
 `extended_view` false; for XQL a query and a `relativeTime`, then the query id with `pending_flag` true and `format`
 json.
+VirusTotal's API v3 lookups (`GET /api/v3/{files,domains,ip_addresses,urls}/{id}`, the key in `x-apikey`) answer
+from the synthetic objects in virustotal_data.py: 401 WrongCredentialsError for a wrong key, 404 NotFoundError for
+anything unknown, 429 QuotaExceededError for throttle.example.net and 500 for broken.example.net. Any other method is
+405, so a client that ever submitted something would fail here. Point the worker at it with VIRUSTOTAL_URL and
+VIRUSTOTAL_API_KEY as in api/.env.example.
 Not part of the application or its image.
 """
 
@@ -56,7 +61,8 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from stand_ins import defender_alerts, defender_data, defender_rules, xsiam_data, xsiam_events, xsiam_rules
+from stand_ins import (defender_alerts, defender_data, defender_rules, virustotal_data, xsiam_data, xsiam_events,
+                       xsiam_rules)
 from stand_ins.kusto import DATABASE, Kusto, KustoError
 
 CLIENT_ID = os.environ.get("FAKE_SECURITY_CLIENT_ID", "local-hunting-client")
@@ -64,6 +70,7 @@ CLIENT_SECRET = os.environ.get("FAKE_SECURITY_CLIENT_SECRET", "local-hunting-sec
 KUSTO_URL = os.environ.get("FAKE_SECURITY_KUSTO_URL", "")
 XSIAM_KEY_ID = os.environ.get("FAKE_SECURITY_XSIAM_KEY_ID", "7")
 XSIAM_KEY = os.environ.get("FAKE_SECURITY_XSIAM_KEY", "local-xsiam-key")
+VIRUSTOTAL_KEY = os.environ.get("FAKE_SECURITY_VIRUSTOTAL_KEY", "local-virustotal-key")
 TOKEN_SECONDS = 3600
 GRAPH_TYPES = {"datetime": "DateTime", "string": "String", "long": "Int64", "int": "Int32", "bool": "Boolean",
                "boolean": "Boolean", "dynamic": "Object", "real": "Double", "double": "Double", "timespan": "TimeSpan",
@@ -369,3 +376,21 @@ def xql_results(body: dict[str, Any], request: Request) -> JSONResponse:
 
 def _xql_failed(error: Any) -> JSONResponse:
     return JSONResponse({"reply": {"status": "FAIL", "error": error, "number_of_results": 0}})
+
+
+@app.api_route("/api/v3/{collection}/{key}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def virustotal_lookup(collection: str, key: str, request: Request) -> JSONResponse:
+    if request.method != "GET":
+        return _error(405, "MethodNotAllowedError", "The fake answers lookups (GET) only.")
+    if not secrets.compare_digest(request.headers.get("x-apikey", ""), VIRUSTOTAL_KEY):
+        return _error(401, "WrongCredentialsError", "Wrong API key")
+    if collection == "domains" and key == virustotal_data.THROTTLED:
+        return _error(429, "QuotaExceededError", "Quota exceeded")
+    if collection == "domains" and key == virustotal_data.BROKEN:
+        return JSONResponse({"error": {"code": "TransientError", "message": "Try again"}}, status_code=500)
+    attributes = virustotal_data.lookup(collection, key)
+    if attributes is None:
+        return _error(404, "NotFoundError", f"{key} not found")
+    kinds = {"files": "file", "domains": "domain", "ip_addresses": "ip_address", "urls": "url"}
+    return JSONResponse({"data": {"id": key, "type": kinds[collection], "attributes": attributes,
+                                  "links": {"self": str(request.url)}}})

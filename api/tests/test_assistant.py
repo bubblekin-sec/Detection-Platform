@@ -538,6 +538,12 @@ def test_a_platform_read_inside_a_for_each_is_found_too(db_session, test_setting
         "steps": [{"id": "each", "type": "for_each", "items": "$input.ids", "steps": [
             {"id": "alerts", "type": "tool", "tool": "defender_alerts", "input": {}}]}]})
     assert "step 'alerts' calls 'defender_alerts'" in refuse(nested)
+    enrich = WorkflowDefinition.model_validate({
+        "kind": "workflow", "slug": "enrich", "name": "Enrich", "inputs": [{"name": "items", "type": "array"}],
+        "steps": [{"id": "each", "type": "for_each", "items": "$input.items", "steps": [
+            {"id": "vt", "type": "tool", "tool": "virustotal_lookup",
+             "input": {"indicator_type": "$item.type", "indicator": "$item.value"}}]}]})
+    assert "step 'vt' calls 'virustotal_lookup', which sends indicators to an outside service" in refuse(enrich)
     assert refuse(WorkflowDefinition.model_validate({**TITLE_WORKFLOW, "kind": "workflow"})) is None
 
 

@@ -1,12 +1,13 @@
 {
   "about": "Files written by `export-workflows` from the workflow library. Edit definitions in the library, not here.",
   "files": {
-    "skills/assistant.json": "59fe686818562643e0304f979fa84b47ea7a38799432280ccfb50bde5cf23664",
+    "skills/assistant.json": "066d6b1121ad366a97ddb11871a0bb1b7bcbd692b5274a40beef684d53311cca",
     "skills/draft-sigma-rule.json": "607239ca38818ef1e7fa15e7a1dab03c0bbe4e0eb9300b609eb05d469959ee7f",
     "skills/extract-behaviours.json": "b1dade5e93e05027256fd513cbb2f3aa7b905ac12fb4255a6e7cc08139b534ca",
     "skills/extract-iocs.json": "120ec865b4555b0d4cc9ccad407da801cf55c6353f583ff4cc99a5e658f37bc1",
     "skills/judge-coverage-agent.json": "2f885c447e1aca43812d3ce2f3a6d7e5b8289db989c5fd08575e1cc3a7a0e7f7",
     "skills/judge-coverage.json": "8ca23a5e630cf66f025a42576f3bf17c6b2066821c80c4b8ebd77f6b0ac7aa71",
+    "skills/soc-briefing-enriched.json": "f7a20871d40e0a65108152cb4eaf38037d195e788e03509a5e96e0d1694b8ba0",
     "skills/soc-briefing-iocs.json": "dc4a7f5f35f610b83a25198256b8fca276e2521abfa6fc68805ff852f37bdd9d",
     "skills/soc-briefing.json": "7743f6e0ef7fa833d76c7516de9a6365e587e5bb9b080e727be0678dd9b495bf",
     "workflows/article-behaviours.json": "37c5418421069a781f0531196efc1e15b70e9fc3e38b9904812339815c048aaf",
@@ -16,16 +17,18 @@
     "workflows/coverage-eval-agent.json": "a140c842f37c4536f6ba544090df8f8452e81a46fe9df5d5fbe7a7842180a152",
     "workflows/coverage-eval.json": "d33cfd7cc79bb993a23d8802360d8ebf9e672d0849a49e0db2cba82cba791498",
     "workflows/daily-article-stats.json": "e8848259cc6b865d32f982ed6032cb16b9cfbea77aaf877d0e15bd3dcd7645fe",
+    "workflows/soc-briefing-iocs-enriched.json": "1bfeec5732c7bc77cfa1c24374dfeee0f4b724f223ea619f0830f0a6aa86bb85",
     "workflows/soc-briefing-iocs.json": "38a58b4325e98736958b50cfd324043c907008b3c65f3549b8395930237ccf27",
     "workflows/soc-briefing.json": "ceb9a42cf521d442e55bc3d3223057cf04fad2e5a3dda3f14327775b0cb2eedf"
   },
   "versions": {
-    "skills/assistant.json": 7,
+    "skills/assistant.json": 9,
     "skills/draft-sigma-rule.json": 1,
     "skills/extract-behaviours.json": 1,
     "skills/extract-iocs.json": 1,
     "skills/judge-coverage-agent.json": 1,
     "skills/judge-coverage.json": 1,
+    "skills/soc-briefing-enriched.json": 2,
     "skills/soc-briefing-iocs.json": 1,
     "skills/soc-briefing.json": 1,
     "workflows/article-behaviours.json": 1,
@@ -35,6 +38,7 @@
     "workflows/coverage-eval-agent.json": 1,
     "workflows/coverage-eval.json": 1,
     "workflows/daily-article-stats.json": 1,
+    "workflows/soc-briefing-iocs-enriched.json": 1,
     "workflows/soc-briefing-iocs.json": 1,
     "workflows/soc-briefing.json": 1
   }

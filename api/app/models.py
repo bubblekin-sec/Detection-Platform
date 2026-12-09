@@ -309,6 +309,37 @@ class HuntingQueryCall(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+LOOKUP_CALL_STATUSES = ("running", "succeeded", "not_found", "failed", "not_sent", "refused", "cached")
+
+
+class LookupCall(Base):
+    """One indicator a workflow step looked up in an outside service such as VirusTotal (app/enrichment/calls.py): the
+    audit trail of what left the network, what VIRUSTOTAL_MAX_CALLS_PER_DAY and _PER_MINUTE count, and the cache.
+    `cached` (answered from an earlier lookup), `refused` (a cap) and `not_sent` (not configured) never reached the
+    service and don't count; `running` is one whose worker stopped before it answered, and still counts. `result` is
+    the tool's cleaned summary of a `succeeded` or `not_found` answer, which a later lookup within LOOKUP_CACHE_HOURS
+    reuses; never the service's raw answer."""
+
+    __tablename__ = "lookup_calls"
+    __table_args__ = (
+        CheckConstraint(f"status IN {LOOKUP_CALL_STATUSES}", name="ck_lookup_calls_status"),
+        Index("ix_lookup_calls_indicator", "provider", "indicator_type", "indicator", "finished_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    indicator_type: Mapped[str] = mapped_column(String(10))
+    indicator: Mapped[str] = mapped_column(String(2048))  # as sent (app/enrichment/indicators.py)
+    # The workflow run and step that asked; no foreign key, so the trail outlives a deleted run.
+    run_id: Mapped[int | None] = mapped_column(Integer)
+    step_id: Mapped[str | None] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
+
+
 class DataQueryVersion(Base):
     """A saved data query (app/workflows/saved_queries.py), served as a tool under its name. Versions never change;
     the latest one is the tool. Host-side on purpose (assistant authoring decision 13): not an engine definition."""

@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     hunting_xsiam_url: str | None = None
     hunting_xsiam_api_key_id: str | None = None
     hunting_xsiam_api_key: SecretStr | None = None
+    # VirusTotal lookups (app/enrichment/): off unless the key is set, and then only in the worker. The URL is an origin;
+    # locally it points at the fake security API (api/stand_ins/). The caps count lookups actually sent (cached,
+    # refused and unsent ones don't count), across every worker; a lookup's answer is reused for lookup_cache_hours.
+    virustotal_api_key: SecretStr | None = None
+    virustotal_url: str = "https://www.virustotal.com"
+    virustotal_max_calls_per_day: int = Field(default=400, ge=0)
+    virustotal_max_calls_per_minute: int = Field(default=4, ge=1, le=10_000)
+    lookup_cache_hours: int = Field(default=24, ge=0, le=24 * 30)
     # Runs a workflow's trigger (new article, schedule) may queue per workflow per UTC day; later fires are recorded as
     # deferred and never retried. 0 turns triggers off.
     workflow_triggered_runs_max_per_day: int = Field(default=10, ge=0)
@@ -102,6 +110,10 @@ class Settings(BaseSettings):
     # "not in the telemetry inventory" warning in Review. Empty means the seven Device* event tables the KQL prompt uses.
     telemetry_tables: str = ""
 
+    # The organisation's own domain suffixes, comma-separated (corp.example.com, example.local): indicators under them
+    # are never sent to a lookup service, like reserved and single-label names (app/enrichment/indicators.py).
+    lookup_internal_domains: str = ""
+
     @field_validator("telemetry_tables")
     @classmethod
     def known_tables(cls, value: str) -> str:
@@ -117,6 +129,26 @@ class Settings(BaseSettings):
         from app.profiles.compile import KQL_PROMPT_TABLES
 
         return frozenset(_split(self.telemetry_tables) or KQL_PROMPT_TABLES)
+
+    @field_validator("lookup_internal_domains")
+    @classmethod
+    def plain_domains(cls, value: str) -> str:
+        from app.enrichment.indicators import LABEL, Refused, to_ascii  # lazy: settings load before the app
+
+        for part in _split(value):
+            try:
+                if not all(LABEL.fullmatch(label) for label in to_ascii(part).split(".")):
+                    raise Refused("not a domain")
+            except Refused:
+                raise ValueError(f"{part!r} is not a domain suffix such as corp.example.com (no scheme, path or "
+                                 "wildcard)") from None
+        return value
+
+    @property
+    def internal_domains(self) -> tuple[str, ...]:
+        from app.enrichment.indicators import to_ascii
+
+        return tuple(to_ascii(part) for part in _split(self.lookup_internal_domains))
 
     @property
     def reference_folders(self) -> list[Path]:

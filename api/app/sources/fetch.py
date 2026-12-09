@@ -49,7 +49,9 @@ def system_resolver(host: str, port: int) -> list[str]:
 NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
 
 
-def _is_public(address: str) -> bool:
+def is_public_address(address: str) -> bool:
+    """Whether an address is publicly routable: not private, loopback, link-local, reserved, multicast or shared, nor
+    one of those written as IPv4-mapped, NAT64 or IPv4-compatible IPv6. Lookups check indicators with it too."""
     ip = ipaddress.ip_address(address.split("%", 1)[0])  # drop IPv6 zone id
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
@@ -78,7 +80,7 @@ def check_destination(url: str, resolver: Resolver) -> None:
         addresses = [host] if _looks_like_ip(host) else resolver(host, port)
     except (OSError, UnicodeError) as error:  # UnicodeError: empty or over-long DNS label
         raise FetchError(f"Could not resolve {host}: {error}") from error
-    if not addresses or not all(_is_public(address) for address in addresses):
+    if not addresses or not all(is_public_address(address) for address in addresses):
         raise BlockedDestination(f"{host} resolves to a private or reserved address and will not be fetched.")
 
 

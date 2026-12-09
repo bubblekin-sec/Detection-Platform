@@ -51,8 +51,9 @@ services:
   # Hunting stand-ins (assistant authoring decision 25), opt-in: `docker compose --profile hunting up -d --wait`.
   # The Kusto emulator (about 5 GB image, Microsoft's licence accepted by ACCEPT_EULA) runs hunting queries over the
   # synthetic Defender tables, which the fake security API loads on first use. The fake answers Entra sign-in and
-  # Graph runHuntingQuery, alerts_v2 and beta detectionRules like Defender XDR, and XSIAM's alerts, correlation rules and XQL;
-  # point a worker at it with the HUNTING_DEFENDER_* and HUNTING_XSIAM_* values in api/.env.example
+  # Graph runHuntingQuery, alerts_v2 and beta detectionRules like Defender XDR, XSIAM's alerts, correlation rules and XQL,
+  # and VirusTotal lookups; point a worker at it with the HUNTING_DEFENDER_*, HUNTING_XSIAM_* and VIRUSTOTAL_* values
+  # in api/.env.example
   # (http://security-api:8100 from the compose worker, http://127.0.0.1:8100 from `uv run`).
   # The fake runs the mounted api/stand_ins on the detection-api image's app: `docker compose build api` first, and
   # again after a change to the Defender catalog.

@@ -8,8 +8,8 @@ daily report workflow) was built on 2026-12-05 and finished on 2026-12-09 with t
 and `detection_rules`), 6.5 (the library's data query pages and editor) and 6.6 (the assistant drafts queries) are
 built, see their notes; 6.7 (the paid trial) ran the same day, see its notes. Increment 7 (hunting queries, and
 the test data that stands in for Defender XDR and XSIAM) was planned on 2026-12-06 (decisions 19 to 30) and built
-in the order of its sub-increments; 7.10 (the paid trial) ran on 2026-12-08, see its notes. Increment 8 is not
-agreed. Increment 9 (runs proposed by the assistant) was built on 2026-12-09, see its notes.
+in the order of its sub-increments; 7.10 (the paid trial) ran on 2026-12-08, see its notes. Increment 8 (VirusTotal
+lookups) was agreed and built on 2026-12-09, see its notes. Increment 9 (runs proposed by the assistant) was built on 2026-12-09, see its notes.
 
 When the library has no skill or tool that fits a request, the assistant develops the missing piece instead of bending
 an ill-fitting one. It asks when a request is unclear, and a person reviews everything it proposes before any workflow
@@ -71,6 +71,10 @@ Made by the project owner on 2026-12-06, from the increment 7 planning pass.
 | 32 | The assistant calls `save_draft` without a `validate_definition` first, and its skill may take 16 turns and 250,000 tokens a message (the run's budget too); `WORKFLOW_MAX_TURNS` defaults to 16 so the seeded skill validates (owner, 2026-12-09). | In increment 4's trial one exchange used all 10 turns and ran past 150,000 tokens; two turns were validations that `save_draft` repeats. |
 | 33 | The assistant may propose a run of a saved workflow (`propose_run`, a `run_request` draft) and never starts one: a person starts it with one click on the proposal in the transcript, which goes through the normal run route with the proposed version (owner, 2026-12-09). | Asking for a run in plain words ("a SOC briefing on article 23") without opening the workflow, while text in an article or definition still can't make the assistant spend or query a tenant on its own. |
 | 34 | The assistant doesn't offer workflows with a fixed step that calls a saved hunting query or a platform read: those are started from the workflow's page (owner, 2026-12-09). | They use the tenant's quota and send text a person reviewed for runs they choose. |
+| 35 | Increment 8 is agreed (owner, 2026-12-09): workflows may look indicators up in VirusTotal. Lookups go through a fixed-origin client built only by its factory for the worker, as decision 29's platform clients do, not through the feed fetcher (owner's choice). | The fetcher can't carry an API key header, would forward one across a redirect, and refuses the local stand-in. |
+| 36 | Lookups are developer-built code tools per service (`virustotal_lookup`), never a generic HTTP or templated definition. Only GETs; the answer is summarised, cleaned and marked untrusted. | Decision 1: a saved request template would choose methods and paths (VirusTotal's POSTs submit samples) and return raw JSON to models; the key stays a setting only the worker reads. |
+| 37 | Lookups are not `for_agents` and the assistant doesn't propose workflows that use them; every indicator passes `select_indicators`' checks (public, not internal, not reserved) before it is sent. | A person's saved wiring decides what leaves the network and how much quota is spent; text in an article can't steer a model into either. |
+| 38 | Lookups have their own log (`lookup_calls`), caps (`VIRUSTOTAL_MAX_CALLS_PER_DAY`, `_PER_MINUTE`, waiting up to 90 s for the minute) and a cache (`LOOKUP_CACHE_HOURS`), apart from the security platforms' calls. | The services' quotas differ, and the cache needs the answer stored. |
 
 Definitions for the report, agreed with decision 10:
 
@@ -184,9 +188,10 @@ Definitions for the report, agreed with decision 10:
    9. *The assistant drafts hunting queries:* a schema tool and `draft_hunting_query` (a `hunting_query` draft in
       `wf_drafts`), and a prompt rule.
    10. *Paid trial* (decision 27).
-8. **Later, not agreed: an HTTP lookup building block.** A call to an allowlisted host through the guarded fetcher,
-   with secrets named by a developer. It would cover the VirusTotal case from increment 1's trial, and it gives the
-   worker an outbound route, so it needs its own decision and `check-portability`.
+8. **VirusTotal lookups** (agreed 2026-12-09, decisions 35 to 38). `select_indicators` picks the indicators a lookup
+   may send from extraction's output (refanged, public, each once, at most `limit`, the rest listed with the reason);
+   `virustotal_lookup` sends one, through a fixed-origin client, recorded in `lookup_calls`, capped per day and per
+   minute and cached. A workflow wires them as a fixed `for_each`. The fake security API answers lookups locally.
 9. **Runs from the assistant** (decisions 33 and 34). The engine's assistant tool set gains `propose_run`: it checks a
    saved workflow's latest version would run with the given input, as queuing would, asks the host's `run_refusal`,
    and stores a `run_request` draft. The transcript shows each proposal with its input and a Run button. Article ids
@@ -289,6 +294,36 @@ Definitions for the report, agreed with decision 10:
   this is the first thing to revisit: the smallest step is listing a run's requests on its run page.
 - **Existing databases** need the new skill document `PUT` to `/api/skills/assistant`.
 - **Not yet shown:** `request_tool` with a real model, and the page in a browser.
+
+## Increment 8 notes
+
+- **Built 2026-12-09** (decisions 35 to 38), planned with `change-planner` and reviewed by `change-reviewer` before
+  the commit. `app/enrichment/`: `indicators.py` (what may leave the network), `tools.py` (`select_indicators`,
+  `virustotal_lookup`), `virustotal.py` (the GET-only client), `factory.py` (worker only), `calls.py` (`lookup_calls`,
+  migration 0024: log, caps, cache). The fake security API answers VirusTotal v3 lookups over
+  `stand_ins/virustotal_data.py`. No engine change.
+- **Review fixes before the commit:** a newline inside a name slipped past the internal-suffix check (a regex `$`
+  matches before one): values with spaces, control or invisible characters are refused, and labels and hashes are
+  matched whole. Hex or decimal last labels (`10.0.0.0x5`) are refused as addresses. IDNA 2008 with UTS 46 (the
+  `idna` package, now declared) instead of Python's IDNA 2003, which turned `faß.de` into another domain.
+  `LOOKUP_INTERNAL_DOMAINS` is validated and IDNA-encoded at startup. Only VirusTotal's own `NotFoundError` is "not
+  found" (a proxy's 404 would have cached "unknown" for a day). URL fragments are dropped; IPv6 zone ids stripped and
+  IPv4-mapped addresses sent as IPv4. The caps count on the database's clock, so workers agree. The assistant's rule
+  says to size the for_each to the pick limit and how long lookups hold the worker.
+- **Trial** (real model through the local worker, lookups on the fake, article #111, a ClickFix campaign with nine
+  hashes): `select_indicators` picked 17 of 22 extracted indicators and left out three file paths and two
+  scheme-less URLs (`212.113.98.10/resources/12/y.ps1`), which are now read as http. Run 23 sent all 17 (each a 404 on
+  the fake) and then failed at the briefing: its skill declared the lookups as a bare `{"type": "object"}`, which the
+  schema subset closes, so every field was "extra". Saving the workflow didn't catch it, since a for_each's output
+  isn't checked against the skill's input schema; the skill now lists each field. Run 24 succeeded (49,662 tokens):
+  17 lookups from the cache, 2 new, and the briefing gives each indicator its reputation ("not known to VirusTotal",
+  "not looked up" for file paths). Run 22, on an article without indicators, looked nothing up.
+- **Library:** the `soc-briefing-enriched` skill (v2) and the `soc-briefing-iocs-enriched` workflow (article →
+  extract → verify → pick (limit 20) → enrich (for_each of lookups) → briefing), saved through the API and exported;
+  the plain `soc-briefing-iocs` is unchanged and still proposable.
+- **Open:** everything about the real service (attribute names, error bodies, quota reset, the GUI link) is checked
+  only against the fake; see the handoff's "Not built yet". Checking a for_each's output against the next skill's
+  input schema when a workflow is saved would have caught run 23's failure; not built.
 
 ## Increment 9 notes
 

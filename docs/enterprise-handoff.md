@@ -41,6 +41,11 @@ All settings are read in `api/app/config.py` (`Settings`), from the environment 
 | `HUNTING_DEFENDER_TENANT_ID`, `HUNTING_DEFENDER_CLIENT_ID`, `HUNTING_DEFENDER_CLIENT_SECRET` (worker only) | unset (hunting off) | An Entra app registration with the `ThreatHunting.Read.All` application permission (and `SecurityAlert.Read.All` for alert reads, `CustomDetection.Read.All` for detection rule reads) and admin consent; the secret as a Container Apps secret reference. All three or none: the worker refuses to start with some. Managed identity is the preference and is not built (it would replace the client-credentials token request in `app/hunting/defender.py`). |
 | `HUNTING_DEFENDER_GRAPH_URL`, `HUNTING_DEFENDER_LOGIN_URL` (worker only) | `https://graph.microsoft.com`, `https://login.microsoftonline.com` | Leave them, or the sovereign cloud's hosts. Origins only; http only to this machine or a single-label service name (the fake security API in local work). The worker's egress must allow both hosts. |
 | `HUNTING_XSIAM_URL`, `HUNTING_XSIAM_API_KEY_ID`, `HUNTING_XSIAM_API_KEY` (worker only) | unset (XSIAM off) | The tenant's API origin (`https://api-<tenant FQDN>`, from the XSIAM console's API keys page) and an **advanced** API key with a role that can only read alerts and correlation rules and run XQL queries; the key as a Container Apps secret reference. All three or none: the worker refuses to start with some. The worker signs each request with the key and its clock (`app/hunting/xsiam.py`), so the container's clock must be right; the worker needs outbound HTTPS to that host. |
+| `VIRUSTOTAL_API_KEY` (worker only) | unset (lookups off) | A VirusTotal key, held as a Container Apps secret reference to Key Vault. As I understand VirusTotal's terms (verify on its site), the public API is for non-commercial use, so the enterprise needs a premium (Google Threat Intelligence) key. Never logged or stored: errors name only the status and VirusTotal's error code. |
+| `VIRUSTOTAL_URL` (worker only) | `https://www.virustotal.com` | Leave it. An origin only; the worker refuses to start with a path or plain http to anything but this machine or a single-label service name. |
+| `VIRUSTOTAL_MAX_CALLS_PER_DAY`, `VIRUSTOTAL_MAX_CALLS_PER_MINUTE` | 400, 4 | The key's quota, a little under it (the public API's is believed to be 500 a day and 4 a minute, unverified). Counted across every worker in `lookup_calls`; a lookup waits up to 90 s for the minute. Give the api the same values: the tool's description quotes them. |
+| `LOOKUP_CACHE_HOURS` | 24 | How long a lookup's answer is reused (0: never). |
+| `LOOKUP_INTERNAL_DOMAINS` | empty | The organisation's own domain suffixes, comma-separated: indicators under them are never sent. Set before wiring alert-derived indicators to lookups. |
 | `WORKFLOWS_DIR` | `../workflows` | A checkout of wherever the workflow library is kept in git, in the job that runs `export-workflows`. |
 
 ## Cross-referencing against existing rules and telemetry
@@ -76,6 +81,22 @@ folder or an untrustworthy manifest (for example a merge conflict) stops it befo
 `.meta.json` includes the reviewer's note. Use `sync-rules --without-notes` for a repository with wider visibility.
 
 ## Not built yet (decide at handoff)
+
+- Connecting lookups to VirusTotal. `virustotal_lookup` and `select_indicators` (`api/app/enrichment/`, assistant
+  authoring increment 8) are built and tested only against the fake security API (`api/stand_ins/virustotal_data.py`).
+  To check with a real key: the attribute names the summary reads (`last_analysis_stats`, `popular_threat_classification`,
+  `registrar`, `creation_date`, `categories`, `asn`, `as_owner`, `country`), the error body and codes (and whether a 429
+  sends `Retry-After`; a 429 is not retried), that the day's quota resets at 00:00 UTC as the cap assumes, and that a
+  `GET /api/v3/urls/{id}` never submits the URL. Egress: from the worker app only, to `www.virustotal.com:443`, allowed
+  by FQDN on the firewall; httpx honours `HTTPS_PROXY`, and a TLS-inspecting proxy needs its CA (`SSL_CERT_FILE`),
+  unverified, as for the hunting clients. `lookup_calls` counts under a PostgreSQL advisory lock, like
+  `hunting_query_calls`: a host on Azure SQL needs `sp_getapplock` or a locked row instead. Indicators are mostly from
+  public articles; set `LOOKUP_INTERNAL_DOMAINS` before wiring any from alerts. Also to check: the link the output
+  gives (`/gui/url/<base64 id>` for a URL; VirusTotal's site may expect the URL's SHA-256). A URL's query string is sent
+  as part of the indicator (its fragment is dropped); decide whether signed URLs need a rule. Lookups wait for the
+  minute's quota inside the worker's single loop (about 5 minutes for 20 at 4 a minute), holding up pipeline runs,
+  other workflow runs and assistant replies: with a premium quota raise `VIRUSTOTAL_MAX_CALLS_PER_MINUTE`, or run more
+  than one worker replica (the caps are shared through the database).
 
 - Authentication (Entra ID) and per-user review attribution.
 - Pushing rules to a repository or SIEM, or opening pull requests.

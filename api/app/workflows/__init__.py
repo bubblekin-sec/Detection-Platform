@@ -11,6 +11,8 @@ from sqlalchemy import literal, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.enrichment.calls import LookupLog
+from app.enrichment.tools import LookupClient, register_enrichment_tools
 from app.hunting.calls import CallLog
 from app.hunting.client import PlatformClient
 from app.hunting.reads import register_platform_reads
@@ -32,16 +34,19 @@ LOCAL_IDENTITY = "local"
 
 def build_registry(
     session_factory: sessionmaker[Session], settings: Settings, sink: DraftSink | None = None,
-    hunting: Mapping[str, PlatformClient] | None = None,
+    hunting: Mapping[str, PlatformClient] | None = None, lookups: Mapping[str, LookupClient] | None = None,
 ) -> SavedQueryRegistry:
     """This app's tools plus the engine's built-in and assistant ones, with the catalog from WORKFLOW_CATALOG_PATH.
     Drafted rules go to `sink`, by default the review queue. Saved data queries are tools too (saved_queries.py), and so are
     saved hunting queries; they and the platform read tools (app/hunting/reads.py) can reach a security platform
     only through the clients in `hunting`: the worker passes app.hunting.factory.build_hunting_clients(settings);
-    nothing else passes any."""
+    nothing else passes any. Lookups in outside services (app/enrichment/) likewise go only through `lookups`, which
+    the worker builds with app.enrichment.factory.build_lookup_clients(settings)."""
     registry = SavedQueryRegistry(session_factory, settings, hunting)
     register_tools(registry, session_factory)
     register_platform_reads(registry, hunting or {}, settings, CallLog(session_factory, settings))
+    register_enrichment_tools(registry, lambda: settings.internal_domains, dict(lookups or {}),
+                              LookupLog(session_factory, settings), lookup_limits(settings))
     attack = default_catalog()
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
@@ -50,6 +55,14 @@ def build_registry(
     register_query_draft_tools(registry, session_factory, lambda: datetime.now(UTC))  # the assistant's query drafts
     register_hunting_draft_tools(registry, session_factory, settings, lambda: datetime.now(UTC))  # and hunting ones
     return registry
+
+
+def lookup_limits(settings: Settings) -> str:
+    """The lookup tool's limits in words, for its description (API and worker read the same settings)."""
+    cache = (f"an answer is reused for {settings.lookup_cache_hours} hours" if settings.lookup_cache_hours
+             else "answers are not reused")
+    return (f"at most {settings.virustotal_max_calls_per_day} lookups a day and {settings.virustotal_max_calls_per_minute} "
+            f"a minute (a lookup waits for the minute's to free up), and {cache}")
 
 
 def caps(settings: Settings) -> Caps:

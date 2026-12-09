@@ -1,11 +1,13 @@
-"""One request to a security platform, read within a size cap and a deadline, for the platform clients
-(defender.py, xsiam.py). They send only to origins fixed in settings and follow no redirect, so a credential can't
-be sent anywhere else (assistant authoring decision 29)."""
+"""One request to a security platform or lookup service, read within a size cap and a deadline, for the platform
+clients (defender.py, xsiam.py) and app/enrichment/virustotal.py. They send only to origins fixed in settings and
+follow no redirect, so a credential can't be sent anywhere else (assistant authoring decisions 29 and 35)."""
 
+import ipaddress
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -58,3 +60,23 @@ def send(http: httpx.Client, clock: Callable[[], float], name: str, method: str,
         raise HuntingError(f"{name} did not answer in time.") from None
     except httpx.HTTPError as error:
         raise HuntingError(f"Could not reach {name} ({type(error).__name__}).") from None
+
+
+def fixed_origin(url: str, setting: str) -> str:
+    """The origin a client sends to with a credential: https, or http to this machine or a single-label name (a
+    compose service or a container app in the same environment). Raises ValueError naming `setting` otherwise."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if (parts.scheme not in ("https", "http") or not host or parts.path.strip("/") or parts.query or parts.fragment
+            or parts.username or parts.password):
+        raise ValueError(f"{setting} must be an origin such as https://example.com, with no path.")
+    if parts.scheme == "http" and not (host == "localhost" or "." not in host or _loopback(host)):
+        raise ValueError(f"{setting} must use https unless it names this machine or a local service.")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False

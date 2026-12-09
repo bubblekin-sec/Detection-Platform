@@ -1,0 +1,87 @@
+{
+  "format_version": 1,
+  "kind": "workflow",
+  "slug": "soc-briefing-iocs-enriched",
+  "name": "SOC briefing with IOCs and VirusTotal reputation",
+  "description": "Run by hand on one ingested article: as soc-briefing-iocs, then picks up to 20 public indicators (no private addresses, internal names or file paths), looks each up in VirusTotal, and writes the briefing with each indicator's reputation. Sends those indicators to VirusTotal and counts against its daily limit.",
+  "trigger": {
+    "type": "manual"
+  },
+  "inputs": [
+    {
+      "name": "article_id",
+      "type": "integer",
+      "description": "The id of the ingested article to brief.",
+      "required": true
+    }
+  ],
+  "limits": {
+    "token_budget": 150000
+  },
+  "steps": [
+    {
+      "id": "article",
+      "type": "tool",
+      "tool": "get_article",
+      "input": {
+        "article_id": "$input.article_id"
+      }
+    },
+    {
+      "id": "extract",
+      "type": "skill",
+      "skill": "extract-iocs",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text"
+      }
+    },
+    {
+      "id": "verify",
+      "type": "tool",
+      "tool": "verify_quotes",
+      "input": {
+        "text": "$steps.article.output.text",
+        "items": "$steps.extract.output.iocs",
+        "field": "sentence"
+      }
+    },
+    {
+      "id": "pick",
+      "type": "tool",
+      "tool": "select_indicators",
+      "input": {
+        "items": "$steps.verify.output.verified",
+        "limit": 20
+      }
+    },
+    {
+      "id": "enrich",
+      "type": "for_each",
+      "items": "$steps.pick.output.indicators",
+      "max_items": 20,
+      "steps": [
+        {
+          "id": "lookup",
+          "type": "tool",
+          "tool": "virustotal_lookup",
+          "input": {
+            "indicator_type": "$item.type",
+            "indicator": "$item.value"
+          }
+        }
+      ]
+    },
+    {
+      "id": "briefing",
+      "type": "skill",
+      "skill": "soc-briefing-enriched",
+      "input": {
+        "title": "$steps.article.output.title",
+        "text": "$steps.article.output.text",
+        "iocs": "$steps.verify.output.verified",
+        "enrichment": "$steps.enrich.output.items"
+      }
+    }
+  ]
+}
