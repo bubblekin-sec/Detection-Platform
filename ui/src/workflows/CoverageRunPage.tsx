@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 
 import {
+  ASSISTANT_WORKFLOW,
   COVERAGE_WORKFLOW,
   getDefinition,
   listRules,
@@ -164,7 +165,7 @@ export function CoverageRunPage({
   }
   const retry = () => void follow(state.rerun())
   const checkAgain = () => run && articleId !== null && void follow(state.start(run.workflow, { article_id: articleId }))
-  const runAgain = () => run && void follow(state.start(run.workflow, run.input))
+  const runAgain = () => run && void follow(state.start(run.workflow, run.input, run.workflow_version))
 
   if (run === undefined) {
     return (
@@ -223,6 +224,18 @@ export function CoverageRunPage({
                 article #{articleId}
                 {(run.article_title || title !== `Article #${articleId}`) && ` · ${run.article_title || title}`} →
               </a>
+              {onNavigate && (
+                <>
+                  {' · '}
+                  <a
+                    className="small"
+                    href={`/workflow-runs?article=${articleId}`}
+                    onClick={(event) => followLink(event, () => onNavigate(`/workflow-runs?article=${articleId}`))}
+                  >
+                    All runs on this article
+                  </a>
+                </>
+              )}
             </p>
           )}
           <p className="muted small">
@@ -265,9 +278,10 @@ export function CoverageRunPage({
               Check again
             </button>
           )}
-          {!active && !isCoverage && (
+          {/* the assistant's runs are its replies: a new message goes through its page and its daily cap */}
+          {!active && !isCoverage && run.workflow !== ASSISTANT_WORKFLOW && (
             <button type="button" className="secondary" onClick={runAgain} disabled={state.busy}>
-              Run again
+              Run v{run.workflow_version} again
             </button>
           )}
         </div>
@@ -295,7 +309,7 @@ export function CoverageRunPage({
         onCancel={state.cancel}
         afterCancel="resume it"
       />
-      {run.status === 'running' && !state.workerGone && <RunProgress run={run} />}
+      {run.status === 'running' && !state.workerGone && (isCoverage ? <RunProgress run={run} /> : <StepProgress run={run} />)}
       <OutcomeBanner run={run} report={report} busy={state.busy} onRetry={retry} superseded={newest !== null && newest > run.id} label={label} />
 
       {report && (
@@ -376,7 +390,8 @@ function resultOf(run: WorkflowRun, steps: DefinedStep[] | null): WorkflowStep |
   const lastId = steps && steps.length > 0 ? steps[steps.length - 1].id : undefined
   const top = run.steps.filter((step) => step.item_key === '')
   const last = lastId ? top.find((step) => step.step_id === lastId) : top.at(-1)
-  return last && last.status === 'succeeded' ? last : undefined
+  // A for_each whose items partly failed is partially_succeeded; its output still lists every item's outcome.
+  return last && (last.status === 'succeeded' || last.status === 'partially_succeeded') ? last : undefined
 }
 
 /** The run's inputs other than the article, which the subject line shows. */
@@ -436,6 +451,21 @@ function FinalOutput({ run, steps }: { run: WorkflowRun; steps: DefinedStep[] | 
         <OutputView value={last.output} />
       )}
     </section>
+  )
+}
+
+/** A running run of another workflow: the step it is on, by id. */
+function StepProgress({ run }: { run: WorkflowRun }) {
+  return (
+    <div className="coverage-progress">
+      <p role="status">
+        {run.cancel_requested
+          ? 'Cancelling after the current step…'
+          : run.current_step
+            ? `Running step ${run.current_step}…`
+            : 'Running…'}
+      </p>
+    </div>
   )
 }
 

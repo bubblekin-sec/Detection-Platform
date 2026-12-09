@@ -322,7 +322,7 @@ first). `register_assistant_tools(..., run_refusal=)` (or
 `AssistantContext.run_refusal`) is the host's rule for workflows it won't offer, given the parsed definition: the
 source repository refuses those with a fixed step that calls a saved hunting query or a platform read
 (`app/workflows/run_proposals.py`), since they use a tenant's quota. The host shows the proposal with its input and a
-Run button that calls its normal run route with `version` pinned; the source repository's is
+Start run button that calls its normal run route with `version` pinned; the source repository's is
 `ui/src/workflows/RunProposal.tsx`, which remembers the run it started per proposal for the browser tab. Nothing
 records that a proposal was started; starting one twice is two runs.
 

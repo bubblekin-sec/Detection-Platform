@@ -1,7 +1,7 @@
 {
   "about": "Files written by `export-workflows` from the workflow library. Edit definitions in the library, not here.",
   "files": {
-    "skills/assistant.json": "79054568b3cbf9bf70e5f1164f4a820f56435fe758855c09911a519f2e659db8",
+    "skills/assistant.json": "59fe686818562643e0304f979fa84b47ea7a38799432280ccfb50bde5cf23664",
     "skills/draft-sigma-rule.json": "607239ca38818ef1e7fa15e7a1dab03c0bbe4e0eb9300b609eb05d469959ee7f",
     "skills/extract-behaviours.json": "b1dade5e93e05027256fd513cbb2f3aa7b905ac12fb4255a6e7cc08139b534ca",
     "skills/extract-iocs.json": "120ec865b4555b0d4cc9ccad407da801cf55c6353f583ff4cc99a5e658f37bc1",
@@ -20,7 +20,7 @@
     "workflows/soc-briefing.json": "ceb9a42cf521d442e55bc3d3223057cf04fad2e5a3dda3f14327775b0cb2eedf"
   },
   "versions": {
-    "skills/assistant.json": 6,
+    "skills/assistant.json": 7,
     "skills/draft-sigma-rule.json": 1,
     "skills/extract-behaviours.json": 1,
     "skills/extract-iocs.json": 1,

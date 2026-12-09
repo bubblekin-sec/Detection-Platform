@@ -1,9 +1,13 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 
-import { describeError, getArticle, startWorkflowRun, type Draft } from '../api'
+import { ApiError, describeError, getArticle, startWorkflowRun, type Draft } from '../api'
 import { definitionHref } from '../routes'
 import { RUN_STATUS_TEXT } from './coverage'
 import { useWorkflowRun } from './useWorkflowRun'
+
+type ArticleTitle = { text: string } | { missing: true } | { failed: true }
+/** Titles already loaded this session: a card shown again (the page reopened) doesn't fetch the article again. */
+const TITLES = new Map<number, { text: string }>()
 
 // proposal draft id → the run a click started, for this tab; SENT while the request is out (or if the page was left
 // before it answered), so a card can't start a second run
@@ -68,13 +72,16 @@ export function RunProposal({
   const newer = version !== null && draft.latest_version !== null && draft.latest_version > version
 
   // The article's title, so a wrong number is caught before any tokens are spent.
-  const [title, setTitle] = useState<string | null>(null)
+  const [title, setTitle] = useState<ArticleTitle | null>(articleId === null ? null : (TITLES.get(articleId) ?? null))
   useEffect(() => {
-    if (articleId === null) return
+    if (articleId === null || TITLES.has(articleId)) return
     let current = true
     getArticle(articleId)
-      .then((article) => current && setTitle(article.title))
-      .catch(() => current && setTitle('')) // not found, or not loaded: the number alone
+      .then((article) => {
+        TITLES.set(articleId, { text: article.title })
+        if (current) setTitle({ text: article.title })
+      })
+      .catch((error) => current && setTitle(error instanceof ApiError && error.status === 404 ? { missing: true } : { failed: true }))
     return () => {
       current = false
     }
@@ -117,7 +124,13 @@ export function RunProposal({
         {articleId !== null && (
           <p>
             On article #{articleId}
-            {title === null ? '' : title ? ` · ${title}` : ' (not found)'}
+            {title === null
+              ? ''
+              : 'text' in title
+                ? ` · ${title.text}`
+                : 'missing' in title
+                  ? ' · no such article: check the number before starting'
+                  : " · its title couldn't be loaded"}
           </p>
         )}
         {others.length > 0 && (

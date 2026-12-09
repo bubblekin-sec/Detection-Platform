@@ -24,7 +24,9 @@ const STATUS_TEXT: Record<RunStatusFilter, string> = {
   finished: 'Finished',
 }
 
-/** What a run was about: its article (number and title), or its other inputs in short. */
+const SUBJECT_VALUE = 80 // characters of one input value shown in the Subject column
+
+/** What a run was about: its article (number and title), the assistant's message, or its other inputs in short. */
 export function RunSubject({ run }: { run: WorkflowRunSummary }) {
   const articleId = typeof run.input.article_id === 'number' ? run.input.article_id : null
   if (articleId !== null) {
@@ -35,9 +37,13 @@ export function RunSubject({ run }: { run: WorkflowRunSummary }) {
       </span>
     )
   }
+  const clip = (text: string) => (text.length > SUBJECT_VALUE ? `${text.slice(0, SUBJECT_VALUE)}…` : text)
+  if (run.workflow === ASSISTANT_WORKFLOW && typeof run.input.message === 'string') {
+    return <span className="run-subject-cell muted">“{clip(run.input.message)}”</span>
+  }
   const trigger = queuedBy(run.trigger)
-  const inputs = Object.entries(run.input).map(([key, value]) => `${key} ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-  return <span className="muted">{inputs.length > 0 ? inputs.join(' · ') : (trigger?.text ?? 'No input')}</span>
+  const inputs = Object.entries(run.input).map(([key, value]) => `${key} ${clip(typeof value === 'string' ? value : JSON.stringify(value))}`)
+  return <span className="run-subject-cell muted">{inputs.length > 0 ? inputs.join(' · ') : (trigger?.text ?? 'No input')}</span>
 }
 
 function statusText(run: WorkflowRunSummary, workerAlive: boolean | null): string {
@@ -65,9 +71,17 @@ export function RunsPage({
   const [error, setError] = useState<string | null>(null)
   const [workflows, setWorkflows] = useState<DefinitionSummary[]>([])
   const [workerAlive, setWorkerAlive] = useState<boolean | null>(null)
-  const [tick, setTick] = useState(0)
   const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
   const change = (next: Partial<RunsQuery>) => onNavigate(runsHref({ ...query, ...next }))
+
+  // New filters start from "Loading", so the previous filter's rows never show under the new controls.
+  const key = runsHref(query)
+  const [shownKey, setShownKey] = useState(key)
+  if (shownKey !== key) {
+    setShownKey(key)
+    setRuns(null)
+    setError(null)
+  }
 
   useEffect(() => {
     let current = true
@@ -79,34 +93,43 @@ export function RunsPage({
     }
   }, [])
 
+  // Load the list, and while any run on it is queued or running load it again `pollMs` after each answer (never on a
+  // clock, so a slow answer is never thrown away by the next request).
   const { workflow, status, article } = query
   useEffect(() => {
     let current = true
-    searchWorkflowRuns({ workflow: workflow ?? undefined, status: status ?? undefined, articleId: article ?? undefined, limit: LIMIT })
-      .then((list) => {
-        if (!current) return
-        setRuns(list)
-        setError(null)
-      })
-      .catch((failure) => current && setError(describeError(failure)))
+    let timer: number | undefined
+    let polling = false
+    const load = () => {
+      searchWorkflowRuns({ workflow: workflow ?? undefined, status: status ?? undefined, articleId: article ?? undefined, limit: LIMIT })
+        .then((list) => {
+          if (!current) return
+          setRuns(list)
+          setError(null)
+          polling = list.some((run) => isRunActive(run))
+          if (polling) {
+            getWorkerStatus()
+              .then((worker) => current && setWorkerAlive(worker.alive))
+              .catch(() => current && setWorkerAlive(null))
+          }
+        })
+        .catch((failure) => current && setError(describeError(failure))) // keeps polling if it was, to recover
+        .finally(() => {
+          if (current && polling) timer = window.setTimeout(load, pollMs)
+        })
+    }
+    load()
     return () => {
       current = false
+      window.clearTimeout(timer)
     }
-  }, [workflow, status, article, tick])
+  }, [workflow, status, article, pollMs])
 
-  const active = runs?.some((run) => isRunActive(run)) ?? false
   const queued = runs?.filter((run) => run.status === 'queued').length ?? 0
-  useEffect(() => {
-    if (!active) return
-    getWorkerStatus()
-      .then((worker) => setWorkerAlive(worker.alive))
-      .catch(() => setWorkerAlive(null))
-    const timer = window.setTimeout(() => setTick((value) => value + 1), pollMs)
-    return () => window.clearTimeout(timer)
-  }, [active, tick, pollMs])
-
   const names = new Map(workflows.map((definition) => [definition.slug, definition.name]))
   const choices = workflows.filter((definition) => definition.slug !== ASSISTANT_WORKFLOW)
+  // A filter naming a workflow that isn't offered (deleted, or the list not loaded yet) still shows as chosen.
+  const unlisted = workflow !== null && workflow !== ASSISTANT_WORKFLOW && !choices.some((definition) => definition.slug === workflow)
   const filtered = workflow !== null || status !== null || article !== null
 
   return (
@@ -129,6 +152,7 @@ export function RunsPage({
                 {definition.name}
               </option>
             ))}
+            {unlisted && <option value={workflow}>{runs?.find((run) => run.workflow === workflow)?.workflow_name || workflow}</option>}
             <option value={ASSISTANT_WORKFLOW}>Library assistant (its messages)</option>
           </select>
         </div>

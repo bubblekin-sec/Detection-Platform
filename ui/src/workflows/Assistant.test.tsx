@@ -112,11 +112,12 @@ describe('Library assistant', () => {
       'GET /api/worker': () => ({ status: 200, body: ALIVE }),
       'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
       'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: 'Proposed two briefings.' }) }),
-      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [proposal(20, 23), proposal(21, 24)] }),
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [proposal(20, 23), proposal(21, 24), proposal(22, 25)] }),
       'POST /api/workflows/soc-briefing/runs': () => ({ status: 202, body: { ...run('queued'), id: 77 } }),
       'GET /api/workflow-runs/77': () => ({ status: 200, body: { ...run('succeeded', { summary: 'Done.' }), id: 77, workflow: 'soc-briefing' } }),
       'GET /api/articles/23': () => ({ status: 200, body: { id: 23, title: 'Operation Paper Lantern' } }),
       'GET /api/articles/24': () => ({ status: 404, body: { detail: 'Article 24 not found' } }),
+      'GET /api/articles/25': () => ({ status: 500, body: { detail: 'Internal Server Error' } }),
     })
     const navigate = vi.fn()
     const user = userEvent.setup()
@@ -125,13 +126,15 @@ describe('Library assistant', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     const proposed = await screen.findByRole('region', { name: 'Proposed runs' })
-    expect(within(proposed).getByText(/Proposed runs \(2\): nothing runs until you start it/)).toBeInTheDocument()
+    expect(within(proposed).getByText(/Proposed runs \(3\): nothing runs until you start it/)).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Drafts' })).not.toBeInTheDocument()
     const rows = within(proposed).getAllByRole('listitem')
-    expect(rows).toHaveLength(2) // one workflow on two articles: two proposals
+    expect(rows).toHaveLength(3) // one workflow on three articles: three proposals
     expect(rows[0]).toHaveTextContent('Proposed run · Not started')
     expect(await within(rows[0]).findByText('On article #23 · Operation Paper Lantern')).toBeInTheDocument()
-    expect(await within(rows[1]).findByText('On article #24 (not found)')).toBeInTheDocument()
+    expect(await within(rows[1]).findByText('On article #24 · no such article: check the number before starting')).toBeInTheDocument()
+    // Only a 404 says the number is wrong; any other failure says only that the title is missing.
+    expect(await within(rows[2]).findByText("On article #25 · its title couldn't be loaded")).toBeInTheDocument()
     expect(rows[0]).toHaveTextContent('v2 saved since; this runs v1, as proposed')
     expect(rows[0]).toHaveTextContent('Nothing runs until you start it.')
     expect(api.calls.some((call) => call.route === 'POST /api/workflows/soc-briefing/runs')).toBe(false)

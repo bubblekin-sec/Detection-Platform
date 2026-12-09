@@ -11,9 +11,10 @@ const DATE_TIME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'UTC',
 })
 
-/** "2 Dec 2026, 14:02 UTC": when a definition version was saved. */
+/** "2 Dec 2026, 14:02 UTC": when a definition version was saved. A value that isn't a time comes back unchanged. */
 export function formatDate(value: string): string {
-  return `${DATE_TIME.format(new Date(value))} UTC`
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? value : `${DATE_TIME.format(time)} UTC`
 }
 
 /** "23,410": counts and token totals. */

@@ -423,6 +423,7 @@ describe('Coverage run page', () => {
     expect(await screen.findByRole('heading', { name: 'SOC briefing with IOCs', level: 1 })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /article #10 · Operation Paper Lantern/ })).toHaveAttribute('href', '/articles/10')
     expect(screen.getByRole('link', { name: 'soc-briefing-iocs v3' })).toHaveAttribute('href', '/library/workflows/soc-briefing-iocs/versions/3')
+    expect(screen.getByRole('link', { name: 'All runs on this article' })).toHaveAttribute('href', '/workflow-runs?article=10')
     const result = await screen.findByRole('region', { name: 'Result' })
     expect(result).toHaveTextContent('From step briefing · skill soc-briefing-iocs v2 · claude-opus-5-5')
     expect(within(result).getByText(briefing.summary)).toBeInTheDocument() // prose, not a JSON string
@@ -430,7 +431,8 @@ describe('Coverage run page', () => {
     const iocs = within(result).getByRole('table', { name: 'IOCs' })
     expect(within(iocs).getByRole('columnheader', { name: 'Role' })).toBeInTheDocument()
     expect(within(iocs).getByText('203.0.113.50')).toBeInTheDocument()
-    expect(within(result).getByRole('heading', { name: 'Analyst actions (0)' }).parentElement?.nextElementSibling).toHaveTextContent('None')
+    expect(within(result).getByRole('heading', { name: 'Analyst actions (0)' })).toBeInTheDocument()
+    expect(within(result).getByRole('region', { name: 'Analyst actions' })).toHaveTextContent('None')
     expect(within(result).queryByRole('link', { name: '203.0.113.50' })).not.toBeInTheDocument() // never a link
 
     await user.click(within(result).getByRole('button', { name: 'JSON' }))
@@ -456,6 +458,92 @@ describe('Coverage run page', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Stopped at step briefing.')
     expect(screen.queryByRole('region', { name: 'Result' })).not.toBeInTheDocument()
+  })
+
+  it('names the step a running run of another workflow is on, without the coverage check’s words', async () => {
+    const running: WorkflowRun = {
+      ...run31, id: 55, workflow: 'soc-briefing-iocs', workflow_name: 'SOC briefing with IOCs', status: 'running',
+      current_step: 'extract', finished_at: null, steps: [run31.steps[0]],
+    }
+    routes({
+      'GET /api/workflow-runs/55': () => ({ status: 200, body: running }),
+      'GET /api/workflow-runs?workflow=soc-briefing-iocs&article_id=10': () => ({ status: 200, body: [running] }),
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 0, running: 1, orphaned: 0 } }),
+    })
+    openRun('/workflow-runs/55')
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Running step extract…')
+    expect(screen.queryByText(/Extract behaviours/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Verdicts/)).not.toBeInTheDocument()
+  })
+
+  it('shows a step called report as a result, keeps odd values as written, and runs the same version again', async () => {
+    const output = {
+      summary: 'Beaconing seen.',
+      first_seen: '2026-13-01T00:00:00Z', // not a real time: shown as written, never a crash
+      window: '2026-12-01T10:00Z to 2026-12-03T18:00Z',
+      seen_at: '2026-12-01T10:00:00Z',
+      port: 4444,
+      bytes: 1250000,
+    }
+    const reported: WorkflowRun = {
+      ...run31, id: 56, workflow: 'weekly-report', workflow_name: 'Weekly report', workflow_version: 2, status: 'succeeded',
+      steps: [run31.steps[0], step('report', output)],
+    }
+    const api = routes({
+      'GET /api/workflow-runs/56': () => ({ status: 200, body: reported }),
+      'GET /api/workflow-runs?workflow=weekly-report&article_id=10': () => ({ status: 200, body: [reported] }),
+      'GET /api/workflows/weekly-report/versions/2': () => ({ status: 500, body: { detail: 'boom' } }), // falls back to the last step
+      'POST /api/workflows/weekly-report/runs': () => ({ status: 202, body: { ...reported, id: 57, status: 'queued' } }),
+      'GET /api/workflow-runs/57': () => ({ status: 200, body: { ...reported, id: 57, status: 'queued', steps: [] } }),
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 1, running: 0, orphaned: 0 } }),
+    })
+    const user = userEvent.setup()
+    openRun('/workflow-runs/56')
+
+    const result = await screen.findByRole('region', { name: 'Result' })
+    expect(screen.queryByText(/Gaps/)).not.toBeInTheDocument()
+    expect(result).toHaveTextContent('2026-13-01T00:00:00Z')
+    expect(result).toHaveTextContent('2026-12-01T10:00Z to 2026-12-03T18:00Z')
+    expect(result).toHaveTextContent('1 Dec 2026, 10:00 UTC')
+    expect(result).toHaveTextContent('4444') // a port, not "4,444"
+    expect(result).toHaveTextContent('1,250,000')
+
+    await user.click(screen.getByRole('button', { name: 'Run v2 again' }))
+    expect(api.calls.find((call) => call.route === 'POST /api/workflows/weekly-report/runs')?.body).toEqual({
+      input: reported.input, version: 2,
+    })
+  })
+
+  it('shows the result of a run whose last step is a for_each with a failed item', async () => {
+    const partial: WorkflowRun = {
+      ...run31, id: 58, workflow: 'enrich-iocs', workflow_name: 'Enrich IOCs', status: 'partially_succeeded',
+      steps: [
+        run31.steps[0],
+        step('enrich', { items: [{ index: 0, status: 'succeeded' }, { index: 1, status: 'failed' }], succeeded: 1, failed: 1 },
+          { status: 'partially_succeeded' }),
+      ],
+    }
+    routes({
+      'GET /api/workflow-runs/58': () => ({ status: 200, body: partial }),
+      'GET /api/workflow-runs?workflow=enrich-iocs&article_id=10': () => ({ status: 200, body: [partial] }),
+    })
+    openRun('/workflow-runs/58')
+
+    const result = await screen.findByRole('region', { name: 'Result' })
+    expect(within(result).getByRole('table', { name: 'Items' })).toHaveTextContent('failed')
+  })
+
+  it('offers no Run again on the library assistant’s own runs', async () => {
+    const reply: WorkflowRun = {
+      ...run31, id: 59, workflow: 'assistant', workflow_name: 'Library assistant', status: 'succeeded',
+      input: { message: 'hello', conversation: [] }, steps: [step('reply', { reply: 'Hi.' })],
+    }
+    routes({ 'GET /api/workflow-runs/59': () => ({ status: 200, body: reply }) })
+    openRun('/workflow-runs/59')
+
+    expect(await screen.findByRole('heading', { name: 'Library assistant', level: 1 })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /again/ })).not.toBeInTheDocument()
   })
 
   it('says which new article queued a triggered run and links to it', async () => {

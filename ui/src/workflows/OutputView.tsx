@@ -14,7 +14,8 @@ const ACRONYMS: Record<string, string> = {
   xql: 'XQL', sha256: 'SHA-256', sha1: 'SHA-1', md5: 'MD5', cve: 'CVE', attack: 'ATT&CK', soc: 'SOC',
 }
 const TECHNIQUE = /^T\d{4}(\.\d{3})?$/
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/
+// A whole timestamp, nothing before or after it: a range or a sentence that starts with one stays as written.
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/
 const LONG = 120 // characters: longer strings are prose
 const CHIP = 40 // characters: lists of strings this short are chips
 const ROWS = 50 // table rows shown before "Show all"
@@ -77,28 +78,50 @@ function Prose({ text, block = false }: { text: string; block?: boolean }) {
   )
 }
 
+/** Only a timestamp that is a real time is shown as one (a model may write "2026-13-01T00:00Z"). */
+function isTime(value: string): boolean {
+  return ISO_TIME.test(value) && !Number.isNaN(Date.parse(value))
+}
+
+/** Counts get separators; integers below 10,000 don't, since they are as often ports, event ids, PIDs or years. */
+function numberText(value: number): string {
+  return Number.isInteger(value) && Math.abs(value) < 10_000 ? String(value) : formatNumber(value)
+}
+
 function ScalarText({ value }: { value: Scalar }): ReactNode {
   if (value === null) return <span className="muted">not given</span>
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
-  if (typeof value === 'number') return <span className="output-number">{formatNumber(value)}</span>
+  if (typeof value === 'number') return <span className="output-number">{numberText(value)}</span>
   if (TECHNIQUE.test(value)) return <span className="chip">{value}</span>
-  if (ISO_TIME.test(value)) return <span title={value}>{formatDate(value)}</span>
+  if (isTime(value)) return <span title={value}>{formatDate(value)}</span>
   if (value.length > LONG) return <Prose text={value} />
   return looksLikeValue(value) && value.length > 0 ? <code className="output-value">{value}</code> : value
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false)
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const show = (next: 'copied' | 'failed') => {
+    setState(next)
+    window.setTimeout(() => setState('idle'), next === 'copied' ? 1500 : 4000)
+  }
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    })
+    if (!navigator.clipboard) return show('failed')
+    navigator.clipboard.writeText(text).then(
+      () => show('copied'),
+      () => show('failed'),
+    )
   }
   return (
-    <button type="button" className="link-button small" onClick={copy} aria-label={`Copy ${label}`}>
-      {copied ? 'Copied' : 'Copy'}
-    </button>
+    <>
+      <button type="button" className="link-button small" onClick={copy} aria-label={`Copy ${label}`}>
+        {state === 'copied' ? 'Copied' : 'Copy'}
+      </button>
+      {state === 'failed' && (
+        <span className="field-error" role="alert">
+          Couldn't copy: the browser refused. Use JSON and select the text instead.
+        </span>
+      )}
+    </>
   )
 }
 
@@ -233,7 +256,7 @@ function Sections({ object, depth }: { object: Record<string, unknown>; depth: n
     const heading = humanize(key) + (Array.isArray(value) ? ` (${formatNumber(value.length)})` : '')
     const Heading = depth === 0 ? 'h3' : 'h4'
     blocks.push(
-      <section key={key} className="output-section">
+      <section key={key} className="output-section" aria-label={humanize(key)}>
         <div className="output-heading">
           <Heading>{heading}</Heading>
           {Array.isArray(value) && value.length > 0 && <CopyButton text={copyText(value)} label={humanize(key)} />}

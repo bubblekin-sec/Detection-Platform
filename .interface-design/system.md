@@ -11,8 +11,8 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
 - **Verdict badge** (`ui/src/badges.tsx` `VerdictBadge`, `.verdict-badge`): a coverage verdict as words, with a glyph
   (●, ◐, ○; none for Not assessed) and colour as second cues. Covered uses the `tag-user` tokens, Partly covered the
   amber `--partial` tokens, Not covered the danger tokens, Not assessed a dashed outline.
-- **Run page** (`ui/src/workflows/CoverageRunPage.tsx`): a workflow run at `/workflow-runs/:id`. A back link to its
-  subject, a meta line (workflow version, run, status in words, duration, tokens of budget, "Re-run of #N"), worker
+- **Run page** (`ui/src/workflows/CoverageRunPage.tsx`): a workflow run at `/workflow-runs/:id`. A back link to the
+  Runs list when opened from it (with its filters), otherwise to its subject, a meta line (workflow version, run, status in words, duration, tokens of budget, "Re-run of #N"), worker
   banners shared with detection runs (`WorkerBanners`), one outcome banner with the next action (Retry failed steps,
   Resume), then the result. The steps list is expanded while there is no result, and folded into "Run details"
   after.

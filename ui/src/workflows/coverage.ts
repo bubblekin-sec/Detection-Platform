@@ -124,8 +124,16 @@ export function articleId(run: { input: Record<string, unknown> }): number | nul
   return typeof run.input.article_id === 'number' ? run.input.article_id : null
 }
 
+/**
+ * The coverage report: the output of a step named `report` shaped like one (counts by verdict and a behaviours list).
+ * Another workflow's step may be called `report` too; its output is a result, not a coverage report.
+ */
 export function reportOf(run: WorkflowRun): CoverageReport | undefined {
-  return outputOf<CoverageReport>(run, 'report')
+  const output = outputOf<unknown>(run, 'report')
+  if (typeof output !== 'object' || output === null) return undefined
+  const { counts, behaviours } = output as Record<string, unknown>
+  const isCounts = typeof counts === 'object' && counts !== null && !Array.isArray(counts)
+  return isCounts && Array.isArray(behaviours) ? (output as CoverageReport) : undefined
 }
 
 function assessed(run: WorkflowRun, index: number) {

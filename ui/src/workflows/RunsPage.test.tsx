@@ -1,10 +1,12 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../App'
 import type { WorkflowRun, WorkflowRunSummary } from '../api'
 import { fakeApi } from '../test/fakeApi'
+import { RunsPage } from './RunsPage'
+import { parseRunsQuery, runsHref } from './runs'
 
 afterEach(() => window.history.pushState(null, '', '/'))
 
@@ -95,5 +97,72 @@ describe('Workflow runs', () => {
 
     expect(await screen.findByText(/1 run is waiting: no worker is running/)).toBeInTheDocument()
     expect(screen.getByText('Queued, no worker running')).toBeInTheDocument()
+  })
+
+  it('refreshes while a run is active and stops once none is', async () => {
+    let calls = 0
+    const api = fakeApi({
+      'GET /api/workflows': () => ({ status: 200, body: workflows }),
+      'GET /api/workflow-runs?limit=50': async () => {
+        calls += 1
+        const body = [calls < 3 ? summary({ status: 'running', current_step: 'extract', finished_at: null }) : summary({})]
+        await new Promise((resolve) => setTimeout(resolve, 30)) // slower than the refresh: no answer may be thrown away
+        return { status: 200, body }
+      },
+      'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 0, running: 1, orphaned: 0 } }),
+    })
+    render(<RunsPage search="" onNavigate={vi.fn()} pollMs={5} />)
+
+    expect(await screen.findByText('Running: extract')).toBeInTheDocument()
+    expect(await screen.findByText('Finished')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(api.calls.filter((call) => call.route === 'GET /api/workflow-runs?limit=50')).toHaveLength(3)
+  })
+
+  it('never shows the previous filter’s runs under new filters, even when the new list fails', async () => {
+    fakeApi({
+      'GET /api/workflows': () => ({ status: 200, body: workflows }),
+      'GET /api/workflow-runs?limit=50': () => ({ status: 200, body: [summary({})] }),
+      'GET /api/workflow-runs?status=attention&limit=50': () => ({ status: 500, body: { detail: 'Internal Server Error' } }),
+    })
+    const { rerender } = render(<RunsPage search="" onNavigate={vi.fn()} />)
+    expect(await screen.findByRole('link', { name: '#17' })).toBeInTheDocument()
+
+    rerender(<RunsPage search="?status=attention" onNavigate={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load runs')
+    expect(screen.queryByRole('link', { name: '#17' })).not.toBeInTheDocument()
+  })
+
+  it('shows a filter for a workflow it does not offer, and an assistant run by its message', async () => {
+    fakeApi({
+      'GET /api/workflows': () => ({ status: 200, body: workflows }),
+      'GET /api/workflow-runs?workflow=retired&limit=50': () => ({ status: 200, body: [
+        summary({ workflow: 'retired', workflow_name: 'Retired workflow', input: { note: 'x'.repeat(500) }, article_title: null }),
+      ] }),
+      'GET /api/workflow-runs?workflow=assistant&limit=50': () => ({ status: 200, body: [
+        summary({ workflow: 'assistant', workflow_name: 'Library assistant', article_title: null,
+          input: { message: 'Run the briefing', conversation: [{ role: 'user', text: 'y'.repeat(5000) }] } }),
+      ] }),
+    })
+    const { rerender } = render(<RunsPage search="?workflow=retired" onNavigate={vi.fn()} />)
+    const row = (await screen.findAllByRole('row'))[1]
+    await waitFor(() => expect(screen.getByLabelText('Workflow')).toHaveDisplayValue('Retired workflow'))
+    expect(row).toHaveTextContent(`note ${'x'.repeat(80)}…`)
+    expect(row.textContent?.length).toBeLessThan(300)
+
+    rerender(<RunsPage search="?workflow=assistant" onNavigate={vi.fn()} />)
+    const reply = await screen.findByText('“Run the briefing”')
+    expect(reply.closest('tr')?.textContent).not.toContain('yyy') // the conversation isn't dumped
+  })
+})
+
+describe('Runs filters in the address', () => {
+  it('round-trips, and drops what it does not understand', () => {
+    const query = { workflow: 'soc-briefing-iocs', status: 'finished' as const, article: 72 }
+    expect(parseRunsQuery(runsHref(query).split('?')[1])).toEqual(query)
+    expect(runsHref({ workflow: null, status: null, article: null })).toBe('/workflow-runs')
+    expect(parseRunsQuery('?status=bogus&article=abc')).toEqual({ workflow: null, status: null, article: null })
+    expect(parseRunsQuery('?article=0').article).toBeNull()
+    expect(parseRunsQuery('?article=1.5').article).toBeNull()
   })
 })

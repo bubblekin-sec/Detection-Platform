@@ -343,6 +343,19 @@ Definitions for the report, agreed with decision 10:
   says it never claims a workflow ran. Deferred from the brief: a separate run page component, a per-step progress
   bar for other workflows, the Formatted/JSON choice in the URL, the workflow page's runs view reusing the list, and
   paging past 50.
+- **9.1.1, review fixes** (2026-12-09, `change-reviewer` on 9.1). The output view shows a timestamp as a date only
+  when the whole value is one and a real time (an impossible one, `2026-13-01T…`, threw while rendering and blanked
+  the app; `formatDate` now returns a value it can't read unchanged), keeps integers below 10,000 without separators
+  (ports, event ids, years), and says when the browser refuses to copy. A running run of another workflow says
+  "Running step <id>…", not coverage's progress words; a step called `report` is read as the coverage report only
+  when its output has coverage's shape (another workflow's `report` step crashed the page); a last step that is a
+  `for_each` with a failed item still shows the result. "Run again" runs the version on the page ("Run v2 again")
+  and isn't offered on the assistant's own runs. The Runs list reads at most `limit` rows unless an article filter
+  scans the input, each version's name once instead of every run's document; it loads again only after each answer
+  (a slow answer was thrown away by the next request, freezing it), clears the rows when the filters change, keeps
+  a filter for a workflow it doesn't offer, and shows an assistant run by its message, clipped. A run on an article
+  links to "All runs on this article". The proposal card says the article doesn't exist only on a 404 and keeps the
+  titles it has loaded for the session.
 
 ## Increment 4 notes
 

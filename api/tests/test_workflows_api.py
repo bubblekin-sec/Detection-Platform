@@ -268,11 +268,28 @@ def test_a_workflows_runs_are_listed_newest_first_and_by_article(db_client, db_s
 
     # Without a workflow: every workflow's runs but the assistant's own, and a status filter.
     db_client.put("/api/workflows/assistant", json={**TWO_STEPS, "slug": "assistant", "name": "Assistant"})
-    db_client.post("/api/workflows/assistant/runs", json={"input": {"article_id": article.id}})
+    queued = db_client.post("/api/workflows/assistant/runs", json={"input": {"article_id": article.id}})
+    assert queued.status_code == 202
     everything = db_client.get("/api/workflow-runs").json()
     assert [(run["id"], run["workflow"]) for run in everything] == [
         (second, "article-twice"), (other, "article-twice"), (first, "article-twice")]
+    assert [run["id"] for run in db_client.get("/api/workflow-runs", params={"workflow": "assistant"}).json()] == [
+        queued.json()["id"]]
+    assert [run["id"] for run in db_client.get("/api/workflow-runs", params={"limit": 2}).json()] == [second, other]
+    assert [run["id"] for run in db_client.get("/api/workflow-runs", params={"article_id": article.id}).json()] == [
+        second, first]  # the assistant's run on the same article stays out
     assert db_client.get("/api/workflow-runs", params={"status": "succeeded"}).json() == []
     assert len(db_client.get("/api/workflow-runs", params={"status": "active"}).json()) == 3  # all queued
     assert db_client.get("/api/workflow-runs", params={"status": "attention"}).json() == []
+
+    # Groups and single statuses: finished with errors is both finished and needs attention.
+    db_session.execute(update(Run).where(Run.id == first).values(status="partially_succeeded"))
+    db_session.execute(update(Run).where(Run.id == other).values(status="succeeded"))
+    db_session.commit()
+
+    def ids(status: str) -> list[int]:
+        return [run["id"] for run in db_client.get("/api/workflow-runs", params={"status": status}).json()]
+
+    assert (ids("finished"), ids("attention"), ids("active"), ids("succeeded"), ids("queued"), ids("nonsense")) == (
+        [other, first], [first], [second], [other], [second], [])
     assert db_client.get(f"/api/workflow-runs/{first}").json()["article_title"] == article.title

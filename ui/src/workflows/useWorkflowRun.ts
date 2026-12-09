@@ -21,7 +21,7 @@ export interface WorkflowRunState {
   busy: boolean // a cancel, re-run or new run request is in flight
   cancel: () => void
   rerun: () => Promise<WorkflowRun | null> // the new run, or null when it was refused (see `error`)
-  start: (workflow: string, input: Record<string, unknown>) => Promise<WorkflowRun | null>
+  start: (workflow: string, input: Record<string, unknown>, version?: number) => Promise<WorkflowRun | null> // the latest unless `version`
 }
 
 /**
@@ -103,6 +103,6 @@ export function useWorkflowRun(runId: number | null | undefined, pollMs = 2000):
     busy,
     cancel: () => void cancel(),
     rerun: () => (run ? request('run the failed steps again', () => rerunWorkflowRun(run.id)) : Promise.resolve(null)),
-    start: (workflow, input) => request('start the run', () => startWorkflowRun(workflow, input)),
+    start: (workflow, input, version) => request('start the run', () => startWorkflowRun(workflow, input, version)),
   }
 }

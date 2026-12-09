@@ -473,7 +473,7 @@ def list_runs(session: SessionDep, workflow: str | None = None, article_id: int 
     `status`, only runs in that status, or in a group of them: `active` (queued or running), `attention` (failed,
     finished with errors or cancelled) or `finished` (succeeded, with or without errors)."""
     query = (
-        select(Run, DefinitionVersion.version, DefinitionVersion.document, Definition.slug)
+        select(Run, DefinitionVersion.version, Definition.slug)
         .join(DefinitionVersion, DefinitionVersion.id == Run.workflow_version_id)
         .join(Definition, Definition.id == DefinitionVersion.definition_id)
         .where(Definition.kind == "workflow")
@@ -482,24 +482,37 @@ def list_runs(session: SessionDep, workflow: str | None = None, article_id: int 
         Definition.slug != ASSISTANT_WORKFLOW)
     if status is not None:
         query = query.where(Run.status.in_(STATUS_GROUPS.get(status, (status,))))
-    rows = session.execute(query.order_by(Run.id.desc()).limit(RUN_SCAN)).all()
-    found = []
-    for run, version, document, slug in rows:
+    # Only an article filter reads the input in Python; otherwise the database stops at `limit`.
+    rows = session.execute(query.order_by(Run.id.desc()).limit(RUN_SCAN if article_id is not None else limit)).all()
+    found, version_ids = [], {}
+    for run, version, slug in rows:
         if article_id is not None and (run.input or {}).get("article_id") != article_id:
             continue
         found.append(WorkflowRunSummary(
             id=run.id, workflow=slug, workflow_version=version, status=run.status, input=run.input,
             queued_at=run.queued_at, started_at=run.started_at, finished_at=run.finished_at,
             current_step=run.current_step, tokens_used=run.tokens_used, token_budget=run.token_budget,
-            error=run.error, rerun_of=run.rerun_of, workflow_name=str((document or {}).get("name") or slug)))
+            error=run.error, rerun_of=run.rerun_of))
+        version_ids[run.id] = run.workflow_version_id
         if len(found) == limit:
             break
+    names = _version_names(session, set(version_ids.values()))
+    for run in found:
+        run.workflow_name = names.get(version_ids[run.id]) or run.workflow
     triggers = _triggers(session, [run.id for run in found])
     titles = _article_titles(session, [run.input.get("article_id") for run in found])
     for run in found:
         run.trigger = triggers.get(run.id)
         run.article_title = titles.get(run.input.get("article_id"))
     return found
+
+
+def _version_names(session: Session, ids: set[int]) -> dict[int, str]:
+    """The names these workflow versions give themselves, reading each distinct version's document once."""
+    if not ids:
+        return {}
+    rows = session.execute(select(DefinitionVersion.id, DefinitionVersion.document).where(DefinitionVersion.id.in_(ids)))
+    return {version_id: str((document or {}).get("name") or "") for version_id, document in rows}
 
 
 def _article_titles(session: Session, ids: list[Any]) -> dict[int, str]:
