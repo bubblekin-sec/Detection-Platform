@@ -10,6 +10,7 @@ import { followLink, mayLeave, normalize, route } from './routes'
 import { SourcesPage } from './SourcesPage'
 import { parseCoverageView } from './workflows/coverage'
 import { CoverageRunPage } from './workflows/CoverageRunPage'
+import { RunsPage } from './workflows/RunsPage'
 import { AssistantPage } from './workflows/AssistantPage'
 import { ToolRequestPage } from './workflows/ToolRequestPage'
 import { DefinitionEditor } from './workflows/DefinitionEditor'
@@ -66,9 +67,10 @@ function useLocation(): [Location, Navigate] {
 
 const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
-  { href: '/articles', label: 'Articles', pages: ['articles', 'article', 'workflow-run'] },
+  { href: '/articles', label: 'Articles', pages: ['articles', 'article'] },
   { href: '/review', label: 'Review', pages: ['review'] },
   { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query', 'hunting-query-edit', 'hunting-query-new'] },
+  { href: '/workflow-runs', label: 'Runs', pages: ['workflow-runs', 'workflow-run'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
@@ -101,6 +103,10 @@ export function App() {
     if (page.page === 'articles') setArticlesHref(here.href)
   }
   const fromReview = returnTo.href.startsWith('/review')
+  // A run page's back link: the Runs list (with its filters) when that is where the run was opened from.
+  const [runsBack, setRunsBack] = useState<string | null>(null)
+  const runsHere = page.page === 'workflow-runs' ? `/workflow-runs${location.search}` : page.page === 'workflow-run' ? runsBack : null
+  if (runsHere !== runsBack) setRunsBack(runsHere)
   // A saved definition's "Saved as version N" note, shown once on the page the editor goes to.
   const [notice, setNotice] = useState<{ path: string; notice: Notice } | null>(null)
   if (notice && notice.path !== location.path) setNotice(null)
@@ -177,10 +183,12 @@ export function App() {
           />
         )}
         {/* key: a different run remounts the page, so the previous run never shows under the new URL */}
+        {page.page === 'workflow-runs' && <RunsPage search={location.search} onNavigate={navigate} />}
         {page.page === 'workflow-run' && (
           <CoverageRunPage
             key={page.id}
             id={page.id}
+            back={runsBack ? { label: 'Workflow runs', href: runsBack } : undefined}
             view={parseCoverageView(location.search)}
             onViewChange={(view) =>
               navigate(`/workflow-runs/${page.id}${view === 'technique' ? '?by=technique' : ''}`, { keepScroll: true })

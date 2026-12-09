@@ -2527,3 +2527,136 @@ button.add-step-entry:hover {
   overflow-x: auto;
   min-height: 20em;
 }
+
+/* A workflow's output rendered by shape (workflows/OutputView.tsx): prose wraps, values wrap anywhere. */
+.output-view {
+  display: grid;
+  gap: 4px;
+}
+
+.output-section {
+  margin: 8px 0 4px;
+}
+
+.output-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.output-heading h3,
+.output-heading h4 {
+  margin: 0 0 6px;
+}
+
+.output-prose {
+  max-width: 70ch;
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  text-wrap: pretty;
+}
+
+.output-value {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.output-number {
+  font-variant-numeric: tabular-nums;
+}
+
+.output-list {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  max-width: 80ch;
+}
+
+.output-list li + li {
+  margin-top: 4px;
+}
+
+.output-items {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+}
+
+.output-table td {
+  vertical-align: top;
+}
+
+.output-facts {
+  margin: 4px 0 8px;
+}
+
+/* The JSON view of an output wraps (KQL and Sigma blocks keep .code-block's pre). */
+.code-block-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The run page's subject ("On article #129 · title →") and result. */
+.run-subject {
+  margin: 4px 0 0;
+}
+
+.run-result {
+  margin: 16px 0;
+}
+
+.run-result-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.run-result-header h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+/* A result's sections sit under its "Result" heading, so they read a step smaller. */
+.output-heading h3 {
+  font-size: 1rem;
+}
+
+.output-heading h4 {
+  font-size: 0.92rem;
+}
+
+.run-inputs {
+  margin: 8px 0;
+}
+
+.run-step-output {
+  grid-column: 1 / -1;
+  margin: 4px 0 8px;
+}
+
+.run-subject-cell {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 48ch;
+}
+
+/* A proposed run's start, and its status once started. */
+.run-proposal-start,
+.run-proposal-started {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  text-align: right;
+  max-width: 22ch;
+}
+
+.run-proposal-start p,
+.run-proposal-started p {
+  margin: 0;
+}

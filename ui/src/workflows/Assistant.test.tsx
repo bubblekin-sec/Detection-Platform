@@ -114,6 +114,9 @@ describe('Library assistant', () => {
       'GET /api/workflow-runs/42': () => ({ status: 200, body: run('succeeded', { reply: 'Proposed two briefings.' }) }),
       'GET /api/drafts?run_id=42': () => ({ status: 200, body: [proposal(20, 23), proposal(21, 24)] }),
       'POST /api/workflows/soc-briefing/runs': () => ({ status: 202, body: { ...run('queued'), id: 77 } }),
+      'GET /api/workflow-runs/77': () => ({ status: 200, body: { ...run('succeeded', { summary: 'Done.' }), id: 77, workflow: 'soc-briefing' } }),
+      'GET /api/articles/23': () => ({ status: 200, body: { id: 23, title: 'Operation Paper Lantern' } }),
+      'GET /api/articles/24': () => ({ status: 404, body: { detail: 'Article 24 not found' } }),
     })
     const navigate = vi.fn()
     const user = userEvent.setup()
@@ -122,25 +125,29 @@ describe('Library assistant', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     const proposed = await screen.findByRole('region', { name: 'Proposed runs' })
-    expect(within(proposed).getByText(/Proposed runs \(2\): nothing runs until you click Run/)).toBeInTheDocument()
+    expect(within(proposed).getByText(/Proposed runs \(2\): nothing runs until you start it/)).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Drafts' })).not.toBeInTheDocument()
     const rows = within(proposed).getAllByRole('listitem')
     expect(rows).toHaveLength(2) // one workflow on two articles: two proposals
-    expect(rows[0]).toHaveTextContent('article_id = 23')
+    expect(rows[0]).toHaveTextContent('Proposed run · Not started')
+    expect(await within(rows[0]).findByText('On article #23 · Operation Paper Lantern')).toBeInTheDocument()
+    expect(await within(rows[1]).findByText('On article #24 (not found)')).toBeInTheDocument()
     expect(rows[0]).toHaveTextContent('v2 saved since; this runs v1, as proposed')
+    expect(rows[0]).toHaveTextContent('Nothing runs until you start it.')
     expect(api.calls.some((call) => call.route === 'POST /api/workflows/soc-briefing/runs')).toBe(false)
 
-    await user.click(within(rows[0]).getByRole('button', { name: 'Run SOC briefing for one article' }))
+    await user.click(within(rows[0]).getByRole('button', { name: 'Start run of SOC briefing for one article' }))
     expect(api.calls.find((call) => call.route === 'POST /api/workflows/soc-briefing/runs')?.body).toEqual({
       input: { article_id: 23 }, version: 1 })
-    const started = await within(rows[0]).findByRole('link', { name: 'Started: run #77' })
-    expect(started).toHaveAttribute('href', '/workflow-runs/77')
-    expect(within(rows[1]).getByRole('button', { name: 'Run SOC briefing for one article' })).toBeInTheDocument()
+    // The card follows the run it started, and links to its result once it has finished.
+    expect(await within(rows[0]).findByText('Run #77 · Finished')).toBeInTheDocument()
+    expect(within(rows[0]).getByRole('link', { name: 'Open result →' })).toHaveAttribute('href', '/workflow-runs/77')
+    expect(within(rows[1]).getByRole('button', { name: 'Start run of SOC briefing for one article' })).toBeInTheDocument()
 
     // Coming back to the page keeps it started, so a second click can't start it twice.
     unmount()
     render(<AssistantPage onNavigate={navigate} pollMs={5} />)
-    expect(await screen.findByRole('link', { name: 'Started: run #77' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Open result →' })).toBeInTheDocument()
   })
 
   it('marks proposals from a reply that stopped part way, and a start whose answer never came back', async () => {
@@ -160,8 +167,8 @@ describe('Library assistant', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     const proposed = await screen.findByRole('region', { name: 'Proposed runs' })
-    expect(within(proposed).getByText('It proposed 1 run before it stopped: check each before you click Run')).toBeInTheDocument()
-    expect(within(proposed).queryByRole('button', { name: 'Run SOC briefing' })).not.toBeInTheDocument()
+    expect(within(proposed).getByText('It proposed 1 run before it stopped: check each before you start it')).toBeInTheDocument()
+    expect(within(proposed).queryByRole('button', { name: 'Start run of SOC briefing' })).not.toBeInTheDocument()
     expect(within(proposed).getByRole('link', { name: 'Start sent: see its runs' })).toHaveAttribute(
       'href', '/library/workflows/soc-briefing/versions/1')
   })
@@ -181,10 +188,10 @@ describe('Library assistant', () => {
     render(<AssistantPage onNavigate={vi.fn()} pollMs={5} />)
     await user.type(screen.getByLabelText('Message'), 'Brief 23')
     await user.click(screen.getByRole('button', { name: 'Send' }))
-    await user.click(await screen.findByRole('button', { name: 'Run SOC briefing' }))
+    await user.click(await screen.findByRole('button', { name: 'Start run of SOC briefing' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/Not started: .*no longer fits/)
-    expect(screen.getByRole('button', { name: 'Run SOC briefing' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Start run of SOC briefing' })).toBeEnabled()
   })
 
   it('keeps the message when the day’s messages are used up, and offers Send again after a failed run', async () => {

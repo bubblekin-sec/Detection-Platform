@@ -43,3 +43,18 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   while typing). Keys the form has no field for are kept and sent, so the server names them. The explanation
   column is unchanged from "Explanation beside the source"; text it repeats from the form is folded in a
   `<details>`.
+- **Output by shape** (`ui/src/workflows/OutputView.tsx`): any workflow output, read like a briefing. An object is
+  a section per key in its own order (humanised headings, known acronyms kept, list headings with their count);
+  consecutive short values gather into one `.draft-approval-facts` list; long strings are prose (`70ch`, wrapping,
+  clipped past 2,000 characters); short-string lists and ATT&CK ids are chips; arrays of flat objects are tables
+  with copyable rows; an empty list says "None". Everything is a text node: article and model text never becomes
+  HTML or a link. A Formatted/JSON toggle (JSON wraps, `.code-block-wrap`); the result is only ever the workflow's
+  last step, never an earlier step's output.
+- **Runs list** (`ui/src/workflows/RunsPage.tsx`, the Runs tab): run, workflow name, subject (the article's number
+  and title, else the inputs), status in words, queued, took; filters (workflow, status group) in the URL; the
+  assistant's own runs only when chosen; polls while any run is active and says when queued runs have no worker.
+  A run opened from it goes back to it with its filters.
+- **Proposal card** (`ui/src/workflows/RunProposal.tsx`): a proposed run states its own status ("Proposed run ·
+  Not started"), shows the article by number and title so a wrong id is caught before spending, and starts only
+  on "Start run"; once started it follows the run in words and links to the result when it finishes.
+

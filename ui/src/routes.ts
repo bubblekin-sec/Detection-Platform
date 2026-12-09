@@ -8,6 +8,7 @@ export type Route =
   | { page: 'articles' }
   | { page: 'article'; id: number }
   | { page: 'review' }
+  | { page: 'workflow-runs' } // ?workflow=&status=&article=
   | { page: 'workflow-run'; id: number }
   | { page: 'library' }
   | { page: 'definition'; kind: DefinitionKind; slug: string; version: number | null } // null: the latest
@@ -55,6 +56,7 @@ export function route(path: string): Route {
   if (path === '/review') return { page: 'review' }
   const article = /^\/articles\/(\d+)$/.exec(path)
   if (article) return { page: 'article', id: Number(article[1]) }
+  if (path === '/workflow-runs') return { page: 'workflow-runs' }
   const run = /^\/workflow-runs\/(\d+)$/.exec(path)
   if (run) return { page: 'workflow-run', id: Number(run[1]) }
   if (path === '/library') return { page: 'library' }

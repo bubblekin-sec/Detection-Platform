@@ -236,8 +236,8 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
           <h1>Library assistant</h1>
           <p className="muted">
             Describe a workflow or skill, or ask it to run a saved workflow. The assistant reads the library, asks when
-            a request is unclear and saves validated drafts; a run it proposes waits for you to click Run here.
-            Nothing runs or becomes a version until you do, or until you save a draft in the editor.
+            a request is unclear and saves validated drafts; a run it proposes waits for you to click Start run here,
+            and then shows under Runs. Nothing runs or becomes a version until you do, or until you save a draft.
           </p>
         </div>
         {entries.length > 0 && (
@@ -288,6 +288,7 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
                           : null
                       }
                       busy={sending}
+                      workerDown={workerDown}
                     />
                   ) : (
                     <Progress state={state} runId={entry.runId} />
@@ -381,12 +382,14 @@ function ReplyBody({
   onNavigate,
   onSendAgain,
   busy,
+  workerDown,
 }: {
   entry: Reply
   awaiting: boolean
   onNavigate: (href: string) => void
   onSendAgain: (() => void) | null
   busy: boolean
+  workerDown: boolean
 }) {
   const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
   const runHref = `/workflow-runs/${entry.runId}`
@@ -419,12 +422,12 @@ function ReplyBody({
         <section className="assistant-drafts" aria-label="Proposed runs">
           <h3 className="small">
             {entry.reply
-              ? `Proposed ${proposals.length === 1 ? 'run' : `runs (${proposals.length})`}: nothing runs until you click Run`
-              : `It proposed ${plural(proposals.length, 'run')} before it stopped: check each before you click Run`}
+              ? `Proposed ${proposals.length === 1 ? 'run' : `runs (${proposals.length})`}: nothing runs until you start it`
+              : `It proposed ${plural(proposals.length, 'run')} before it stopped: check each before you start it`}
           </h3>
           <ul className="plain-list">
             {proposals.map((draft) => (
-              <RunProposal key={draft.id} draft={draft} go={go} />
+              <RunProposal key={draft.id} draft={draft} go={go} workerDown={workerDown} />
             ))}
           </ul>
         </section>

@@ -263,4 +263,16 @@ def test_a_workflows_runs_are_listed_newest_first_and_by_article(db_client, db_s
     assert (mine[0]["status"], mine[0]["workflow_version"], mine[0]["input"]) == ("queued", 1, {"article_id": article.id})
     assert db_client.get("/api/workflow-runs", params={"workflow": "article-twice", "limit": 1}).json()[0]["id"] == second
     assert db_client.get("/api/workflow-runs", params={"workflow": "nothing"}).json() == []
-    assert db_client.get("/api/workflow-runs").status_code == 422
+    assert (mine[0]["workflow_name"], mine[0]["article_title"], listed[1]["article_title"]) == (
+        TWO_STEPS["name"], article.title, None)  # 999 names no article
+
+    # Without a workflow: every workflow's runs but the assistant's own, and a status filter.
+    db_client.put("/api/workflows/assistant", json={**TWO_STEPS, "slug": "assistant", "name": "Assistant"})
+    db_client.post("/api/workflows/assistant/runs", json={"input": {"article_id": article.id}})
+    everything = db_client.get("/api/workflow-runs").json()
+    assert [(run["id"], run["workflow"]) for run in everything] == [
+        (second, "article-twice"), (other, "article-twice"), (first, "article-twice")]
+    assert db_client.get("/api/workflow-runs", params={"status": "succeeded"}).json() == []
+    assert len(db_client.get("/api/workflow-runs", params={"status": "active"}).json()) == 3  # all queued
+    assert db_client.get("/api/workflow-runs", params={"status": "attention"}).json() == []
+    assert db_client.get(f"/api/workflow-runs/{first}").json()["article_title"] == article.title

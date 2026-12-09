@@ -352,6 +352,8 @@ export interface WorkflowRunSummary {
   error: string | null
   rerun_of: number | null
   trigger?: RunTrigger | null // what queued it, when no person did
+  workflow_name?: string // the run's version's name
+  article_title?: string | null // when the input names an article that exists (fetched text: render as text)
 }
 
 /** The trigger fire that queued a run: key "article:<id>" or "schedule:<YYYY-MM-DD>". */
@@ -402,6 +404,22 @@ export const listWorkflowRuns = (workflow: string, articleId?: number) =>
     'GET',
     `/api/workflow-runs?workflow=${encodeURIComponent(workflow)}${articleId === undefined ? '' : `&article_id=${articleId}`}`,
   )
+/** The Runs page's filters: a workflow (none: every one but the library assistant), a status or group of them, an article. */
+export type RunStatusFilter = 'active' | 'attention' | 'finished'
+export interface RunFilters {
+  workflow?: string
+  status?: RunStatusFilter
+  articleId?: number
+  limit?: number
+}
+export const searchWorkflowRuns = (filters: RunFilters) => {
+  const query = new URLSearchParams()
+  if (filters.workflow) query.set('workflow', filters.workflow)
+  if (filters.status) query.set('status', filters.status)
+  if (filters.articleId !== undefined) query.set('article_id', String(filters.articleId))
+  query.set('limit', String(filters.limit ?? 50))
+  return request<WorkflowRunSummary[]>('GET', `/api/workflow-runs?${query}`)
+}
 export const getWorkflowRun = (id: number) => request<WorkflowRun>('GET', `/api/workflow-runs/${id}`)
 /** Queue a run of the latest version, or of `version`. 422: input errors ("input.<name>: ..."); 409: the version no
  * longer fits the current skills or tools (a summary, then field-path errors). */

@@ -1,0 +1,232 @@
+import { useEffect, useState, type MouseEvent } from 'react'
+
+import {
+  ASSISTANT_WORKFLOW,
+  describeError,
+  getWorkerStatus,
+  listDefinitions,
+  searchWorkflowRuns,
+  type DefinitionSummary,
+  type RunStatusFilter,
+  type WorkflowRunSummary,
+} from '../api'
+import { formatDate } from '../format'
+import { followLink } from '../routes'
+import { NoWorker } from '../RunSections'
+import { duration, isRunActive, RUN_STATUS_TEXT } from './coverage'
+import { queuedBy } from './definitions'
+import { parseRunsQuery, runsHref, type RunsQuery } from './runs'
+
+const LIMIT = 50
+const STATUS_TEXT: Record<RunStatusFilter, string> = {
+  active: 'Active (queued or running)',
+  attention: 'Needs attention',
+  finished: 'Finished',
+}
+
+/** What a run was about: its article (number and title), or its other inputs in short. */
+export function RunSubject({ run }: { run: WorkflowRunSummary }) {
+  const articleId = typeof run.input.article_id === 'number' ? run.input.article_id : null
+  if (articleId !== null) {
+    return (
+      <span className="run-subject-cell">
+        Article #{articleId}
+        {run.article_title && <span className="muted"> · {run.article_title}</span>}
+      </span>
+    )
+  }
+  const trigger = queuedBy(run.trigger)
+  const inputs = Object.entries(run.input).map(([key, value]) => `${key} ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+  return <span className="muted">{inputs.length > 0 ? inputs.join(' · ') : (trigger?.text ?? 'No input')}</span>
+}
+
+function statusText(run: WorkflowRunSummary, workerAlive: boolean | null): string {
+  if (run.status === 'running') return run.current_step ? `Running: ${run.current_step}` : 'Running'
+  if (run.status === 'queued') return workerAlive === false ? 'Queued, no worker running' : 'Queued'
+  return RUN_STATUS_TEXT[run.status]
+}
+
+/**
+ * Every library workflow's runs, newest first (`/workflow-runs`): what ran, on what, and how it ended, each opening on
+ * its run page. The library assistant's own runs are left out unless chosen (each chat message is one); detection
+ * pipeline runs are on their articles. The list refreshes while any run on it is queued or running.
+ */
+export function RunsPage({
+  search,
+  onNavigate,
+  pollMs = 3000,
+}: {
+  search: string
+  onNavigate: (href: string) => void
+  pollMs?: number
+}) {
+  const query = parseRunsQuery(search)
+  const [runs, setRuns] = useState<WorkflowRunSummary[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [workflows, setWorkflows] = useState<DefinitionSummary[]>([])
+  const [workerAlive, setWorkerAlive] = useState<boolean | null>(null)
+  const [tick, setTick] = useState(0)
+  const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
+  const change = (next: Partial<RunsQuery>) => onNavigate(runsHref({ ...query, ...next }))
+
+  useEffect(() => {
+    let current = true
+    listDefinitions('workflow')
+      .then((list) => current && setWorkflows(list))
+      .catch(() => {}) // the filter falls back to the workflows on the list
+    return () => {
+      current = false
+    }
+  }, [])
+
+  const { workflow, status, article } = query
+  useEffect(() => {
+    let current = true
+    searchWorkflowRuns({ workflow: workflow ?? undefined, status: status ?? undefined, articleId: article ?? undefined, limit: LIMIT })
+      .then((list) => {
+        if (!current) return
+        setRuns(list)
+        setError(null)
+      })
+      .catch((failure) => current && setError(describeError(failure)))
+    return () => {
+      current = false
+    }
+  }, [workflow, status, article, tick])
+
+  const active = runs?.some((run) => isRunActive(run)) ?? false
+  const queued = runs?.filter((run) => run.status === 'queued').length ?? 0
+  useEffect(() => {
+    if (!active) return
+    getWorkerStatus()
+      .then((worker) => setWorkerAlive(worker.alive))
+      .catch(() => setWorkerAlive(null))
+    const timer = window.setTimeout(() => setTick((value) => value + 1), pollMs)
+    return () => window.clearTimeout(timer)
+  }, [active, tick, pollMs])
+
+  const names = new Map(workflows.map((definition) => [definition.slug, definition.name]))
+  const choices = workflows.filter((definition) => definition.slug !== ASSISTANT_WORKFLOW)
+  const filtered = workflow !== null || status !== null || article !== null
+
+  return (
+    <section className="page runs-page">
+      <div className="page-header">
+        <h1>Workflow runs</h1>
+        <p className="muted">
+          Runs of library workflows, started by you, from the assistant's proposals, or by a schedule. Detection pipeline
+          runs are on each article.
+        </p>
+      </div>
+
+      <div className="queue-controls">
+        <div className="field">
+          <label htmlFor="runs-workflow">Workflow</label>
+          <select id="runs-workflow" value={workflow ?? ''} onChange={(event) => change({ workflow: event.target.value || null })}>
+            <option value="">All workflows</option>
+            {choices.map((definition) => (
+              <option key={definition.slug} value={definition.slug}>
+                {definition.name}
+              </option>
+            ))}
+            <option value={ASSISTANT_WORKFLOW}>Library assistant (its messages)</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="runs-status">Status</label>
+          <select
+            id="runs-status"
+            value={status ?? ''}
+            onChange={(event) => change({ status: (event.target.value || null) as RunStatusFilter | null })}
+          >
+            <option value="">Any</option>
+            {(Object.keys(STATUS_TEXT) as RunStatusFilter[]).map((value) => (
+              <option key={value} value={value}>
+                {STATUS_TEXT[value]}
+              </option>
+            ))}
+          </select>
+        </div>
+        {article !== null && (
+          <button type="button" className="secondary" onClick={() => change({ article: null })} aria-label={`Stop filtering by article #${article}`}>
+            Article #{article} ×
+          </button>
+        )}
+      </div>
+
+      {queued > 0 && workerAlive === false && (
+        <NoWorker>
+          {queued === 1 ? '1 run is' : `${queued} runs are`} waiting: no worker is running. Start one to run them:
+        </NoWorker>
+      )}
+      {error && (
+        <p className="banner banner-error" role="alert">
+          Could not load runs: {error}
+        </p>
+      )}
+      {runs === null && !error && <p className="muted">Loading runs…</p>}
+      {runs !== null && runs.length === 0 &&
+        (filtered ? (
+          <div className="panel">
+            <p>No runs match these filters.</p>
+            <button type="button" className="secondary" onClick={() => onNavigate('/workflow-runs')}>
+              Clear filters
+            </button>
+          </div>
+        ) : (
+          <p className="panel">
+            No workflow runs yet. Start one from a workflow's page in the{' '}
+            <a href="/library" onClick={(event) => go(event, '/library')}>
+              Library
+            </a>
+            , or ask the assistant to propose one.
+          </p>
+        ))}
+      {runs !== null && runs.length > 0 && (
+        <>
+          {runs.length === LIMIT && <p className="muted small">The newest {LIMIT} runs.</p>}
+          <div className="table-wrap">
+            <table aria-label="Workflow runs">
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Workflow</th>
+                  <th scope="col">Subject</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Queued</th>
+                  <th scope="col">Took</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run) => {
+                  const href = `/workflow-runs/${run.id}`
+                  return (
+                    <tr key={run.id}>
+                      <th scope="row">
+                        <a href={href} onClick={(event) => go(event, href)}>
+                          #{run.id}
+                        </a>
+                      </th>
+                      <td>{run.workflow_name || names.get(run.workflow) || run.workflow}</td>
+                      <td>
+                        <RunSubject run={run} />
+                      </td>
+                      <td>
+                        <span className={`run-step-status status-${run.status}`}>{statusText(run, workerAlive)}</span>
+                      </td>
+                      <td className="small">
+                        <span title={run.queued_at}>{formatDate(run.queued_at)}</span>
+                        {queuedBy(run.trigger) && <div className="muted">{queuedBy(run.trigger)!.text}</div>}
+                      </td>
+                      <td className="small">{duration(run.started_at, run.finished_at) ?? '–'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

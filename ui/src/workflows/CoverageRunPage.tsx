@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 
 import {
   COVERAGE_WORKFLOW,
+  getDefinition,
   listRules,
   listWorkflowRuns,
   type AgentTrace,
@@ -41,6 +42,7 @@ import {
   type DraftState,
 } from './coverage'
 import { queuedBy } from './definitions'
+import { OutputView } from './OutputView'
 import { useWorkflowRun } from './useWorkflowRun'
 import { VerdictBadge } from './VerdictBadge'
 
@@ -74,6 +76,7 @@ export function CoverageRunPage({
   onOpenArticle,
   onOpenRun,
   onNavigate,
+  back,
   pollMs,
 }: {
   id: number
@@ -82,11 +85,27 @@ export function CoverageRunPage({
   onOpenArticle: OpenArticle
   onOpenRun: (runId: number) => void
   onNavigate?: (href: string) => void // to the workflow version in the library
+  back?: { label: string; href: string } // the Runs list it was opened from, with its filters
   pollMs?: number
 }) {
   const state = useWorkflowRun(id, pollMs)
   const { run, active } = state
   const articleId = run ? articleIdOf(run) : null
+
+  // Another workflow's steps, from the version the run uses: what each ran, and which one is the result.
+  const [steps, setSteps] = useState<DefinedStep[] | null>(null)
+  const pinned = run && run.workflow !== COVERAGE_WORKFLOW ? `${run.workflow_version}@${run.workflow}` : null
+  useEffect(() => {
+    if (!pinned) return
+    const at = pinned.indexOf('@')
+    let current = true
+    getDefinition('workflow', pinned.slice(at + 1), Number(pinned.slice(0, at)))
+      .then((found) => current && setSteps(definedSteps(found.document)))
+      .catch(() => current && setSteps([])) // labels fall back to step ids; the result to the last finished step
+    return () => {
+      current = false
+    }
+  }, [pinned])
 
   // On an older run, point at the newest one for the same article.
   const [newest, setNewest] = useState<number | null>(null)
@@ -145,6 +164,7 @@ export function CoverageRunPage({
   }
   const retry = () => void follow(state.rerun())
   const checkAgain = () => run && articleId !== null && void follow(state.start(run.workflow, { article_id: articleId }))
+  const runAgain = () => run && void follow(state.start(run.workflow, run.input))
 
   if (run === undefined) {
     return (
@@ -169,6 +189,8 @@ export function CoverageRunPage({
   const fixes = corrections(run)
   // The page reads the coverage report; other workflows get their steps and final output.
   const isCoverage = report !== undefined || run.workflow === COVERAGE_WORKFLOW
+  const label = (stepId: string | null | undefined) => (isCoverage ? stepLabel(stepId).toLowerCase() : stepId ? `step ${stepId}` : 'the first step')
+  const name = run.workflow_name || run.workflow
   const versionHref = definitionHref('workflow', run.workflow, { version: run.workflow_version })
   const trigger = queuedBy(run.trigger)
   const meta = [
@@ -180,14 +202,29 @@ export function CoverageRunPage({
 
   return (
     <article className="page coverage-page">
-      {articleId !== null && (
-        <a className="back-link" href={`/articles/${articleId}`} onClick={(event) => followLink(event, () => onOpenArticle(articleId))}>
-          ← {title}
+      {back ? (
+        <a className="back-link" href={back.href} onClick={(event) => onNavigate && followLink(event, () => onNavigate(back.href))}>
+          ← {back.label}
         </a>
+      ) : (
+        articleId !== null && (
+          <a className="back-link" href={`/articles/${articleId}`} onClick={(event) => followLink(event, () => onOpenArticle(articleId))}>
+            ← {title}
+          </a>
+        )
       )}
       <header className="coverage-header">
         <div>
-          <h1>{isCoverage ? `Coverage: ${title}` : `${run.workflow}: run #${run.id}`}</h1>
+          <h1>{isCoverage ? `Coverage: ${title}` : name}</h1>
+          {!isCoverage && articleId !== null && (
+            <p className="run-subject">
+              On{' '}
+              <a href={`/articles/${articleId}`} onClick={(event) => followLink(event, () => onOpenArticle(articleId))}>
+                article #{articleId}
+                {(run.article_title || title !== `Article #${articleId}`) && ` · ${run.article_title || title}`} →
+              </a>
+            </p>
+          )}
           <p className="muted small">
             <a href={versionHref} onClick={(event) => onNavigate && followLink(event, () => onNavigate(versionHref))}>
               {run.workflow} v{run.workflow_version}
@@ -223,9 +260,14 @@ export function CoverageRunPage({
               Cancel run
             </button>
           )}
-          {!active && articleId !== null && (
+          {!active && isCoverage && articleId !== null && (
             <button type="button" className="secondary" onClick={checkAgain} disabled={state.busy}>
               Check again
+            </button>
+          )}
+          {!active && !isCoverage && (
+            <button type="button" className="secondary" onClick={runAgain} disabled={state.busy}>
+              Run again
             </button>
           )}
         </div>
@@ -233,7 +275,7 @@ export function CoverageRunPage({
 
       {newest !== null && newest > run.id && (
         <p className="banner banner-info">
-          A newer coverage run exists:{' '}
+          {isCoverage ? 'A newer coverage run exists:' : 'A newer run of this workflow on this article exists:'}{' '}
           <a href={`/workflow-runs/${newest}`} onClick={(event) => followLink(event, () => onOpenRun(newest))}>
             run #{newest} →
           </a>
@@ -246,7 +288,7 @@ export function CoverageRunPage({
       )}
       <WorkerBanners
         status={run.status}
-        step={stepLabel(run.current_step).toLowerCase()}
+        step={label(run.current_step)}
         worker={state.worker}
         workerGone={state.workerGone}
         cancelling={state.busy}
@@ -254,7 +296,7 @@ export function CoverageRunPage({
         afterCancel="resume it"
       />
       {run.status === 'running' && !state.workerGone && <RunProgress run={run} />}
-      <OutcomeBanner run={run} report={report} busy={state.busy} onRetry={retry} superseded={newest !== null && newest > run.id} />
+      <OutcomeBanner run={run} report={report} busy={state.busy} onRetry={retry} superseded={newest !== null && newest > run.id} label={label} />
 
       {report && (
         <>
@@ -303,20 +345,96 @@ export function CoverageRunPage({
         </>
       )}
 
-      {!isCoverage && <FinalOutput run={run} />}
-      <RunSteps run={run} open={!report} />
+      {!isCoverage && <OtherInputs input={run.input} />}
+      {!isCoverage && <FinalOutput run={run} steps={steps} />}
+      <RunSteps run={run} open={!report && !(isCoverage === false && resultOf(run, steps))} coverage={isCoverage} steps={steps} />
     </article>
   )
 }
 
-/** A run of a workflow other than the coverage check: the output of its last top-level step that finished. */
-function FinalOutput({ run }: { run: WorkflowRun }) {
-  const last = run.steps.filter((step) => step.item_key === '' && step.status === 'succeeded').at(-1)
-  if (!last) return null
+/** One top-level step of the run's workflow version: what it runs. */
+interface DefinedStep {
+  id: string
+  type: string
+  uses: string | null // the skill or tool
+}
+
+function definedSteps(document: Record<string, unknown>): DefinedStep[] {
+  const steps = Array.isArray(document.steps) ? document.steps : []
+  return steps.flatMap((step) => {
+    if (typeof step !== 'object' || step === null) return []
+    const { id, type, skill, tool } = step as Record<string, unknown>
+    if (typeof id !== 'string') return []
+    const uses = typeof skill === 'string' ? skill : typeof tool === 'string' ? tool : null
+    return [{ id, type: typeof type === 'string' ? type : 'step', uses }]
+  })
+}
+
+/** A finished run's result: its workflow's last step, when that step succeeded; never an earlier step's output. */
+function resultOf(run: WorkflowRun, steps: DefinedStep[] | null): WorkflowStep | undefined {
+  if (run.status !== 'succeeded' && run.status !== 'partially_succeeded') return undefined
+  const lastId = steps && steps.length > 0 ? steps[steps.length - 1].id : undefined
+  const top = run.steps.filter((step) => step.item_key === '')
+  const last = lastId ? top.find((step) => step.step_id === lastId) : top.at(-1)
+  return last && last.status === 'succeeded' ? last : undefined
+}
+
+/** The run's inputs other than the article, which the subject line shows. */
+function OtherInputs({ input }: { input: Record<string, unknown> }) {
+  const others = Object.entries(input).filter(([key]) => key !== 'article_id')
+  if (others.length === 0) return null
   return (
-    <section aria-labelledby="final-output">
-      <h2 id="final-output">Output of {stepLabel(last.step_id).toLowerCase()}</h2>
-      <pre className="code-block">{JSON.stringify(last.output, null, 2)}</pre>
+    <dl className="draft-approval-facts run-inputs" aria-label="Inputs">
+      {others.map(([key, value]) => (
+        <Fragment key={key}>
+          <dt>
+            <code>{key}</code>
+          </dt>
+          <dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
+/** A run of a workflow other than the coverage check: its result, formatted by shape or as JSON. */
+function FinalOutput({ run, steps }: { run: WorkflowRun; steps: DefinedStep[] | null }) {
+  const [json, setJson] = useState(false)
+  if (steps === null && run.workflow !== COVERAGE_WORKFLOW && run.steps.length > 0) return null // still loading
+  const last = resultOf(run, steps)
+  if (!last) return null
+  const used = steps?.find((step) => step.id === last.step_id)?.uses
+  const version = used ? run.skill_versions[used] : undefined
+  return (
+    <section className="panel run-result" aria-labelledby="final-output">
+      <div className="run-result-header">
+        <h2 id="final-output">Result</h2>
+        <div className="segmented" role="group" aria-label="Show the result">
+          {([false, true] as const).map((candidate) => (
+            <button
+              key={String(candidate)}
+              type="button"
+              aria-pressed={candidate === json}
+              className={candidate === json ? 'is-selected' : undefined}
+              onClick={() => setJson(candidate)}
+            >
+              {candidate ? 'JSON' : 'Formatted'}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="muted small">
+        From step <code>{last.step_id}</code>
+        {used && ` · ${version ? `skill ${used} v${version}` : used}`}
+        {last.model && ` · ${last.model}`}
+      </p>
+      {json ? (
+        <pre className="code-block code-block-wrap" aria-label="Result JSON">
+          {JSON.stringify(last.output, null, 2)}
+        </pre>
+      ) : (
+        <OutputView value={last.output} />
+      )}
     </section>
   )
 }
@@ -353,12 +471,14 @@ function OutcomeBanner({
   busy,
   onRetry,
   superseded,
+  label,
 }: {
   run: WorkflowRun
   report: CoverageReport | undefined
   busy: boolean
   onRetry: () => void
   superseded: boolean // a newer run exists: carry on from there (the API re-runs a run only once)
+  label: (stepId: string | null | undefined) => string // coverage's step names, or "step <id>" elsewhere
 }) {
   const reuse = superseded ? 'Continue from the newer run.' : 'Finished steps are reused, so they cost no tokens.'
   const retryButton = (label: string) =>
@@ -390,7 +510,7 @@ function OutcomeBanner({
     return (
       <div className="banner banner-error coverage-outcome" role="alert">
         <p>
-          Stopped at {stepLabel(stoppedAt(run)).toLowerCase()}. {run.error} {reuse}
+          Stopped at {label(stoppedAt(run))}. {run.error} {reuse}
         </p>
         {retryButton('Retry failed steps')}
       </div>
@@ -730,8 +850,18 @@ function ByTechnique({
   )
 }
 
-/** The run's top-level steps with what each produced; expanded when there is no report to show instead. */
-function RunSteps({ run, open }: { run: WorkflowRun; open: boolean }) {
+/** Another workflow's step summary: the sizes of its output's lists ("6 iocs"), if it has any. */
+function genericSummary(step: WorkflowStep): string | null {
+  if (step.status !== 'succeeded' && step.status !== 'partially_succeeded') return null
+  const output = step.output
+  if (typeof output !== 'object' || output === null || Array.isArray(output)) return null
+  const lists = Object.entries(output).filter(([, value]) => Array.isArray(value)) as [string, unknown[]][]
+  return lists.length > 0 ? lists.map(([key, value]) => `${value.length} ${key.replace(/_/g, ' ')}`).join(', ') : null
+}
+
+/** The run's top-level steps with what each produced; expanded when there is no report or result to show instead.
+ * Coverage's steps are named in its own words; another workflow's by id and what each ran, with its output. */
+function RunSteps({ run, open, coverage, steps: defined }: { run: WorkflowRun; open: boolean; coverage: boolean; steps: DefinedStep[] | null }) {
   const steps = run.steps.filter((step) => step.item_key === '')
   const fixes = corrections(run)
   const list = (
@@ -741,12 +871,29 @@ function RunSteps({ run, open }: { run: WorkflowRun; open: boolean }) {
       ) : (
         <ol className="run-steps">
           {steps.map((step) => {
-            const summary = stepSummary(step)
+            const summary = coverage ? stepSummary(step) : genericSummary(step)
             const model = stepModel(run, step)
             const took = duration(step.started_at, step.finished_at)
+            const what = defined?.find((candidate) => candidate.id === step.step_id)
+            const version = what?.uses ? run.skill_versions[what.uses] : undefined
             return (
               <li key={step.step_id}>
-                <span className="run-step-name">{stepLabel(step.step_id)}</span>
+                <span className="run-step-name">
+                  {coverage ? (
+                    stepLabel(step.step_id)
+                  ) : (
+                    <>
+                      <code>{step.step_id}</code>
+                      {what?.uses && (
+                        <span className="muted small">
+                          {' '}
+                          {what.type} {what.uses}
+                          {version ? ` v${version}` : ''}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </span>
                 <span className={`run-step-status status-${step.status}`}>{STEP_STATUS[step.status]}</span>
                 <span className="muted small">
                   {[summary, model, stepTokens(run, step) > 0 && `${number(stepTokens(run, step))} tokens`, took,
@@ -755,6 +902,12 @@ function RunSteps({ run, open }: { run: WorkflowRun; open: boolean }) {
                     .join(' · ')}
                 </span>
                 {step.error && <span className="warning">{step.error}</span>}
+                {!coverage && step.output !== null && step.output !== undefined && (
+                  <details className="run-step-output">
+                    <summary className="small">Show output</summary>
+                    <OutputView value={step.output} />
+                  </details>
+                )}
               </li>
             )
           })}

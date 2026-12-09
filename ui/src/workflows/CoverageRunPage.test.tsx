@@ -388,26 +388,74 @@ describe('Coverage run page', () => {
     expect(screen.queryByRole('button', { name: 'Retry failed steps' })).not.toBeInTheDocument()
   })
 
-  it('shows another workflow’s run by its name and its final output, linked to the version that ran', async () => {
+  it('shows another workflow’s run by its name, its result formatted by shape, and each step by what it ran', async () => {
+    const briefing = {
+      summary: 'A loader ran rundll32 from a public folder, dumped LSASS and beaconed to a server on port 4444 over several days.',
+      techniques: ['T1218.011', 'T1003.001'],
+      iocs: [{ type: 'ip', value: '203.0.113.50', role: 'command-and-control server' }],
+      analyst_actions: [],
+    }
     const other: WorkflowRun = {
       ...run31,
       id: 52,
-      workflow: 'article-behaviours',
+      workflow: 'soc-briefing-iocs',
+      workflow_name: 'SOC briefing with IOCs',
+      article_title: 'Operation Paper Lantern',
       workflow_version: 3,
+      skill_versions: { 'soc-briefing-iocs': 2 },
       status: 'succeeded',
-      steps: [run31.steps[0], step('extract', { behaviours: [{ summary: 'Rundll32 from Public' }] })],
+      steps: [run31.steps[0], step('extract', { iocs: [] }), step('briefing', briefing, { model: 'claude-opus-5-5' })],
     }
     routes({
       'GET /api/workflow-runs/52': () => ({ status: 200, body: other }),
-      'GET /api/workflow-runs?workflow=article-behaviours&article_id=10': () => ({ status: 200, body: [other] }),
+      'GET /api/workflow-runs?workflow=soc-briefing-iocs&article_id=10': () => ({ status: 200, body: [other] }),
+      'GET /api/workflows/soc-briefing-iocs/versions/3': () => ({ status: 200, body: {
+        slug: 'soc-briefing-iocs', name: 'SOC briefing with IOCs', version: 3, author: 'local', created_at: '2026-12-09T10:00:00Z',
+        document: { steps: [
+          { id: 'article', type: 'tool', tool: 'get_article' },
+          { id: 'extract', type: 'skill', skill: 'extract-iocs' },
+          { id: 'briefing', type: 'skill', skill: 'soc-briefing-iocs' },
+        ] } } }),
     })
+    const user = userEvent.setup()
     openRun('/workflow-runs/52')
 
-    expect(await screen.findByRole('heading', { name: 'article-behaviours: run #52', level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'article-behaviours v3' })).toHaveAttribute('href', '/library/workflows/article-behaviours/versions/3')
-    const output = screen.getByRole('region', { name: /^Output of / })
-    expect(output).toHaveTextContent('"summary": "Rundll32 from Public"')
+    expect(await screen.findByRole('heading', { name: 'SOC briefing with IOCs', level: 1 })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /article #10 · Operation Paper Lantern/ })).toHaveAttribute('href', '/articles/10')
+    expect(screen.getByRole('link', { name: 'soc-briefing-iocs v3' })).toHaveAttribute('href', '/library/workflows/soc-briefing-iocs/versions/3')
+    const result = await screen.findByRole('region', { name: 'Result' })
+    expect(result).toHaveTextContent('From step briefing · skill soc-briefing-iocs v2 · claude-opus-5-5')
+    expect(within(result).getByText(briefing.summary)).toBeInTheDocument() // prose, not a JSON string
+    expect(within(result).getByRole('list', { name: 'Techniques' })).toHaveTextContent('T1218.011')
+    const iocs = within(result).getByRole('table', { name: 'IOCs' })
+    expect(within(iocs).getByRole('columnheader', { name: 'Role' })).toBeInTheDocument()
+    expect(within(iocs).getByText('203.0.113.50')).toBeInTheDocument()
+    expect(within(result).getByRole('heading', { name: 'Analyst actions (0)' }).parentElement?.nextElementSibling).toHaveTextContent('None')
+    expect(within(result).queryByRole('link', { name: '203.0.113.50' })).not.toBeInTheDocument() // never a link
+
+    await user.click(within(result).getByRole('button', { name: 'JSON' }))
+    expect(within(result).getByLabelText('Result JSON')).toHaveTextContent('"value": "203.0.113.50"')
+
+    // Steps are named by id and what they ran, not by the coverage check's words.
+    expect(screen.queryByText('Extract behaviours')).not.toBeInTheDocument()
+    expect(screen.getByText('skill extract-iocs')).toBeInTheDocument()
     expect(screen.queryByText(/gaps/i)).not.toBeInTheDocument()
+  })
+
+  it('never shows an earlier step’s output as a failed run’s result', async () => {
+    const failed: WorkflowRun = {
+      ...run31, id: 54, workflow: 'soc-briefing-iocs', workflow_name: 'SOC briefing with IOCs', status: 'failed',
+      error: 'the model stopped',
+      steps: [run31.steps[0], step('extract', { iocs: [] }), step('briefing', null, { status: 'failed', error: 'the model stopped' })],
+    }
+    routes({
+      'GET /api/workflow-runs/54': () => ({ status: 200, body: failed }),
+      'GET /api/workflow-runs?workflow=soc-briefing-iocs&article_id=10': () => ({ status: 200, body: [failed] }),
+    })
+    openRun('/workflow-runs/54')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stopped at step briefing.')
+    expect(screen.queryByRole('region', { name: 'Result' })).not.toBeInTheDocument()
   })
 
   it('says which new article queued a triggered run and links to it', async () => {

@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.workflows import LOCAL_IDENTITY, caps, runner_alive
-from app.workflows.assistant_cap import check_assistant_cap
+from app.models import Article
+from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
 from app.hunting.saved import latest_hunting_queries
 from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
@@ -114,6 +115,8 @@ class WorkflowRunSummary(BaseModel):
     error: str | None
     rerun_of: int | None
     trigger: TriggerOut | None = None
+    workflow_name: str = ""  # the run's version's name
+    article_title: str | None = None  # when the input names an article that exists (untrusted, fetched text)
 
 
 class WorkflowRunOut(BaseModel):
@@ -135,6 +138,8 @@ class WorkflowRunOut(BaseModel):
     rerun_of: int | None
     trigger: TriggerOut | None = None
     steps: list[StepOut]
+    workflow_name: str = ""  # the run's version's name
+    article_title: str | None = None  # when the input names an article that exists (untrusted, fetched text)
 
 
 def _invalid(errors: list[str]) -> HTTPException:
@@ -163,6 +168,8 @@ def _run_out(session: Session, run: Run) -> WorkflowRunOut:
         started_at=run.started_at, finished_at=run.finished_at, current_step=run.current_step,
         tokens_used=run.tokens_used, token_budget=run.token_budget, cancel_requested=run.cancel_requested,
         error=run.error, rerun_of=run.rerun_of, trigger=_triggers(session, [run.id]).get(run.id), steps=steps,
+        workflow_name=str((version.document or {}).get("name") or definition.slug),
+        article_title=_article_titles(session, [(run.input or {}).get("article_id")]).get((run.input or {}).get("article_id")),
     )
 
 
@@ -446,37 +453,61 @@ def queue_version(session: Session, request: Request, slug: str, version: Defini
     return _run_out(session, run)
 
 
+# The Runs page's status filters: each a group of run statuses, or one status by name.
+STATUS_GROUPS = {
+    "active": ("queued", "running"),
+    "attention": ("failed", "partially_succeeded", "cancelled"),
+    "finished": ("succeeded", "partially_succeeded"),
+}
+
 # Run inputs are JSON, which the engine never queries by path in SQL (it must work the same on SQL Server), so an
 # input filter scans this many of the workflow's newest runs.
 RUN_SCAN = 1000
 
 
 @router.get("/api/workflow-runs")
-def list_runs(session: SessionDep, workflow: str, article_id: int | None = None,
-              limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[WorkflowRunSummary]:
-    """A workflow's runs, newest first; with `article_id`, only runs whose input names that article."""
-    rows = session.execute(
-        select(Run, DefinitionVersion.version)
+def list_runs(session: SessionDep, workflow: str | None = None, article_id: int | None = None,
+              status: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[WorkflowRunSummary]:
+    """Runs, newest first: one workflow's, or without `workflow` every workflow's but the library assistant's own
+    (its replies are read on the assistant page); with `article_id`, only runs whose input names that article; with
+    `status`, only runs in that status, or in a group of them: `active` (queued or running), `attention` (failed,
+    finished with errors or cancelled) or `finished` (succeeded, with or without errors)."""
+    query = (
+        select(Run, DefinitionVersion.version, DefinitionVersion.document, Definition.slug)
         .join(DefinitionVersion, DefinitionVersion.id == Run.workflow_version_id)
         .join(Definition, Definition.id == DefinitionVersion.definition_id)
-        .where(Definition.kind == "workflow", Definition.slug == workflow)
-        .order_by(Run.id.desc()).limit(RUN_SCAN)
-    ).all()
+        .where(Definition.kind == "workflow")
+    )
+    query = query.where(Definition.slug == workflow) if workflow is not None else query.where(
+        Definition.slug != ASSISTANT_WORKFLOW)
+    if status is not None:
+        query = query.where(Run.status.in_(STATUS_GROUPS.get(status, (status,))))
+    rows = session.execute(query.order_by(Run.id.desc()).limit(RUN_SCAN)).all()
     found = []
-    for run, version in rows:
+    for run, version, document, slug in rows:
         if article_id is not None and (run.input or {}).get("article_id") != article_id:
             continue
         found.append(WorkflowRunSummary(
-            id=run.id, workflow=workflow, workflow_version=version, status=run.status, input=run.input,
+            id=run.id, workflow=slug, workflow_version=version, status=run.status, input=run.input,
             queued_at=run.queued_at, started_at=run.started_at, finished_at=run.finished_at,
             current_step=run.current_step, tokens_used=run.tokens_used, token_budget=run.token_budget,
-            error=run.error, rerun_of=run.rerun_of))
+            error=run.error, rerun_of=run.rerun_of, workflow_name=str((document or {}).get("name") or slug)))
         if len(found) == limit:
             break
     triggers = _triggers(session, [run.id for run in found])
+    titles = _article_titles(session, [run.input.get("article_id") for run in found])
     for run in found:
         run.trigger = triggers.get(run.id)
+        run.article_title = titles.get(run.input.get("article_id"))
     return found
+
+
+def _article_titles(session: Session, ids: list[Any]) -> dict[int, str]:
+    """The titles of the articles these run inputs name, in one query; ids that aren't integers are skipped."""
+    wanted = {value for value in ids if isinstance(value, int) and not isinstance(value, bool)}
+    if not wanted:
+        return {}
+    return dict(session.execute(select(Article.id, Article.title).where(Article.id.in_(wanted))).all())
 
 
 @router.get("/api/workflow-runs/{run_id}")

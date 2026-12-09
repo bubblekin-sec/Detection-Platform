@@ -326,6 +326,23 @@ Definitions for the report, agreed with decision 10:
   `queue_checked_run`, `new_run` and `fire_`; the assistant workflow itself is refused (its reply would never reach
   the transcript); and the article page's `#N` is tested. Not done: two proposals of the same run, made after the
   model corrected itself, are two cards; a refusal names only the first tenant step.
+- **9.1, the Runs tab and readable output** (2026-12-09, at the owner's request after trying it: the proposal read
+  as a message, and a run's output was hard to read; `ui-designer` with `design-ui`). A Runs tab after Library
+  (`/workflow-runs`) lists every workflow's runs but the assistant's own (chosen on their own), newest 50, with
+  the workflow's name, the article by number and title, the status in words, filters in the URL, polling while
+  any is active and the no-worker banner; `GET /api/workflow-runs` takes no `workflow` for that, a `status` group
+  (`active`, `attention`, `finished`) and returns `workflow_name` and `article_title` (one article query per page),
+  as does a single run. The run page of another workflow is headed by its name and "On article #N · title", says
+  "Run again", shows other inputs as facts, and shows its result only from the definition's last step (read from
+  the version the run uses), formatted by shape (`OutputView.tsx`: prose, chips, copyable tables, facts) or as
+  wrapping JSON; its steps are named by id and the skill or tool they ran, each output behind "Show output";
+  coverage's step words now apply only to `article-coverage` (another workflow's `extract` step was shown as
+  "Extract behaviours · 0 found", and a failed run's earlier step was shown as its output). A run opened from the
+  list goes back to it. The proposal card says "Proposed run · Not started", shows the article's title, says when no
+  worker is running, starts on "Start run", and then follows the run until "Open result →". The assistant's prompt
+  says it never claims a workflow ran. Deferred from the brief: a separate run page component, a per-step progress
+  bar for other workflows, the Formatted/JSON choice in the URL, the workflow page's runs view reusing the list, and
+  paging past 50.
 
 ## Increment 4 notes
 
