@@ -1,11 +1,13 @@
+import random
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from workflow_engine.definitions import SkillDefinition
 from workflow_engine.registry import Tool
-from workflow_engine.validation import Caps, Invalid, validate_run_input, validate_workflow
+from workflow_engine.schemas import model_from_schema
+from workflow_engine.validation import Caps, Invalid, _misfits, validate_run_input, validate_workflow
 from workflow_engine.tests.tools import AGENT_SKILL, Nothing, make_registry, workflow
 
 GREET = {"id": "greet", "type": "tool", "tool": "greet", "input": {"name": "$input.who"}}
@@ -326,7 +328,7 @@ def test_a_written_value_is_checked_to_its_fields():
     assert reading(entry, [{"kind": "ip", "size": 3}, {"kind": "domain"}], steps=()) == []
     assert reading(entry, [], steps=()) == []
     assert reading(entry, [{"kind": "ip"}, {"kind": "hash"}, {}], steps=()) == [
-        "steps.1.input.rows: at [].kind: expected one of 'ip', 'domain', got 'hash'; at []: skill 'report' requires 'kind'"]
+        "steps.1.input.rows: at [1].kind: expected one of 'ip', 'domain', got 'hash'; at [2]: skill 'report' requires 'kind'"]
 
 
 def test_an_agents_traces_are_part_of_a_loops_results_only_when_it_has_an_agent():
@@ -358,3 +360,116 @@ def test_fields_known_only_in_the_run_are_left_to_it():
         {"id": "c", "type": "tool", "tool": "choose", "input": {"given": {"other": 1}}},  # fits one of the shapes
         inputs=[{"name": "anything", "type": "object"}],
     ), registry)
+
+
+def test_deep_and_repeatedly_nested_outputs_are_compared_to_the_end():
+    note = schema(note=TEXT)
+    deep = schema(findings={"type": "array", "items": schema(evidence={"type": "array", "items": note})})
+    skills = {"look": {
+        "slug": "look", "name": "Look", "instructions": "Look.", "model_tier": "fast", "limits": {"max_output_tokens": 100},
+        "input_schema": schema(text=TEXT), "output_schema": deep,
+    }}
+    skills["sum-up"] = skills["look"] | {"slug": "sum-up", "input_schema": schema(seen=deep)}
+    registry = make_registry()
+    registry.register(Tool("find", "", Nothing, Indicators, lambda given, context: Indicators()))
+
+    def check():
+        validate_workflow(workflow(
+            {"id": "find", "type": "tool", "tool": "find"},
+            {"id": "first", "type": "for_each", "items": "$steps.find.output.found", "steps": [
+                {"id": "look", "type": "skill", "skill": "look", "input": {"text": "$item.value"},
+                 "when": {"value": "$item.type", "in": ["ip"]}}]},
+            {"id": "second", "type": "for_each", "items": "$steps.first.output.items", "steps": [
+                {"id": "sum", "type": "skill", "skill": "sum-up", "input": {"seen": "$item.outputs.look"}}]}, inputs=[],
+        ), registry, skills=lambda slug: SkillDefinition.model_validate(skills[slug]))
+
+    check()
+    note["properties"] = {"note": {"type": "integer"}}
+    skills["look"] = skills["look"] | {"output_schema": schema(findings={"type": "array", "items": schema(
+        evidence={"type": "array", "items": schema(note=TEXT)})})}
+    with pytest.raises(Invalid, match=r"at findings\[\]\.evidence\[\]\.note: expected integer or null, got null or string"):
+        check()
+
+
+class Node(BaseModel):
+    name: str
+    children: list["Node"] = []
+
+
+class Nodes(BaseModel):
+    nodes: list[Node] | None = None
+
+
+class Either(BaseModel):
+    found: list[Indicator | Node] = []
+
+
+def test_models_that_refer_to_themselves_and_outputs_of_several_shapes_are_left_to_the_run():
+    registry = make_registry()
+    registry.register(Tool("tree", "", Nothing, Nodes, lambda given, context: Nodes()))
+    registry.register(Tool("plant", "", Nodes, Nothing, lambda given, context: Nothing()))
+    validate_workflow(workflow(
+        {"id": "pick", "type": "tool", "tool": "tree", "when": {"value": "$input.who", "in": ["x"]}},
+        {"id": "a", "type": "tool", "tool": "plant", "input": {"nodes": "$steps.pick.output.nodes"}},
+    ), registry)
+
+    target = model_from_schema(schema(["rows"], rows={"type": "array", "items": schema(
+        ["type", "value"], type=TEXT, value=TEXT, note=TEXT)}), "Input").model_json_schema()
+    either = Either.model_json_schema()
+    assert _misfits(either["properties"]["found"], either, target["properties"]["rows"], target, "it") == []
+
+
+def random_schema(rng: random.Random, depth: int = 0) -> dict:
+    kind = rng.choice(["string", "integer", "number", "boolean"] + (["object", "array"] * 3 if depth < 4 else []))
+    if kind == "array":
+        return {"type": "array", "items": random_schema(rng, depth + 1)}
+    if kind != "object":
+        return {"type": kind}
+    names = rng.sample("abcd", rng.randint(0, 3))
+    return schema([name for name in names if rng.random() < 0.6], **{name: random_schema(rng, depth + 1) for name in names})
+
+
+def varied(rng: random.Random, node: dict) -> dict:
+    """`node` with a few small differences, so that pairs which nearly fit are common."""
+    if rng.random() < 0.08:
+        return random_schema(rng, 3)
+    if node["type"] == "array":
+        return {"type": "array", "items": varied(rng, node["items"])}
+    if node["type"] != "object":
+        return node
+    properties = {name: varied(rng, child) for name, child in node["properties"].items() if rng.random() > 0.05}
+    return schema([name for name in properties if (name in node["required"]) != (rng.random() < 0.08)], **properties)
+
+
+def samples(node: dict) -> list:
+    """Outputs of `node` that between them show every way it can vary: all fields given, then each optional one null."""
+    if node["type"] == "array":
+        return [[value] for value in samples(node["items"])]
+    if node["type"] != "object":
+        return {"string": ["x"], "integer": [1], "number": [1.5], "boolean": [True]}[node["type"]]
+    fields = {name: samples(child) + ([] if name in node["required"] else [None]) for name, child in node["properties"].items()}
+    full = {name: values[0] for name, values in fields.items()}
+    return [full] + [full | {name: value} for name, values in fields.items() for value in values[1:]]
+
+
+def test_the_check_agrees_with_what_the_run_accepts():
+    """Over many pairs of skill schemas: a problem is reported exactly when some output of the first would be refused as
+    the second's input."""
+    rng = random.Random(20261210)
+    outcomes = set()
+    for _ in range(1500):
+        source = schema(["value"], value=random_schema(rng))
+        target = varied(rng, source)
+        output, given = model_from_schema(source, "Output"), model_from_schema(target, "Input")
+        refused = []
+        for value in samples(source):
+            stored = output.model_validate(value).model_dump(mode="json", by_alias=True)
+            try:
+                given.model_validate(stored)
+            except ValidationError:
+                refused.append(stored)
+        left, right = output.model_json_schema(), given.model_json_schema()
+        problems = _misfits(left, left, right, right, "it")
+        assert bool(problems) == bool(refused), (source, target, problems, refused[:1])
+        outcomes.add(bool(problems))
+    assert outcomes == {True, False}

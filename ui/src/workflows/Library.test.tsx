@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -265,7 +265,13 @@ describe('Workflow page', () => {
     page.unmount()
     latest.mockReturnValue({ status: 200, body: [started as unknown as typeof held] })
     open('/library/workflows/article-coverage')
-    expect(await screen.findByRole('link', { name: 'run #9' })).toHaveAttribute('href', '/workflow-runs/9')
+    const last = await screen.findByRole('link', { name: 'run #9' })
+    expect(last).toHaveAttribute('href', '/workflow-runs/9')
+
+    cleanup()
+    latest.mockReturnValue({ status: 200, body: [{ ...held, type: 'schedule', key: 'schedule:2026-12-04' }] })
+    open('/library/workflows/article-coverage')
+    expect(await screen.findByText("It hasn't fired since the trigger was changed.")).toBeInTheDocument()
   })
 
   it('says when a version does not exist', async () => {

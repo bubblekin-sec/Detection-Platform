@@ -238,7 +238,7 @@ export function DefinitionPage({
             focusPanelRef={focusPanelRef}
             triggerNote={
               isLatest && ((definition.document as WorkflowDoc).trigger?.type ?? 'manual') !== 'manual' ? (
-                <LastFire slug={slug} runsHref={viewHref('runs')} onNavigate={onNavigate} />
+                <LastFire slug={slug} type={(definition.document as WorkflowDoc).trigger!.type} runsHref={viewHref('runs')} onNavigate={onNavigate} />
               ) : null
             }
           />

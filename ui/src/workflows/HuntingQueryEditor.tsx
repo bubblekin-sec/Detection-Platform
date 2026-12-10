@@ -63,11 +63,15 @@ function toForm(document: Record<string, unknown>): Form {
   }
 }
 
+/** The keys the form has no field for. */
+function extraOf(document: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(document).filter(([key]) => !KNOWN.includes(key)))
+}
+
 async function load(name: string | null, from: number | null): Promise<Loaded> {
   if (name === null) return { form: { ...toForm(TEMPLATE), name: '' }, extra: {}, from: null, latest: null }
   const [found, versions] = await Promise.all([getHuntingQuery(name, from ?? undefined), listHuntingQueryVersions(name)])
-  const extra = Object.fromEntries(Object.entries(found.document).filter(([key]) => !KNOWN.includes(key)))
-  return { form: toForm(found.document), extra, saved: found.document, from: found.version, latest: versions[0]?.version ?? found.version }
+  return { form: toForm(found.document), extra: extraOf(found.document), saved: found.document, from: found.version, latest: versions[0]?.version ?? found.version }
 }
 
 /** An assistant draft over the latest version of its query (or none, for a new one). */
@@ -77,8 +81,7 @@ async function loadDraft(name: string | null, id: number): Promise<Loaded> {
     throw new Error(`draft #${id} is the ${draft.kind.replace('_', ' ')} '${draft.slug}', not this hunting query.`)
   }
   const base = name === null || draft.latest_version === null ? await load(null, null) : await load(name, null)
-  const extra = Object.fromEntries(Object.entries(draft.document).filter(([key]) => !KNOWN.includes(key)))
-  return { ...base, form: toForm(draft.document), extra, draft }
+  return { ...base, form: toForm(draft.document), extra: extraOf(draft.document), draft }
 }
 
 interface Problem {
@@ -328,6 +331,9 @@ export function HuntingQueryEditor({
     (problem.path?.startsWith('input_schema')
       ? locate(schemaScan, problem.path.replace(/^input_schema\.?/, ''))?.span.start
       : undefined)
+  // The saved version as this form would send it: a stored `limit: null` is the same as the blank field.
+  const savedForm = loaded.saved && build(toForm(loaded.saved), extraOf(loaded.saved), name)
+  const saved = savedForm && !Array.isArray(savedForm) ? savedForm.document : loaded.saved
   const target = sendable?.target ?? name ?? form.name
   const existing = check.state === 'ok' ? check.explanation.latest_version : loaded.latest
   const isXsiam = form.platform === 'xsiam'
@@ -404,8 +410,8 @@ export function HuntingQueryEditor({
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>
       )}
-      {dirty && loaded.saved && loaded.from !== null && (
-        <EditChanges version={loaded.from} open={loaded.draft !== undefined} before={loaded.saved} after={sendable?.document ?? null} />
+      {dirty && saved && loaded.from !== null && (
+        <EditChanges version={loaded.from} open={loaded.draft !== undefined} before={saved} after={sendable?.document ?? null} />
       )}
       {failure && (
         <p className="banner banner-error" role="alert">

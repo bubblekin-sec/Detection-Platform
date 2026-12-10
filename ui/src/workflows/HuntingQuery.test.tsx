@@ -320,7 +320,7 @@ describe('An assistant draft of a hunting query', () => {
       'GET /api/rules/counts': () => ({ status: 200, body: counts }),
       'GET /api/drafts/7': () => ({ status: 200, body: draft({ slug: 'by_host', name: 'by_host', latest_version: 2,
                                                                document: { ...document, lookback_hours: 48 } }) }),
-      'GET /api/hunting-queries/by_host': () => ({ status: 200, body: saved(2) }),
+      'GET /api/hunting-queries/by_host': () => ({ status: 200, body: saved(2, false, { ...document, limit: null }) }),
       'GET /api/hunting-queries/by_host/versions': () => ({ status: 200, body: versions }),
       'POST /api/hunting-queries/by_host/validate': () => ({ status: 200, body: { errors: [], explanation } }),
     })
@@ -330,6 +330,11 @@ describe('An assistant draft of a hunting query', () => {
     expect(window.location.pathname + window.location.search).toBe('/library/hunting-queries/by_host/edit?draft=7')
     expect(screen.getByText(/This hunting query was new when the draft was made/)).toBeInTheDocument()
     expect(screen.getByLabelText('Lookback (hours)')).toHaveValue(48)
+    // Only the lookback: the stored version spells out its empty limit, which the form leaves out.
+    const changes = screen.getByText('Changes from version 2: 1 line added, 1 removed').closest('details')!
+    expect(changes).toHaveAttribute('open')
+    expect(changes.querySelector('del')).toHaveTextContent('"lookback_hours": 24')
+    expect(changes.querySelector('ins')).toHaveTextContent('"lookback_hours": 48')
   })
 
   it('is listed under the assistant reply and opens in the hunting query editor', async () => {

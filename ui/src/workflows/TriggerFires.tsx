@@ -70,7 +70,17 @@ function FiredFor({ fire, onNavigate }: { fire: TriggerFire; onNavigate: (href: 
 }
 
 /** What the latest firing of a live trigger did, beside the sentence that says when it runs. */
-export function LastFire({ slug, runsHref, onNavigate }: { slug: string; runsHref: string; onNavigate: (href: string) => void }) {
+export function LastFire({
+  slug,
+  type,
+  runsHref,
+  onNavigate,
+}: {
+  slug: string
+  type: string // the live trigger's
+  runsHref: string
+  onNavigate: (href: string) => void
+}) {
   const [fire, setFire] = useState<TriggerFire | null | undefined>(undefined) // null: it has never fired
   useEffect(() => {
     let current = true
@@ -83,6 +93,8 @@ export function LastFire({ slug, runsHref, onNavigate }: { slug: string; runsHre
   }, [slug])
   if (fire === undefined) return null
   if (fire === null) return <p className="muted small">It hasn't fired yet.</p>
+  // The latest fire was another kind of trigger's, saved in an earlier version.
+  if (fire.type !== type) return <p className="muted small">It hasn't fired since the trigger was changed.</p>
   const href = fire.run_id === null ? runsHref : `/workflow-runs/${fire.run_id}`
   return (
     <p className="muted small">

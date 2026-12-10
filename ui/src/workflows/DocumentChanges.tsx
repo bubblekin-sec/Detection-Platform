@@ -46,7 +46,8 @@ function Sections({ diff }: { diff: DocumentDiff }) {
       {diff.sections.map((section) => (
         <section key={section.name ?? ''} className="diff-section" aria-label={`Changes to ${section.name ?? 'the definition'}`}>
           {section.name !== null && <h4>{section.name}</h4>}
-          <div className={section.name === null ? 'diff' : 'diff diff-prose'}>
+          {/* Focusable, so a long comparison scrolls from the keyboard. */}
+          <div className="diff" tabIndex={0} role="group" aria-label={section.name ?? 'Definition'}>
             {section.lines.map((line, index) => (
               <Line key={index} line={line} />
             ))}
@@ -62,7 +63,25 @@ function Line({ line }: { line: DiffLine }) {
   return (
     <div className={`diff-line is-${line.kind}`}>
       <span className="diff-mark">{MARK[line.kind]}</span>
-      <Text>{line.text || ' '}</Text>
+      <Text>{line.text ? <Visible text={line.text} /> : ' '}</Text>
     </div>
+  )
+}
+
+const HIDDEN = /([\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}])/u
+
+/**
+ * Text with each character a reader couldn't see, or that reorders the ones around it, written out as U+202E: a model
+ * may have written it, and what the next model reads must be what the person approving it read.
+ */
+function Visible({ text }: { text: string }) {
+  return text.split(HIDDEN).map((part, index) =>
+    index % 2 === 0 || part === '\t' ? (
+      part
+    ) : (
+      <mark key={index} className="diff-hidden" title="A character that doesn't show">
+        U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}
+      </mark>
+    ),
   )
 }

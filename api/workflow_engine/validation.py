@@ -385,8 +385,8 @@ def _literal_schema(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         schema |= {"properties": {name: _literal_schema(item) for name, item in value.items()},
                    "additionalProperties": False}
-    elif isinstance(value, list) and value:
-        schema["items"] = {"anyOf": [_literal_schema(item) for item in value]}
+    elif isinstance(value, list):
+        schema["prefixItems"] = [_literal_schema(item) for item in value]
     elif isinstance(value, str):
         schema["enum"] = [value]
     return schema
@@ -399,7 +399,8 @@ def _misfits(source: dict[str, Any], source_root: dict[str, Any], target: dict[s
     in the value, e.g. "[].item.url" (a field of each entry in a list).
 
     Every declared field of a source counts as present: outputs are stored with their defaults. A null that may occur
-    is a problem unless the target takes null, as for a whole input. Bounds and patterns are left to the run."""
+    is a problem unless the target takes null, as for a whole input. A source of several shapes is a problem only when
+    none of them fits: which one comes is known only in the run, as are bounds and patterns."""
     if depth > 20:
         return []  # recursive models on both sides
     source, target = _deref(source, source_root), _deref(target, target_root)
@@ -408,25 +409,29 @@ def _misfits(source: dict[str, Any], source_root: dict[str, Any], target: dict[s
     if given is not None and expected is not None and not _fits(given, expected):
         return [f"{prefix}expected {_describe(expected)}, got {_describe(given)}"]
     takers = _shapes(target, target_root)
-    problems: list[str] = []
+    misfits: list[list[str]] = []  # per shape of the source
     for shape in _shapes(source, source_root):
         kinds = _types(shape, source_root)
         if kinds is None:
-            continue
+            return []
         found = []
         for candidate in takers:
             accepts = _types(candidate, target_root)
             if accepts is None or accepts & kinds - {"null"} or ("integer" in kinds and "number" in accepts):
                 found.append(_shape_misfits(shape, source_root, candidate, target_root, taker, at, depth))
-        if found and all(found):  # none of the shapes the target takes fits
-            problems += [problem for problem in min(found, key=len) if problem not in problems]
-    return problems
+        if not found or not all(found):
+            return []
+        misfits.append(min(found, key=len))  # none of the shapes the target takes fits
+    return min(misfits, key=len, default=[])
 
 
 def _shape_misfits(source: dict[str, Any], source_root: dict[str, Any], target: dict[str, Any],
                    target_root: dict[str, Any], taker: str, at: str, depth: int) -> list[str]:
     """_misfits for one shape on each side."""
     prefix = f"at {at}: " if at else ""
+    if "items" in target and "prefixItems" in source:
+        return [problem for index, item in enumerate(source["prefixItems"])
+                for problem in _misfits(item, source_root, target["items"], target_root, taker, f"{at}[{index}]", depth + 1)]
     if "items" in source and "items" in target:
         return _misfits(source["items"], source_root, target["items"], target_root, taker, f"{at}[]", depth + 1)
     if "enum" in source and "enum" in target and not any(value in target["enum"] for value in source["enum"]):
@@ -527,17 +532,19 @@ def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
     return {"anyOf": [schema, {"type": "null"}]}
 
 
-def _inline(node: Any, root: dict[str, Any], depth: int = 0) -> Any:
-    """`node` with every $ref replaced by its definition from `root`, so it can be embedded in another schema."""
-    if depth > 20:
-        return {}  # a recursive model: leave it untyped rather than loop
+def _inline(node: Any, root: dict[str, Any], expanding: frozenset[str] = frozenset()) -> Any:
+    """`node` with every $ref replaced by its definition from `root`, so it can be embedded in another schema. A model
+    that refers to itself is left untyped where it repeats."""
     if isinstance(node, list):
-        return [_inline(item, root, depth + 1) for item in node]
+        return [_inline(item, root, expanding) for item in node]
     if not isinstance(node, dict):
         return node
-    if "$ref" in node:
-        return _inline(_deref(node, root), root, depth + 1)
-    return {key: _inline(value, root, depth + 1) for key, value in node.items() if key != "$defs"}
+    reference = node.get("$ref")
+    if isinstance(reference, str):
+        if reference in expanding:
+            return {}
+        return _inline(root.get("$defs", {}).get(reference.rsplit("/", 1)[-1], {}), root, expanding | {reference})
+    return {key: _inline(value, root, expanding) for key, value in node.items() if key != "$defs"}
 
 
 def _deref(node: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:

@@ -630,6 +630,13 @@ The original goal (coverage from an article, with suggested rules) is complete a
   earlier versions stay). Checked by loading this repository's folder into an empty database: 19 definitions saved, and
   a second import changed nothing.
 
+- **After review** (of the nested checks, the fires and the diff): `_inline` counted every hop of a schema and cut deep
+  ones off, which crashed the new comparison on loops over loops, so it now stops only where a model refers to itself;
+  a randomised test holds `_misfits` to what the skills' pydantic models accept, over 1,500 pairs of schemas. The diff
+  dropped fields named like ones every object inherits (`constructor`), which a draft could have used to hide an
+  input; it now also writes out characters that don't show (`U+202E`), counts a change of line endings, and says which
+  step a folded change is in.
+
 ## Keeping the handoff current
 
 The enterprise receives this feature by cloning the repository, so the repository must explain itself to an agent that

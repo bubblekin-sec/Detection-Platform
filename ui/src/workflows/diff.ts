@@ -27,6 +27,11 @@ function isObject(value: unknown): value is Doc {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** A field the document itself has: `constructor` or `toString` is a field only when someone wrote one. */
+function own(document: Doc, key: string): unknown {
+  return Object.hasOwn(document, key) ? document[key] : undefined
+}
+
 /** `value` with its objects' keys in the order `like` has them, so writing the same fields in another order isn't a change. */
 function inOrderOf(value: unknown, like: unknown): unknown {
   if (Array.isArray(value)) {
@@ -39,8 +44,11 @@ function inOrderOf(value: unknown, like: unknown): unknown {
   }
   if (!isObject(value)) return value
   const before = isObject(like) ? like : {}
-  const keys = [...Object.keys(before).filter((key) => key in value), ...Object.keys(value).filter((key) => !(key in before))]
-  return Object.fromEntries(keys.map((key) => [key, inOrderOf(value[key], before[key])]))
+  const keys = [
+    ...Object.keys(before).filter((key) => Object.hasOwn(value, key)),
+    ...Object.keys(value).filter((key) => !Object.hasOwn(before, key)),
+  ]
+  return Object.fromEntries(keys.map((key) => [key, inOrderOf(value[key], own(before, key))]))
 }
 
 export function diffLines(before: string[], after: string[]): DiffLine[] {
@@ -85,8 +93,33 @@ function matched(a: string[], b: string[]): DiffLine[] {
   return lines
 }
 
-/** Long runs of unchanged lines replaced by one `skipped` line. */
-function folded(lines: DiffLine[]): DiffLine[] {
+const indent = (text: string) => text.length - text.trimStart().length
+
+/**
+ * Where line `index` of a JSON comparison is, outermost first: "steps › save › input". An object in a list is named by
+ * its `id` or `name`, when it has one above the line.
+ */
+function placeOf(lines: DiffLine[], index: number): string {
+  const other = lines[index].kind === 'added' ? 'removed' : 'added' // lines of the other version say nothing about this one
+  const place: string[] = []
+  let depth = indent(lines[index].text)
+  let name: string | null = null // of the object whose fields are at `depth`
+  for (let above = index - 1; above >= 0; above--) {
+    const { kind, text } = lines[above]
+    if (kind === other) continue
+    if (indent(text) === depth) name = /^\s*"(?:id|name)": "(.*)",?$/.exec(text)?.[1] ?? name
+    if (indent(text) >= depth) continue
+    const key = /^\s*"(.*)": [{[]$/.exec(text)?.[1]
+    if (key !== undefined) place.unshift(key)
+    else if (name !== null) place.unshift(name)
+    depth = indent(text)
+    name = null
+  }
+  return place.join(' › ')
+}
+
+/** Long runs of unchanged lines replaced by one `skipped` line, which says where the next change is (`json`). */
+function folded(lines: DiffLine[], json: boolean): DiffLine[] {
   const near = new Uint8Array(lines.length)
   lines.forEach((line, index) => {
     if (line.kind !== 'same') near.fill(1, Math.max(0, index - CONTEXT), index + CONTEXT + 1)
@@ -95,7 +128,11 @@ function folded(lines: DiffLine[]): DiffLine[] {
   for (let index = 0; index < lines.length; ) {
     let end = index
     while (end < lines.length && !near[end]) end++
-    if (end - index > 1) kept.push({ kind: 'skipped', text: `${end - index} unchanged lines` })
+    if (end - index > 1) {
+      const next = json ? lines.findIndex((line, at) => at >= end && line.kind !== 'same') : -1
+      const place = next < 0 ? '' : placeOf(lines, next)
+      kept.push({ kind: 'skipped', text: `${end - index} unchanged lines${place && `, then in ${place}`}` })
+    }
     else if (end > index) kept.push(lines[index])
     else kept.push(lines[end++])
     index = end
@@ -108,16 +145,17 @@ function longTexts(before: Doc, after: Doc): string[] {
   const long = (value: unknown) => typeof value === 'string' && (value.includes('\n') || value.length > LONG_TEXT)
   const text = (value: unknown) => value === undefined || typeof value === 'string'
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
-    (key) => (long(before[key]) || long(after[key])) && text(before[key]) && text(after[key]),
+    (key) => (long(own(before, key)) || long(own(after, key))) && text(own(before, key)) && text(own(after, key)),
   )
 }
 
 export function diffDocuments(before: Doc, after: Doc): DocumentDiff {
   const texts = longTexts(before, after)
   const rest = (document: Doc) => Object.fromEntries(Object.entries(document).filter(([key]) => !texts.includes(key)))
-  const asLines = (value: unknown) => (typeof value === 'string' ? value.split(/\r?\n/) : [])
+  // Only at \n, so a change of line endings shows as one (the page marks the \r).
+  const asLines = (value: unknown) => (typeof value === 'string' ? value.split('\n') : [])
   const compared: DiffSection[] = [
-    ...texts.map((name) => ({ name, lines: diffLines(asLines(before[name]), asLines(after[name])) })),
+    ...texts.map((name) => ({ name, lines: diffLines(asLines(own(before, name)), asLines(own(after, name))) })),
     {
       name: null,
       lines: diffLines(
@@ -131,7 +169,7 @@ export function diffDocuments(before: Doc, after: Doc): DocumentDiff {
   return {
     sections: compared
       .filter((section) => section.lines.some((line) => line.kind !== 'same'))
-      .map((section) => ({ ...section, lines: folded(section.lines) })),
+      .map((section) => ({ ...section, lines: folded(section.lines, section.name === null) })),
     added: count('added'),
     removed: count('removed'),
   }

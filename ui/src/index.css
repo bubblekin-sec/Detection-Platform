@@ -2735,3 +2735,13 @@ button.add-step-entry:hover {
 .diff-line.is-skipped {
   color: var(--muted);
 }
+
+.diff-hidden {
+  margin: 0 1px;
+  padding: 0 3px;
+  border: 1px solid currentcolor;
+  border-radius: 3px;
+  background: var(--partial-bg);
+  color: var(--partial);
+  font-size: 0.72rem;
+}

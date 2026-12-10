@@ -39,6 +39,33 @@ describe('diffDocuments', () => {
     ])
   })
 
+  it('shows a field whose name every object inherits', () => {
+    const before = { steps: [{ id: 'one', tool: 'x' }], input_schema: { properties: { text: { type: 'string' } } } }
+    const added = JSON.parse(`{"steps": [{"id": "one", "tool": "x"}, {"id": "two", "input": {"toString": "$input.x"}}],
+      "input_schema": {"properties": {"text": {"type": "string"}, "constructor": {"type": "string"}, "__proto__": {"type": "string"}}}}`) as Record<string, unknown>
+
+    const lines = shown(diffDocuments(before, added)).join('\n')
+
+    expect(lines).toContain('"constructor"')
+    expect(lines).toContain('"__proto__"')
+    expect(lines).toContain('"toString": "$input.x"')
+    expect(diffDocuments({ name: 'A' }, { name: 'A', constructor: 'x'.repeat(200) } as Record<string, unknown>).added).toBe(1)
+  })
+
+  it('says which step a change is in when the lines naming it are folded away', () => {
+    const step = (id: string, last: number) => ({ id, type: 'tool', tool: 'x', input: { a: 1, b: 2, c: 3, d: 4, e: last } })
+    const diff = diffDocuments(
+      { steps: [step('one', 5), step('save', 5), step('end', 5)] },
+      { steps: [step('one', 5), step('save', 6), step('end', 5)] },
+    )
+
+    expect(diff.sections[0].lines[0]).toEqual({ kind: 'skipped', text: expect.stringMatching(/unchanged lines, then in steps › save › input$/) })
+  })
+
+  it('counts a change of line endings', () => {
+    expect(diffDocuments({ instructions: 'a\r\nb' }, { instructions: 'a\nb' })).toMatchObject({ added: 1, removed: 1 })
+  })
+
   it('shows a long field that was added or removed', () => {
     const diff = diffDocuments({ name: 'A' }, { name: 'A', instructions: 'One.\nTwo.' })
 
