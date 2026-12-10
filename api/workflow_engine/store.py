@@ -12,12 +12,13 @@ from typing import Any
 
 from sqlalchemy import (
     JSON, Boolean, DateTime, ForeignKey, Index, Integer, MetaData, Unicode, UnicodeText, UniqueConstraint,
-    select, update,
+    func, select, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
+from workflow_engine.validation import Invalid
 
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"
 # A run, or a for_each step, in which some items failed and the rest succeeded.
@@ -58,6 +59,9 @@ class Definition(EngineBase):
     slug: Mapped[str] = mapped_column(Unicode(63))
     name: Mapped[str] = mapped_column(Unicode(200))  # of the latest version
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set while it is archived: out of the library, starting nothing, not saved to; its versions and runs stay.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_by: Mapped[str | None] = mapped_column(Unicode(200), nullable=True)
 
 
 class DefinitionVersion(EngineBase):
@@ -188,7 +192,9 @@ def save_definition(
 ) -> tuple[DefinitionVersion, bool]:
     """Store a validated definition as its next version, or return the latest one when the document is identical."""
     document, kind = definition.document(), definition.kind
-    row = session.scalars(select(Definition).where(Definition.kind == kind, Definition.slug == definition.slug)).first()
+    row = find_definition(session, kind, definition.slug)
+    if row is not None and row.archived_at is not None:
+        raise Invalid([archived_slug(kind)])
     latest = latest_version(session, kind, definition.slug) if row else None
     if latest is not None and latest.document == document:
         return latest, False
@@ -241,14 +247,89 @@ def definition_version(session: Session, kind: str, slug: str, version: int) -> 
     ).first()
 
 
+def find_definition(session: Session, kind: str, slug: str) -> Definition | None:
+    return session.scalars(select(Definition).where(Definition.kind == kind, Definition.slug == slug)).first()
+
+
+def is_archived(session: Session, kind: str, slug: str) -> bool:
+    row = find_definition(session, kind, slug)
+    return row is not None and row.archived_at is not None
+
+
+def archived_slug(kind: str) -> str:
+    """Why a document can't be saved under an archived definition's slug."""
+    return f"slug: an archived {kind} has this slug. Restore it to change it, or choose another slug."
+
+
+def latest_definitions(session: Session, kind: str, *, archived: bool = False) -> list[tuple[Definition, DefinitionVersion]]:
+    """Every definition of a kind with its latest version, by slug: those in use, or the archived ones instead."""
+    latest = (select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
+              .group_by(DefinitionVersion.definition_id).subquery())
+    rows = session.execute(
+        select(Definition, DefinitionVersion)
+        .join(DefinitionVersion, DefinitionVersion.definition_id == Definition.id)
+        .join(latest, (latest.c.definition_id == DefinitionVersion.definition_id)
+              & (latest.c.version == DefinitionVersion.version))
+        .where(Definition.kind == kind, Definition.archived_at.is_not(None) if archived else Definition.archived_at.is_(None))
+        .order_by(Definition.slug)
+    ).all()
+    return [(definition, version) for definition, version in rows]
+
+
+class StillUsed(Exception):
+    """A skill can't be archived while a workflow in use calls it."""
+
+    def __init__(self, workflows: list[str]):
+        super().__init__(f"used by {', '.join(workflows)}")
+        self.workflows = workflows
+
+
+def archive_definition(session: Session, kind: str, slug: str, *, by: str, now: datetime) -> Definition:
+    """Take a workflow or skill out of use. An archived workflow's trigger stops and no new run of it can be queued
+    (runs already queued or running carry on); an archived skill can't be used by a saved or started workflow, so
+    StillUsed while one in use calls it. Nothing is deleted. LookupError for an unknown slug; already archived is
+    left as it was."""
+    row = find_definition(session, kind, slug)
+    if row is None:
+        raise LookupError(f"{kind} '{slug}' not found")
+    if row.archived_at is None:
+        if kind == "skill":
+            users = [workflow.slug for workflow, version in latest_definitions(session, "workflow")
+                     if slug in _skills_named(version.document)]
+            if users:
+                raise StillUsed(users)
+        row.archived_at, row.archived_by = now, by
+        session.commit()
+    return row
+
+
+def restore_definition(session: Session, kind: str, slug: str) -> Definition:
+    """Put an archived definition back in use as it was, its trigger included. LookupError for an unknown slug."""
+    row = find_definition(session, kind, slug)
+    if row is None:
+        raise LookupError(f"{kind} '{slug}' not found")
+    row.archived_at = row.archived_by = None
+    session.commit()
+    return row
+
+
+def _skills_named(document: dict[str, Any]) -> set[str]:
+    """The skills a stored workflow calls, read from the JSON so one saved in an older format counts too."""
+    steps = [step for step in document.get("steps") or [] if isinstance(step, dict)]
+    steps += [sub for step in steps for sub in step.get("steps") or [] if isinstance(sub, dict)]
+    return {step["skill"] for step in steps if isinstance(step.get("skill"), str)}
+
+
 def latest_skill(session: Session, slug: str) -> SkillDefinition | None:
-    """The latest saved version of a skill (the lookup `validate_workflow` needs)."""
+    """The latest saved version of a skill (the lookup `validate_workflow` needs); None when it is archived."""
+    if is_archived(session, "skill", slug):
+        return None
     version = latest_version(session, "skill", slug)
     return SkillDefinition.model_validate(version.document) if version else None
 
 
 class SkillMissing(Exception):
-    """A workflow names a skill that no longer exists (skills can't be deleted yet, so this means a corrupt store)."""
+    """A workflow names a skill that no longer exists (skills can't be deleted, so this means a corrupt store)."""
 
 
 def queue_run(
@@ -297,6 +378,11 @@ def queue_rerun(session: Session, run_id: int, *, started_by: str, token_budget:
     if source.status not in RERUNNABLE:
         raise NotRerunnable(f"run {run_id} is {source.status}; only failed, cancelled or partially succeeded runs can be "
                             "run again from their failed steps")
+    if session.scalar(
+        select(Definition.archived_at).join(DefinitionVersion, DefinitionVersion.definition_id == Definition.id)
+        .where(DefinitionVersion.id == source.workflow_version_id)
+    ) is not None:
+        raise NotRerunnable(f"run {run_id} is of an archived workflow; restore it to run it again")
     newer = session.scalar(select(Run.id).where(Run.rerun_of == run_id).order_by(Run.id.desc()).limit(1))
     if newer is not None:
         raise NotRerunnable(f"run {run_id} was already re-run as run {newer}; re-run that one instead")

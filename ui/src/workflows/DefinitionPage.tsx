@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useRef, useState, type FormEvent, 
 
 import {
   ApiError,
+  ASSISTANT_WORKFLOW,
   describeError,
   getDefinition,
   listDefinitions,
@@ -39,6 +40,7 @@ import {
 } from './definitions'
 
 import { DocumentChanges } from './DocumentChanges'
+import { ArchivedBanner, ArchivePanel } from './ArchivePanel'
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
 import { HeldFires, LastFire } from './TriggerFires'
@@ -74,6 +76,7 @@ export function DefinitionPage({
   const [skills, setSkills] = useState<DefinitionSummary[]>([])
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
+  const [archiving, setArchiving] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   const focusPanelRef = useRef(false) // set when the step panel itself changes the selection
   const noticeRef = useRef<HTMLParagraphElement>(null)
@@ -145,6 +148,12 @@ export function DefinitionPage({
     const found = skillsBySlug.get(skill)
     return found ? `${skill} v${found.latest_version} · ${TIER_TEXT[found.model_tier ?? ''] ?? ''}` : skill
   }
+  // Archiving is of the whole definition: the version on screen stays, with its new state.
+  const changed = (result: DefinitionVersion) => {
+    setDefinition({ ...definition, archived_at: result.archived_at, archived_by: result.archived_by })
+    setArchiving(false)
+    setRunning(false)
+  }
   const viewHref = (id: string) => definitionHref(kind, slug, { version: shown, view: id === VIEWS[kind][0].id ? undefined : id })
 
   return (
@@ -161,7 +170,7 @@ export function DefinitionPage({
             </a>
           </p>
         </div>
-        <div className="coverage-actions">
+        {!definition.archived_at && <div className="coverage-actions">
           {kind === 'workflow' && (
             <button type="button" aria-expanded={running} onClick={() => setRunning(!running)}>
               {isLatest ? 'Run' : `Run v${definition.version}`}
@@ -170,8 +179,23 @@ export function DefinitionPage({
           <a className="button secondary" href={editHref} onClick={(event) => go(event, editHref)}>
             {isLatest ? 'Edit' : 'Edit from this version'}
           </a>
-        </div>
+          {isLatest && slug !== ASSISTANT_WORKFLOW && (
+            <button type="button" className="secondary" aria-expanded={archiving} onClick={() => setArchiving(!archiving)}>
+              Archive
+            </button>
+          )}
+        </div>}
       </header>
+      {definition.archived_at && <ArchivedBanner definition={definition} kind={kind} onDone={changed} />}
+      {archiving && (
+        <ArchivePanel
+          definition={definition}
+          kind={kind}
+          usedBy={skillsBySlug.get(slug)?.used_by ?? []}
+          onDone={changed}
+          onCancel={() => setArchiving(false)}
+        />
+      )}
 
       {notice && (
         <p className={`banner banner-${notice.tone}`} role="status" tabIndex={-1} ref={noticeRef}>

@@ -208,7 +208,7 @@ export function App() {
           />
         )}
         {page.page === 'library' && (
-          <LibraryPage search={location.search} onQueryChange={(search) => navigate(`/library${search}`, { keepScroll: true, replace: true })} onNavigate={navigate} />
+          <LibraryPage key={new URLSearchParams(location.search).has('archived') ? 'archived' : 'in-use'} search={location.search} onQueryChange={(search) => navigate(`/library${search}`, { keepScroll: true, replace: true })} onNavigate={navigate} />
         )}
         {page.page === 'assistant' && <AssistantPage onNavigate={navigate} />}
         {page.page === 'tool-request' && <ToolRequestPage key={page.id} id={page.id} onNavigate={navigate} />}

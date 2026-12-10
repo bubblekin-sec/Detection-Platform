@@ -637,6 +637,13 @@ The original goal (coverage from an article, with suggested rules) is complete a
   input; it now also writes out characters that don't show (`U+202E`), counts a change of line endings, and says which
   step a folded change is in.
 
+- **Archive** (2026-12-10, owner's request). A workflow or skill is archived from its page and restored from its page or
+  the library's Archived list (`/library?archived=1`). Two nullable columns on `wf_definitions`; nothing is deleted. An
+  archived workflow starts nothing: no run, re-run or trigger, though runs already queued carry on. It can't be saved to
+  and its slug stays taken. A skill a workflow in use calls can't be archived; a restored workflow whose skill is still
+  archived is refused at Run. The assistant doesn't list archived definitions. The export removes an archived
+  definition's file, and an import leaves it archived. Data queries and hunting queries can't be archived yet.
+
 ## Keeping the handoff current
 
 The enterprise receives this feature by cloning the repository, so the repository must explain itself to an agent that

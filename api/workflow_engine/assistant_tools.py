@@ -29,7 +29,6 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition, fits_nvarchar
@@ -37,8 +36,8 @@ from workflow_engine.generate import json_schema
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
 from workflow_engine.schemas import check_schema, model_from_schema
 from workflow_engine.store import (
-    TOOL_REQUEST, Definition, add_draft, add_run_request, add_tool_request, definition_version, get_draft, latest_skill,
-    latest_version,
+    TOOL_REQUEST, add_draft, add_run_request, add_tool_request, archived_slug, definition_version, get_draft,
+    is_archived, latest_definitions, latest_skill, latest_version,
 )
 from workflow_engine.triggers import NoLongerFits, check_runnable, stale_reasons
 from workflow_engine.validation import Caps, Invalid, pydantic_errors, validate_skill, validate_workflow
@@ -188,12 +187,9 @@ def list_tools(context: AssistantContext, given: ListToolsInput) -> ListToolsOut
 def list_definitions(context: AssistantContext, given: KindInput) -> ListDefinitionsOutput:
     found = []
     with context.session_factory() as session:
-        for slug in session.scalars(select(Definition.slug).where(Definition.kind == given.kind).order_by(Definition.slug)):
-            version = latest_version(session, given.kind, slug)
-            if version is None:
-                continue
+        for row, version in latest_definitions(session, given.kind):
             document = version.document
-            found.append(DefinitionInfo(slug=slug, name=str(document.get("name", slug)),
+            found.append(DefinitionInfo(slug=row.slug, name=str(document.get("name", row.slug)),
                                         description=str(document.get("description", "")), latest_version=version.version))
     return ListDefinitionsOutput(definitions=found)
 
@@ -202,6 +198,8 @@ def get_definition(context: AssistantContext, given: GetDefinitionInput) -> Defi
     with context.session_factory() as session:
         version = (latest_version(session, given.kind, given.slug) if given.version is None
                    else definition_version(session, given.kind, given.slug, given.version))
+        if is_archived(session, given.kind, given.slug):
+            raise ToolError(f"The {given.kind} '{given.slug}' is archived. A person can restore it on its library page.")
     if version is None:
         which = "" if given.version is None else f" version {given.version}"
         raise ToolError(f"No {given.kind} '{given.slug}'{which}. list_definitions shows what exists.")
@@ -348,6 +346,9 @@ def request_tool(context: AssistantContext, given: ToolRequestInput) -> ToolRequ
 def _validated(session: Session, context: AssistantContext, given: DocumentInput, used: dict[str, int]):
     """Validate as saving would. A workflow's skills come from the named skill drafts first, then the saved skills;
     `used` collects the slug and id of each draft the workflow uses."""
+    slug = given.document.get("slug")
+    if isinstance(slug, str) and is_archived(session, given.kind, slug):
+        raise Invalid([archived_slug(given.kind)])
     if given.kind == "skill":
         if given.skill_drafts:
             raise Invalid(["skill_drafts: only a workflow is checked against skill drafts"])

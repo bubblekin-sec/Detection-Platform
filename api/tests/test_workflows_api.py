@@ -101,6 +101,7 @@ def test_saving_again_versions_only_real_changes(db_client, db_session):
         "slug": "article-twice", "name": "Renamed", "description": "", "latest_version": 2, "updated_at": None,
         "author": "local", "inputs": [{"name": "article_id", "type": "integer"}], "steps": 2, "loops": 0, "trigger": {"type": "manual"},
         "model_tier": None, "used_by": None, "allowed_tools": None, "max_turns": None, "max_step_tokens": None,
+        "archived_at": None, "archived_by": None,
     }
     assert db_client.get("/api/workflows/article-twice").json()["document"]["name"] == "Renamed"
 
@@ -293,3 +294,46 @@ def test_a_workflows_runs_are_listed_newest_first_and_by_article(db_client, db_s
     assert (ids("finished"), ids("attention"), ids("active"), ids("succeeded"), ids("queued"), ids("nonsense")) == (
         [other, first], [first], [second], [other], [second], [])
     assert db_client.get(f"/api/workflow-runs/{first}").json()["article_title"] == article.title
+
+
+def test_a_workflow_is_archived_out_of_the_library_and_restored(db_client):
+    document = {"name": "Read", "inputs": [], "limits": {"token_budget": 100},
+                "steps": [{"id": "read", "type": "tool", "tool": "article_stats", "input": {}}]}
+    assert db_client.put("/api/workflows/read", json=document).status_code == 201
+
+    archived = db_client.post("/api/workflows/read/archive").json()
+
+    assert archived["archived_at"] and archived["archived_by"] == "local"
+    assert db_client.get("/api/workflows").json() == []
+    assert [entry["slug"] for entry in db_client.get("/api/workflows", params={"archived": True}).json()] == ["read"]
+    assert db_client.get("/api/workflows/read").json()["archived_at"] == archived["archived_at"]
+    run = db_client.post("/api/workflows/read/runs", json={})
+    assert (run.status_code, run.json()["detail"]["errors"]) == (409, ["This workflow is archived. Restore it to run it."])
+    for response in (db_client.put("/api/workflows/read", json=document),
+                     db_client.post("/api/workflows/read/validate", json=document)):
+        assert response.status_code == 422
+        assert response.json()["detail"]["errors"][0].startswith("slug: an archived workflow has this slug")
+
+    assert db_client.post("/api/workflows/read/restore").json()["archived_at"] is None
+    assert db_client.post("/api/workflows/read/runs", json={}).status_code == 202
+    assert db_client.post("/api/workflows/nobody/archive").status_code == 404
+    assert db_client.post("/api/skills/nobody/restore").status_code == 404
+
+
+def test_a_skill_in_use_and_the_assistant_cannot_be_archived(db_client):
+    skill = {"name": "Sum up", "instructions": "Sum up.", "model_tier": "fast", "limits": {"max_output_tokens": 100},
+             "input_schema": {"type": "object", "properties": {}},
+             "output_schema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+    assert db_client.put("/api/skills/sum-up", json=skill).status_code == 201
+    db_client.put("/api/workflows/uses-it", json={
+        "name": "Uses it", "inputs": [], "limits": {"token_budget": 100},
+        "steps": [{"id": "sum", "type": "skill", "skill": "sum-up", "input": {}}]})
+
+    refused = db_client.post("/api/skills/sum-up/archive")
+
+    assert (refused.status_code, refused.json()["detail"]["errors"]) == (
+        409, ["Still used by uses-it. Change or archive that workflow first."])
+    db_client.post("/api/workflows/uses-it/archive")
+    assert db_client.post("/api/skills/sum-up/archive").status_code == 200
+    assert db_client.get("/api/skills").json() == []
+    assert db_client.post("/api/workflows/assistant/archive").status_code == 409

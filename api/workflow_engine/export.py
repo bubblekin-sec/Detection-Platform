@@ -8,7 +8,8 @@ Each file is the canonical stored document (definitions.*.document()), two-space
 newline, so the same library always gives the same bytes and a file can be sent back unchanged to the host's save
 endpoint. Modelled on the host's rules sync: a file written by the export and since edited by hand, or a file the
 export didn't write in a definition's place, is a conflict and left alone; a missing folder or a manifest that can't be
-trusted stops the export before anything is written. Definitions can't be deleted, so nothing is ever removed.
+trusted stops the export before anything is written. An archived definition isn't exported, and the file an earlier
+export wrote for it is removed unless it was edited since.
 Nothing is committed: that is a person's (or a pipeline's) step. importing.py loads such a folder into a library.
 """
 
@@ -21,11 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
-from workflow_engine.store import Definition, DefinitionVersion
+from workflow_engine.store import latest_definitions
 
 MANIFEST = ".platform-manifest.json"
 _FOLDERS = {"skill": ("skills", SkillDefinition), "workflow": ("workflows", WorkflowDefinition)}
@@ -38,6 +38,7 @@ class ExportRefused(Exception):
 @dataclass
 class ExportResult:
     written: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)  # of definitions archived since the last export
     unchanged: int = 0
     conflicts: list[str] = field(default_factory=list)  # "path: reason"
 
@@ -64,6 +65,19 @@ def export_definitions(session: Session, root: Path) -> ExportResult:
             _write(path, content)
             result.written.append(relative)
         new_files[relative], new_versions[relative] = _sha(content), version
+    for relative in sorted(_path(kind, row.slug) for kind in _FOLDERS
+                           for row, _ in latest_definitions(session, kind, archived=True)):
+        path = _inside(root, relative)
+        if relative not in files:
+            continue  # never exported, or not ours to remove
+        if path.is_file() and _sha(path.read_bytes()) != files[relative]:
+            result.conflicts.append(f"{relative}: archived in the library, but edited by hand since the last export")
+            continue
+        if path.is_file():
+            path.unlink()
+            result.removed.append(relative)
+        del new_files[relative]
+        new_versions.pop(relative, None)
     _write_manifest(root, new_files, new_versions)
     return result
 
@@ -79,17 +93,12 @@ def definition_bytes(kind: str, document: dict[str, Any]) -> bytes:
 
 
 def _desired(session: Session) -> list[tuple[str, int, bytes]]:
-    latest = (select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
-              .group_by(DefinitionVersion.definition_id).subquery())
-    rows = session.execute(
-        select(Definition.kind, Definition.slug, DefinitionVersion)
-        .join(DefinitionVersion, DefinitionVersion.definition_id == Definition.id)
-        .join(latest, (latest.c.definition_id == DefinitionVersion.definition_id)
-              & (latest.c.version == DefinitionVersion.version))
-        .order_by(Definition.kind, Definition.slug)
-    ).all()
-    return [(f"{_FOLDERS[kind][0]}/{slug}.json", version.version, definition_bytes(kind, version.document))
-            for kind, slug, version in rows if kind in _FOLDERS]
+    return [(_path(kind, definition.slug), version.version, definition_bytes(kind, version.document))
+            for kind in _FOLDERS for definition, version in latest_definitions(session, kind)]
+
+
+def _path(kind: str, slug: str) -> str:
+    return f"{_FOLDERS[kind][0]}/{slug}.json"
 
 
 def _read_manifest(root: Path) -> tuple[dict[str, str], dict[str, int]]:

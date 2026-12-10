@@ -235,6 +235,9 @@ exactly as before, with the same fire key; one with several times fires once per
 No table changes. `Caps.max_triggered_runs_per_day` (new, optional) refuses a schedule with more times than the
 per-workflow daily cap. Times are UTC only: a `timezone` field can be added later without breaking documents.
 
+Table change (2026-12-10): `wf_definitions` gains `archived_at` and `archived_by`, both nullable (migration 0025, and
+PORTING.md step 2 for the statements), so workflows and skills can be archived and restored.
+
 Import (2026-12-10): `cli import-workflows` loads an exported folder into a library (`workflow_engine/importing.py`), so
 the definitions in `workflows/` can be carried to the enterprise database: preview, then `--save`. Leave out the
 workflows whose triggers shouldn't start there by naming the slugs to take.
@@ -276,7 +279,7 @@ The engine reaches its host only through the seams below, each described in `POR
 The engine owns six tables prefixed `wf_` and depends on no others. It is tested on PostgreSQL and SQL Server, so it
 runs on Azure SQL. Use the Alembic migrations (`api/migrations/versions/0011_workflow_engine_tables.py`,
 `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py`,
-`0016_workflow_drafts.py` and `0017_workflow_trigger_fires.py`) if the enterprise backend uses Alembic, otherwise
+`0016_workflow_drafts.py`, `0017_workflow_trigger_fires.py` and `0025_archived_definitions.py`) if the enterprise backend uses Alembic, otherwise
 `api/workflow_engine/sql/mssql.sql` (PORTING.md step 2 covers a database created from an earlier script).
 `0014_rule_drafts_from_workflow_runs.py` is this application's, not the engine's: it lets a `detection_rules` row come
 from a workflow run instead of a pipeline run (`workflow_run_id`, `behaviour`, `draft_key`). The enterprise stores
@@ -289,7 +292,7 @@ for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at mos
 `Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 turns the assistant off) caps assistant messages, each a worker run.
 `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` (default 10 per workflow, 0 turns triggers off) caps runs that triggers queue,
 and `WORKFLOWS_DIR` is where `cli export-workflows` writes.
-Migrations: 0011, 0012, 0013, 0015, 0016 and 0017.
+Migrations: 0011, 0012, 0013, 0015, 0016, 0017 and 0025.
 
 ### Running workflows
 

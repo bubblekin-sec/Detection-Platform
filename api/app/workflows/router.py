@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_session
@@ -22,7 +22,8 @@ from workflow_engine.assistant_tools import ToolInfo
 from workflow_engine.generate import json_schema
 from workflow_engine.store import (
     FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
-    TriggerFire, latest_skill, latest_version, queue_rerun, request_cancel, save_skill, save_workflow, step_results,
+    StillUsed, TriggerFire, archive_definition, archived_slug, is_archived, latest_definitions, latest_skill,
+    latest_version, queue_rerun, request_cancel, restore_definition, save_skill, save_workflow, step_results,
 )
 from workflow_engine.triggers import NoLongerFits, queue_checked_run, recent_fires
 
@@ -56,6 +57,8 @@ class DefinitionSummary(BaseModel):
     allowed_tools: list[str] | None = None  # tools it may call (run in agent steps); empty for a plain skill
     max_turns: int | None = None
     max_step_tokens: int | None = None
+    archived_at: datetime | None = None
+    archived_by: str | None = None
 
 
 class VersionSummary(BaseModel):
@@ -71,6 +74,8 @@ class DefinitionVersionOut(BaseModel):
     author: str
     created_at: datetime
     document: dict[str, Any]
+    archived_at: datetime | None = None  # set while the definition (every version of it) is archived
+    archived_by: str | None = None
 
 
 class RunCreate(BaseModel):
@@ -162,7 +167,8 @@ def _not_found(what: str) -> HTTPException:
 def _version_out(session: Session, version: DefinitionVersion) -> DefinitionVersionOut:
     definition = session.get(Definition, version.definition_id)
     return DefinitionVersionOut(slug=definition.slug, name=version.document["name"], version=version.version,
-                                author=version.author, created_at=version.created_at, document=version.document)
+                                author=version.author, created_at=version.created_at, document=version.document,
+                                archived_at=definition.archived_at, archived_by=definition.archived_by)
 
 
 def _run_out(session: Session, run: Run) -> WorkflowRunOut:
@@ -191,19 +197,6 @@ def _triggers(session: Session, run_ids: list[int]) -> dict[int, TriggerOut]:
             for fire in fires}
 
 
-def _latest_versions(session: Session, kind: str) -> list[tuple[str, DefinitionVersion]]:
-    latest = (
-        select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
-        .group_by(DefinitionVersion.definition_id).subquery()
-    )
-    return [tuple(row) for row in session.execute(
-        select(Definition.slug, DefinitionVersion)
-        .join(latest, latest.c.definition_id == Definition.id)
-        .join(DefinitionVersion, (DefinitionVersion.definition_id == Definition.id) & (DefinitionVersion.version == latest.c.version))
-        .where(Definition.kind == kind).order_by(Definition.slug)
-    ).all()]
-
-
 def _parsed[T: BaseModel](model: type[T], version: DefinitionVersion) -> T | None:
     """A stored document as its model, or None if it no longer validates (the format moved on since it was saved):
     the list still shows it, without the details, rather than failing for every definition."""
@@ -213,38 +206,39 @@ def _parsed[T: BaseModel](model: type[T], version: DefinitionVersion) -> T | Non
         return None
 
 
-def _summary(slug: str, version: DefinitionVersion, **extra: Any) -> DefinitionSummary:
+def _summary(row: Definition, version: DefinitionVersion, **extra: Any) -> DefinitionSummary:
     document = version.document
-    return DefinitionSummary(slug=slug, name=document.get("name", slug), description=document.get("description", ""),
-                             latest_version=version.version, updated_at=version.created_at, author=version.author,
-                             **extra)
+    return DefinitionSummary(slug=row.slug, name=document.get("name", row.slug),
+                             description=document.get("description", ""), latest_version=version.version,
+                             updated_at=version.created_at, author=version.author, archived_at=row.archived_at,
+                             archived_by=row.archived_by, **extra)
 
 
-def _workflow_summaries(session: Session) -> list[DefinitionSummary]:
+def _workflow_summaries(session: Session, archived: bool) -> list[DefinitionSummary]:
     summaries = []
-    for slug, version in _latest_versions(session, "workflow"):
+    for row, version in latest_definitions(session, "workflow", archived=archived):
         workflow = _parsed(WorkflowDefinition, version)
-        summaries.append(_summary(slug, version) if workflow is None else _summary(
-            slug, version, inputs=[WorkflowInputOut(name=i.name, type=i.type) for i in workflow.inputs],
+        summaries.append(_summary(row, version) if workflow is None else _summary(
+            row, version, inputs=[WorkflowInputOut(name=i.name, type=i.type) for i in workflow.inputs],
             steps=len(workflow.steps), loops=sum(step.type == "for_each" for step in workflow.steps),
             trigger=workflow.trigger.model_dump(mode="json", exclude_none=True)))
     return summaries
 
 
-def _skill_summaries(session: Session) -> list[DefinitionSummary]:
+def _skill_summaries(session: Session, archived: bool) -> list[DefinitionSummary]:
     users: dict[str, list[str]] = {}
-    for slug, version in _latest_versions(session, "workflow"):
+    for row, version in latest_definitions(session, "workflow"):
         workflow = _parsed(WorkflowDefinition, version)
         for skill in workflow.skills() if workflow else ():
-            users.setdefault(skill, []).append(slug)
+            users.setdefault(skill, []).append(row.slug)
     summaries = []
-    for slug, version in _latest_versions(session, "skill"):
+    for row, version in latest_definitions(session, "skill", archived=archived):
         skill = _parsed(SkillDefinition, version)
-        summaries.append(_summary(slug, version, model_tier=skill.model_tier if skill else None,
+        summaries.append(_summary(row, version, model_tier=skill.model_tier if skill else None,
                                   allowed_tools=skill.allowed_tools if skill else None,
                                   max_turns=skill.limits.max_turns if skill else None,
                                   max_step_tokens=skill.limits.max_step_tokens if skill else None,
-                                  used_by=users.get(slug, [])))
+                                  used_by=users.get(row.slug, [])))
     return summaries
 
 
@@ -253,10 +247,10 @@ def tool_callers(session: Session, tool: str) -> tuple[list[str], list[str]]:
     in allowed_tools: who gets a saved data query's next version from their next call. A latest version that no longer
     parses is left out, as the library's lists leave out its details. Parses the library on every call: fine at its
     size; index tool use if it grows."""
-    workflows = [slug for slug, version in _latest_versions(session, "workflow")
+    workflows = [row.slug for row, version in latest_definitions(session, "workflow")
                  if (workflow := _parsed(WorkflowDefinition, version))
                  and any(step.type == "tool" and step.tool == tool for step in workflow.all_steps())]
-    skills = [slug for slug, version in _latest_versions(session, "skill")
+    skills = [row.slug for row, version in latest_definitions(session, "skill")
               if (skill := _parsed(SkillDefinition, version)) and tool in (skill.allowed_tools or [])]
     return workflows, skills
 
@@ -286,18 +280,21 @@ def _latest(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
     return _version_out(session, version)
 
 
-def _validated(slug: str, document: dict[str, Any], validate):
+def _validated(session: Session, kind: str, slug: str, document: dict[str, Any], validate):
     """The validated definition, or the 422 saving gives."""
     if document.get("slug", slug) != slug:
         raise _invalid([f"slug: must be '{slug}', as in the URL"])
+    if is_archived(session, kind, slug):
+        raise _invalid([archived_slug(kind)])
     try:
         return validate({**document, "slug": slug})
     except Invalid as invalid:
         raise _invalid(invalid.errors) from None
 
 
-def _save(slug: str, document: dict[str, Any], response: Response, session: SessionDep, validate) -> DefinitionVersionOut:
-    definition = _validated(slug, document, validate)
+def _save(kind: str, slug: str, document: dict[str, Any], response: Response, session: SessionDep,
+          validate) -> DefinitionVersionOut:
+    definition = _validated(session, kind, slug, document, validate)
     try:
         version, created = (save_skill if definition.kind == "skill" else save_workflow)(
             session, definition, LOCAL_IDENTITY, datetime.now(UTC))
@@ -345,8 +342,9 @@ def list_tools(request: Request, session: SessionDep) -> list[ToolOut]:
 
 
 @router.get("/api/workflows")
-def list_workflows(session: SessionDep) -> list[DefinitionSummary]:
-    return _workflow_summaries(session)
+def list_workflows(session: SessionDep, archived: bool = False) -> list[DefinitionSummary]:
+    """The workflows in use, or with `archived` the archived ones instead."""
+    return _workflow_summaries(session, archived)
 
 
 @router.get("/api/workflows/{slug}")
@@ -387,7 +385,7 @@ def save_workflow_version(slug: str, document: Document, request: Request, respo
                           session: SessionDep) -> DefinitionVersionOut:
     """Validate and save the document as the workflow's next version. Skill steps are checked against each skill's
     latest version. Earlier versions are never changed."""
-    return _save(slug, document, response, session, _workflow_validator(request, session))
+    return _save("workflow", slug, document, response, session, _workflow_validator(request, session))
 
 
 class CheckOut(BaseModel):
@@ -397,7 +395,7 @@ class CheckOut(BaseModel):
 @router.post("/api/workflows/{slug}/validate", responses={422: {"description": "The problems saving would report."}})
 def check_workflow(slug: str, document: Document, request: Request, session: SessionDep) -> CheckOut:
     """Validate the document exactly as saving it as the workflow's next version would, without saving anything."""
-    _validated(slug, document, _workflow_validator(request, session))
+    _validated(session, "workflow", slug, document, _workflow_validator(request, session))
     return CheckOut(errors=[])
 
 
@@ -408,8 +406,9 @@ def _workflow_validator(request: Request, session: Session):
 
 
 @router.get("/api/skills")
-def list_skills(session: SessionDep) -> list[DefinitionSummary]:
-    return _skill_summaries(session)
+def list_skills(session: SessionDep, archived: bool = False) -> list[DefinitionSummary]:
+    """The skills in use, or with `archived` the archived ones instead."""
+    return _skill_summaries(session, archived)
 
 
 @router.get("/api/skills/{slug}")
@@ -428,13 +427,58 @@ def get_skill_version(slug: str, version: int, session: SessionDep) -> Definitio
     return _version(session, "skill", slug, version)
 
 
+@router.post("/api/workflows/{slug}/archive", responses={409: {"description": "The assistant's own workflow."}})
+def archive_workflow(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    """Take a workflow out of use: out of the library, its trigger off, no new runs or saves until it is restored. Runs
+    already queued carry on; its versions and runs stay."""
+    if slug == ASSISTANT_WORKFLOW:
+        raise HTTPException(status_code=409, detail={"errors": ["The library assistant runs on this workflow, so it can't be archived."]})
+    return _archive(session, "workflow", slug)
+
+
+@router.post("/api/skills/{slug}/archive", responses={409: {"description": "Workflows in use call it."}})
+def archive_skill(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    """Take a skill out of use. Refused while a workflow in use calls it."""
+    return _archive(session, "skill", slug)
+
+
+@router.post("/api/workflows/{slug}/restore")
+def restore_workflow(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    """Put an archived workflow back in use as it was, its trigger included."""
+    return _restore(session, "workflow", slug)
+
+
+@router.post("/api/skills/{slug}/restore")
+def restore_skill(slug: str, session: SessionDep) -> DefinitionVersionOut:
+    return _restore(session, "skill", slug)
+
+
+def _archive(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
+    try:
+        archive_definition(session, kind, slug, by=LOCAL_IDENTITY, now=datetime.now(UTC))
+    except LookupError:
+        raise _not_found(f"{kind.title()} '{slug}'") from None
+    except StillUsed as used:
+        raise HTTPException(status_code=409, detail={"errors": [
+            f"Still used by {', '.join(used.workflows)}. Change or archive {'that workflow' if len(used.workflows) == 1 else 'those workflows'} first."]}) from None
+    return _latest(session, kind, slug)
+
+
+def _restore(session: Session, kind: str, slug: str) -> DefinitionVersionOut:
+    try:
+        restore_definition(session, kind, slug)
+    except LookupError:
+        raise _not_found(f"{kind.title()} '{slug}'") from None
+    return _latest(session, kind, slug)
+
+
 @router.put("/api/skills/{slug}", status_code=201, responses=SAVE_RESPONSES)
 def save_skill_version(slug: str, document: Document, request: Request, response: Response,
                        session: SessionDep) -> DefinitionVersionOut:
     """Validate and save the document as the skill's next version. Runs already queued keep the version they pinned;
     workflows are not re-checked, so a changed input or output schema shows up when a workflow is next saved or run."""
-    return _save(slug, document, response, session, lambda doc: validate_skill(doc, caps(request.app.state.settings),
-                                                                         request.app.state.workflow_registry))
+    return _save("skill", slug, document, response, session,
+                 lambda doc: validate_skill(doc, caps(request.app.state.settings), request.app.state.workflow_registry))
 
 
 @router.post("/api/workflows/{slug}/runs", status_code=202,
@@ -464,6 +508,8 @@ def queue_version(session: Session, request: Request, slug: str, version: Defini
     maximum, and the assistant's daily cap applies (429)."""
     now = datetime.now(UTC)
     settings = request.app.state.settings
+    if is_archived(session, "workflow", slug):
+        raise HTTPException(status_code=409, detail={"errors": ["This workflow is archived. Restore it to run it."]})
     check_assistant_cap(session, settings, slug, now)
     try:
         run = queue_checked_run(session, version, given, request.app.state.workflow_registry,

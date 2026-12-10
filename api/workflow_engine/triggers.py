@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from workflow_engine.definitions import WorkflowDefinition
 from workflow_engine.registry import ToolRegistry
 from workflow_engine.store import (
-    QUEUED, Definition, DefinitionVersion, Run, SkillMissing, TriggerFire, latest_skill, new_run,
+    QUEUED, Definition, DefinitionVersion, Run, SkillMissing, TriggerFire, latest_definitions, latest_skill, new_run,
 )
 from workflow_engine.validation import Caps, Invalid, validate_run_input, validate_workflow
 
@@ -57,7 +57,9 @@ def check_runnable(
 
 def stale_reasons(session: Session, version: DefinitionVersion, registry: ToolRegistry) -> list[str]:
     """Why `version` no longer fits today's skills and tools (empty when it does): check_runnable's second check, on
-    its own, so a caller whose input was refused can report both at once."""
+    its own, so a caller whose input was refused can report both at once. An archived workflow never fits."""
+    if session.get(Definition, version.definition_id).archived_at is not None:
+        return ["This workflow is archived. Restore it to run it."]
     try:
         validate_workflow(version.document, registry, _NO_LIMITS, skills=lambda slug: latest_skill(session, slug))
     except Invalid as invalid:
@@ -83,19 +85,11 @@ def queue_checked_run(
 
 def triggered_workflows(session: Session, trigger_type: str) -> list[tuple[str, DefinitionVersion, WorkflowDefinition]]:
     """(slug, latest version, definition) of every workflow whose latest version has this trigger type, by slug.
-    Triggers are read from the documents in Python: JSON is never queried by path in SQL. A stored document that no
-    longer parses is logged and left out, so it can't stop the others."""
-    latest = (select(DefinitionVersion.definition_id, func.max(DefinitionVersion.version).label("version"))
-              .group_by(DefinitionVersion.definition_id).subquery())
-    rows = session.execute(
-        select(Definition.slug, DefinitionVersion)
-        .join(DefinitionVersion, DefinitionVersion.definition_id == Definition.id)
-        .join(latest, (latest.c.definition_id == DefinitionVersion.definition_id)
-              & (latest.c.version == DefinitionVersion.version))
-        .where(Definition.kind == "workflow").order_by(Definition.slug)
-    ).all()
+    Triggers are read from the documents in Python: JSON is never queried by path in SQL. An archived workflow's trigger
+    is off. A stored document that no longer parses is logged and left out, so it can't stop the others."""
     found = []
-    for slug, version in rows:
+    for row, version in latest_definitions(session, "workflow"):
+        slug = row.slug
         if (version.document.get("trigger") or {}).get("type") != trigger_type:
             continue
         try:

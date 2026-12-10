@@ -460,6 +460,8 @@ export interface DefinitionSummary {
   allowed_tools: string[] | null // an agent skill's tools; null for a workflow or a skill that calls none
   max_turns: number | null
   max_step_tokens: number | null
+  archived_at?: string | null // out of use until restored
+  archived_by?: string | null
 }
 
 export interface VersionSummary {
@@ -475,11 +477,20 @@ export interface DefinitionVersion {
   author: string
   created_at: string
   document: Record<string, unknown>
+  archived_at?: string | null // the whole definition, whichever version this is
+  archived_by?: string | null
 }
 
 const definitionsPath = (kind: DefinitionKind) => (kind === 'workflow' ? '/api/workflows' : '/api/skills')
 
-export const listDefinitions = (kind: DefinitionKind) => request<DefinitionSummary[]>('GET', definitionsPath(kind))
+/** The definitions in use, or with `archived` the archived ones instead. */
+export const listDefinitions = (kind: DefinitionKind, options: { archived?: boolean } = {}) =>
+  request<DefinitionSummary[]>('GET', `${definitionsPath(kind)}${options.archived ? '?archived=true' : ''}`)
+/** Take a definition out of use (409: a workflow in use calls the skill), or put it back. Nothing is deleted. */
+export const archiveDefinition = (kind: DefinitionKind, slug: string) =>
+  request<DefinitionVersion>('POST', `${definitionsPath(kind)}/${encodeURIComponent(slug)}/archive`)
+export const restoreDefinition = (kind: DefinitionKind, slug: string) =>
+  request<DefinitionVersion>('POST', `${definitionsPath(kind)}/${encodeURIComponent(slug)}/restore`)
 
 /** A tool a workflow step can name (Python code in the repository), with its JSON Schemas. */
 export interface ToolInfo {

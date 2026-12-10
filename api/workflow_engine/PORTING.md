@@ -87,7 +87,7 @@ fails if any other import appears, including one from the host application.
    was tested.
    - With Alembic: copy the source repository's `api/migrations/versions/0011_workflow_engine_tables.py`,
      `0012_workflow_skill_pins_and_step_model.py`, `0013_workflow_reruns.py`, `0015_workflow_step_trace.py` and
-     `0016_workflow_drafts.py` and `0017_workflow_trigger_fires.py` (0014 is the host's own), set their `revision` and
+     `0016_workflow_drafts.py`, `0017_workflow_trigger_fires.py` and `0025_archived_definitions.py` (the others are the host's own), set their `revision` and
      `down_revision` to fit the host's history, and add `workflow_engine.store.EngineBase.metadata` to
      `target_metadata` in the host's `env.py` (a list is accepted).
    - Without Alembic: run `sql/mssql.sql` (Azure SQL / SQL Server; batches separated by `GO`) or `sql/postgresql.sql`
@@ -104,6 +104,9 @@ fails if any other import appears, including one from the host application.
      - Slice 6, PostgreSQL: `ALTER TABLE wf_step_results ADD COLUMN trace JSON;`
      - Slice 7, both: create `wf_drafts` and its index `ix_wf_drafts_run_id`, copying the two statements from
        `sql/<dialect>.sql` (nothing else changed).
+     - Archiving (2026-12-10), SQL Server: `ALTER TABLE wf_definitions ADD archived_at DATETIMEOFFSET NULL, archived_by
+       NVARCHAR(200) NULL;`. PostgreSQL: `ALTER TABLE wf_definitions ADD COLUMN archived_at TIMESTAMP WITH TIME ZONE,
+       ADD COLUMN archived_by VARCHAR(200);`. Run it after slice 9's.
      - Slice 9, both: create `wf_trigger_fires` and its indexes `ix_wf_trigger_fires_definition_id_fired_at` and
        `ix_wf_trigger_fires_run_id`, copying the three statements from `sql/<dialect>.sql` (nothing else changed).
 3. **Register tools.** Build one `ToolRegistry` at start-up.
@@ -171,6 +174,12 @@ fails if any other import appears, including one from the host application.
    - Runs a trigger queued have `started_by` `"trigger"`; `triggers.run_trigger(session, run_id)` returns the
      `wf_trigger_fires` row (type, key such as `article:12` or `schedule:2026-12-04`), which the source repository
      returns as each run's `trigger`.
+   - `POST /api/workflows/{slug}/archive` and `/restore`, and the same for skills: `store.archive_definition(session, kind,
+     slug, by=..., now=...)` and `store.restore_definition`. Definitions are never deleted. An archived workflow is left
+     out of `store.latest_definitions` (use it for lists; `archived=True` gives the archived ones), its trigger is off,
+     and `queue_checked_run`, `queue_rerun` and every save refuse it. `archive_definition` raises `StillUsed` for a skill
+     a workflow in use calls; an archived skill counts as not saved. Runs already queued carry on. The source
+     repository also refuses to archive the assistant's own workflow.
    - `GET /api/workflows/{slug}/trigger-fires?started=false`: `triggers.recent_fires(session, slug, started=...,
      limit=...)`, the fires that queued no run (deferred, skipped) with their `detail`. Nothing else shows them, so
      without it a held trigger looks like one that never fired.
@@ -245,12 +254,12 @@ refuses more times than `Caps.max_triggered_runs_per_day`; fires past the cap ar
 `.platform-manifest.json` with each file's sha256 and version. The same library gives the same bytes, and a file can be
 saved back unchanged through the save route. A file edited by hand since the last export, or one the export didn't
 write in a definition's place, is a conflict (`ExportResult.conflicts`) and left alone; a missing folder or a manifest
-that isn't valid JSON (a merge conflict, say) raises `ExportRefused` before anything is written. Nothing is removed
-(definitions can't be deleted) and nothing is committed.
+that isn't valid JSON (a merge conflict, say) raises `ExportRefused` before anything is written. An archived
+definition's file is removed (`ExportResult.removed`) unless it was edited since; nothing is committed.
 
 **Import.** `importing.plan_import(session, folder, registry, caps, only=None)` reads a folder in that layout and returns
 what importing each file would do, saving nothing: `new`, `update`, `unchanged`, `behind` (equal to an earlier version
-here, so the folder is out of date) or `refused` with the errors saving would give. Workflows are checked against the
+here, so the folder is out of date), `archived` (archived in this library) or `refused` with the errors saving would give. Workflows are checked against the
 skills in the folder first. `importing.apply_import(session, items, author, now)` saves the new and changed ones as
 their next versions, skills first, and refuses (`ImportRefused`) a plan that holds a refused file. It makes triggers
 live, as any save does, so show the plan to a person first. The manifest isn't read. Saved data and hunting queries are

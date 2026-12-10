@@ -6,6 +6,8 @@ CREATE TABLE wf_definitions (
 	slug VARCHAR(63) NOT NULL, 
 	name VARCHAR(200) NOT NULL, 
 	created_at TIMESTAMP WITH TIME ZONE NOT NULL, 
+	archived_at TIMESTAMP WITH TIME ZONE, 
+	archived_by VARCHAR(200), 
 	CONSTRAINT pk_wf_definitions PRIMARY KEY (id), 
 	CONSTRAINT uq_wf_definitions_kind_slug UNIQUE (kind, slug)
 );

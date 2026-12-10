@@ -274,6 +274,58 @@ describe('Workflow page', () => {
     expect(await screen.findByText("It hasn't fired since the trigger was changed.")).toBeInTheDocument()
   })
 
+  it('archives a workflow after saying what stops, and restores it from the archived list', async () => {
+    let archived = false
+    const triggered = { ...coverage, trigger: { type: 'schedule', daily_at: '06:30', input: { article_id: 12 } } }
+    const current = () => ({ ...version(4, triggered), archived_at: archived ? '2026-12-10T18:00:00Z' : null, archived_by: archived ? 'local' : null })
+    const api = routes({
+      'GET /api/workflows/article-coverage': () => ({ status: 200, body: current() }),
+      'GET /api/workflows/article-coverage/trigger-fires?limit=1': () => ({ status: 200, body: [] }),
+      'GET /api/workflows?archived=true': () => ({ status: 200, body: archived ? [workflowSummary] : [] }),
+      'GET /api/skills?archived=true': () => ({ status: 200, body: [] }),
+      'POST /api/workflows/article-coverage/archive': () => { archived = true; return { status: 200, body: current() } },
+      'POST /api/workflows/article-coverage/restore': () => { archived = false; return { status: 200, body: current() } },
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage')
+
+    await user.click(await screen.findByRole('button', { name: 'Archive' }))
+    const panel = screen.getByRole('region', { name: 'Archive this workflow?' })
+    expect(panel).toHaveTextContent('It stops starting by itself.')
+    expect(api.calls.some((call) => call.route.startsWith('POST'))).toBe(false)
+    await user.click(within(panel).getByRole('button', { name: 'Archive' }))
+
+    expect(await screen.findByText('Archived')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: '← Library' }))
+    await user.click(await screen.findByRole('link', { name: 'Archived' }))
+    expect(window.location.search).toBe('?archived=1')
+    expect(await screen.findByRole('heading', { name: 'Workflows (1)' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Filter'), 'cov')
+    expect(window.location.search).toBe('?archived=1&q=cov')
+    await user.click(screen.getByRole('link', { name: 'Article coverage' }))
+    await user.click(await screen.findByRole('button', { name: 'Restore' }))
+
+    expect(await screen.findByRole('button', { name: 'Run' })).toBeInTheDocument()
+  })
+
+  it('does not offer to archive a skill a workflow uses', async () => {
+    routes({
+      'GET /api/skills/judge-coverage': () => ({ status: 200, body: { ...version(2), slug: 'judge-coverage', document: { instructions: 'Judge.', input_schema: { type: 'object' }, output_schema: { type: 'object' } } } }),
+      'GET /api/skills/judge-coverage/versions': () => ({ status: 200, body: versions.slice(2) }),
+    })
+    const user = userEvent.setup()
+    open('/library/skills/judge-coverage')
+
+    await user.click(await screen.findByRole('button', { name: 'Archive' }))
+
+    const panel = screen.getByRole('region', { name: 'Archive this skill?' })
+    expect(panel).toHaveTextContent("It can't be archived while a workflow uses it: article-coverage.")
+    expect(within(panel).queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
+  })
+
   it('says when a version does not exist', async () => {
     routes({
       'GET /api/workflows/article-coverage/versions/9': () => ({

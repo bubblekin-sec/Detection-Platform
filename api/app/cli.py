@@ -28,7 +28,7 @@ from app.sources.fetch import build_fetcher
 from app.sources.ingest import SourceFetchFailed, ingest_source
 from app.sources.seed import seed_sources
 from workflow_engine.export import ExportRefused, export_definitions
-from workflow_engine.importing import BEHIND, NEW, REFUSED, UNCHANGED, UPDATE, ImportRefused, apply_import, plan_import
+from workflow_engine.importing import ARCHIVED, BEHIND, NEW, REFUSED, UNCHANGED, UPDATE, ImportRefused, apply_import, plan_import
 from workflow_engine.store import VersionConflict
 
 
@@ -302,9 +302,12 @@ def _export_workflows(session, root: Path) -> int:
     except ExportRefused as error:
         print(error, file=sys.stderr)
         return 2
-    print(f"Workflows folder {root.resolve()}: {len(result.written)} written, {result.unchanged} unchanged.")
+    print(f"Workflows folder {root.resolve()}: {len(result.written)} written, {result.unchanged} unchanged, "
+          f"{len(result.removed)} removed.")
     for path in result.written:
         print(f"  wrote {path}")
+    for path in result.removed:
+        print(f"  removed {path} (archived)")
     for conflict in result.conflicts:
         print(f"  CONFLICT {conflict}", file=sys.stderr)
     return 1 if result.conflicts else 0
@@ -325,13 +328,15 @@ def _import_workflows(session, root: Path, only: set[str] | None, save: bool, re
                 print(f"    {error}", file=sys.stderr)
         elif item.status == BEHIND:
             print(f"  behind  {item.path}: the same as v{item.same_as}; the library is at v{latest}, left alone")
+        elif item.status == ARCHIVED:
+            print(f"  archived {item.path}: archived in this library, left alone")
         elif item.status in (NEW, UPDATE):
             change = "new, v1" if item.current is None else (
                 f"v{latest} (saved {item.current.created_at:%Y-%m-%d} by {item.current.author}) -> v{latest + 1}")
             trigger = getattr(item.definition, "trigger", None)
             live = f"; starts by itself ({trigger.type})" if trigger is not None and trigger.type != "manual" else ""
             print(f"  {item.status:<7} {item.path}: {change}{live}")
-    counts = {status: sum(item.status == status for item in items) for status in (NEW, UPDATE, UNCHANGED, BEHIND, REFUSED)}
+    counts = {status: sum(item.status == status for item in items) for status in (NEW, UPDATE, UNCHANGED, BEHIND, ARCHIVED, REFUSED)}
     print(f"Workflows folder {root.resolve()}: " + ", ".join(f"{count} {status}" for status, count in counts.items()) + ".")
     if counts[REFUSED]:
         print("Nothing was saved." if save else "Nothing would be saved until the refused files are corrected.", file=sys.stderr)

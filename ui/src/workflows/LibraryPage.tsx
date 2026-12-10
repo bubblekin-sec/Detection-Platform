@@ -28,6 +28,7 @@ export function LibraryPage({
   onNavigate: (href: string) => void
 }) {
   const query = new URLSearchParams(search).get('q') ?? ''
+  const archived = new URLSearchParams(search).has('archived') // the archived workflows and skills instead
   const [lists, setLists] = useState<{
     workflow: DefinitionSummary[]
     skill: DefinitionSummary[]
@@ -38,16 +39,22 @@ export function LibraryPage({
 
   useEffect(() => {
     let current = true
-    Promise.all([listDefinitions('workflow'), listDefinitions('skill'), listDataQueries(), listHuntingQueries()])
+    Promise.all([
+      listDefinitions('workflow', { archived }),
+      listDefinitions('skill', { archived }),
+      archived ? [] : listDataQueries(), // only workflows and skills can be archived
+      archived ? [] : listHuntingQueries(),
+    ])
       .then(([workflow, skill, query, hunting]) => current && setLists({ workflow, skill, query, hunting }))
       .catch((failure) => current && setError(`Could not load the library: ${describeError(failure)}`))
     return () => {
       current = false
     }
-  }, [])
+  }, [archived])
 
   function filter(value: string) {
-    onQueryChange(value ? `?${new URLSearchParams({ q: value })}` : '')
+    const params = new URLSearchParams({ ...(archived && { archived: '1' }), ...(value && { q: value }) }).toString()
+    onQueryChange(params ? `?${params}` : '')
   }
 
   const needle = query.trim().toLowerCase()
@@ -73,10 +80,14 @@ export function LibraryPage({
     <section className="page library-page">
       <div className="page-header page-header-row">
         <div>
-          <h1>Library</h1>
-          <p className="muted">The team's skills, workflows, data queries and hunting queries. Every save is a new version; earlier ones stay viewable and runnable.</p>
+          <h1>{archived ? 'Archived' : 'Library'}</h1>
+          <p className="muted">
+            {archived
+              ? "Workflows and skills taken out of use. They can't be run, changed or used in a workflow until they are restored."
+              : "The team's skills, workflows, data queries and hunting queries. Every save is a new version; earlier ones stay viewable and runnable."}
+          </p>
         </div>
-        <div className="library-actions">
+        {!archived && <div className="library-actions">
           <a className="button secondary" href="/library/assistant" onClick={(event) => go(event, '/library/assistant')}>
             Ask the assistant
           </a>
@@ -92,7 +103,7 @@ export function LibraryPage({
           <a className="button secondary" href="/library/new/hunting-query" onClick={(event) => go(event, '/library/new/hunting-query')}>
             New hunting query
           </a>
-        </div>
+        </div>}
       </div>
       <div className="field library-filter">
         <label htmlFor="library-filter">Filter</label>
@@ -103,6 +114,9 @@ export function LibraryPage({
           placeholder="Name, slug, description, dataset or platform"
           onChange={(event) => filter(event.target.value)}
         />
+        <a href={archived ? '/library' : '/library?archived=1'} onClick={(event) => go(event, archived ? '/library' : '/library?archived=1')}>
+          {archived ? 'Back to the library' : 'Archived'}
+        </a>
       </div>
       {error && (
         <p className="banner banner-error" role="alert">
@@ -110,7 +124,8 @@ export function LibraryPage({
         </p>
       )}
       {!lists && !error && <p className="muted">Loading library…</p>}
-      {lists && total === 0 && (
+      {lists && total === 0 && archived && <p className="panel">Nothing is archived.</p>}
+      {lists && total === 0 && !archived && (
         <p className="panel">
           No skills or workflows yet. <code>uv run python -m app.cli seed-workflows</code> adds the built-in ones.
         </p>

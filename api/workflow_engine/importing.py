@@ -5,7 +5,7 @@ to another database, or back from git.
 found new or different, each as its definition's next version, skills before the workflows that use them. A file is
 checked exactly as saving it would be, a workflow against the skills in the folder first. If any file is refused,
 nothing is saved. A file equal to an earlier version in this library is `behind` and left alone: an out-of-date checkout
-must not undo what was saved here since. Nothing is ever removed, and the manifest isn't needed or read.
+must not undo what was saved here since. One archived here is `archived` and left alone too. Nothing is ever removed, and the manifest isn't needed or read.
 
 Saving a workflow makes its trigger live, as it does in the editor: show the plan to a person before applying it.
 """
@@ -19,10 +19,10 @@ from sqlalchemy.orm import Session
 
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
 from workflow_engine.registry import ToolRegistry
-from workflow_engine.store import DefinitionVersion, definition_versions, latest_skill, save_definition
+from workflow_engine.store import DefinitionVersion, definition_versions, is_archived, latest_skill, save_definition
 from workflow_engine.validation import Caps, Invalid, validate_skill, validate_workflow
 
-NEW, UPDATE, UNCHANGED, BEHIND, REFUSED = "new", "update", "unchanged", "behind", "refused"
+NEW, UPDATE, UNCHANGED, BEHIND, ARCHIVED, REFUSED = "new", "update", "unchanged", "behind", "archived", "refused"
 MAX_BYTES = 2_000_000  # a definition is a few kilobytes; a file past this isn't one
 
 
@@ -94,6 +94,8 @@ def _compared(session: Session, relative: str, definition: SkillDefinition | Wor
     document = definition.document()
     if not versions:
         return ImportItem(relative, NEW, definition=definition)
+    if is_archived(session, definition.kind, definition.slug):
+        return ImportItem(relative, ARCHIVED, versions[0], definition=definition)
     equal = next((version.version for version in versions if version.document == document), None)
     if equal is None:
         return ImportItem(relative, UPDATE, versions[0], definition=definition)
