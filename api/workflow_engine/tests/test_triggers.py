@@ -8,7 +8,9 @@ from sqlalchemy import select
 
 from workflow_engine.store import QUEUED, DefinitionVersion, Run, TriggerFire, save_workflow
 from workflow_engine.tests.tools import make_registry, workflow
-from workflow_engine.triggers import DEFERRED, SKIPPED, fire_due_schedules, fire_trigger, triggered_workflows
+from workflow_engine.triggers import (
+    DEFERRED, SKIPPED, fire_due_schedules, fire_trigger, recent_fires, triggered_workflows,
+)
 from workflow_engine.validation import validate_workflow
 
 NOW = datetime(2026, 12, 4, 7, 0, tzinfo=UTC)
@@ -207,3 +209,21 @@ def test_a_stored_schedule_that_no_longer_parses_does_not_stop_the_others(sessio
 
     assert [fire.fire_key for fire in fired] == ["schedule:2026-12-04"]
     assert [run.input for run in runs(session_factory)] == [{"who": "ada"}]
+
+
+def test_recent_fires_lists_a_workflow_s_own_newest_first_and_can_leave_out_those_that_started(session_factory):
+    version = save(session_factory, ON_ARTICLE)
+    other = save(session_factory, ON_ARTICLE, slug="other")
+    for number in (1, 2, 3):
+        fire(session_factory, version, f"article:{number}", {"article_id": number}, max_per_day=1)
+    fire(session_factory, other, "article:1", {"article_id": 1})
+
+    with session_factory() as session:
+        def keys(**options):
+            return [found.fire_key for found in recent_fires(session, "greeting", **options)]
+
+        assert keys() == ["article:3", "article:2", "article:1"]
+        assert keys(started=False) == ["article:3", "article:2"]
+        assert keys(started=True) == ["article:1"]
+        assert keys(limit=1) == ["article:3"]
+        assert recent_fires(session, "nobody") == []

@@ -205,3 +205,13 @@ def fire_due_schedules(
 def run_trigger(session: Session, run_id: int) -> TriggerFire | None:
     """The fire that queued a run, if a trigger queued it."""
     return session.scalars(select(TriggerFire).where(TriggerFire.run_id == run_id)).first()
+
+
+def recent_fires(session: Session, slug: str, *, started: bool | None = None, limit: int = 20) -> list[TriggerFire]:
+    """A workflow's latest fires, newest first: all of them, those that queued a run (`started`), or those that were
+    deferred or skipped and so left no run to look at (`started=False`)."""
+    query = (select(TriggerFire).join(Definition, Definition.id == TriggerFire.definition_id)
+             .where(Definition.kind == "workflow", Definition.slug == slug))
+    if started is not None:
+        query = query.where(TriggerFire.status == QUEUED if started else TriggerFire.status != QUEUED)
+    return list(session.scalars(query.order_by(TriggerFire.id.desc()).limit(limit)))

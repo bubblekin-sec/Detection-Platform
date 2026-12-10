@@ -356,11 +356,19 @@ export interface WorkflowRunSummary {
   article_title?: string | null // when the input names an article that exists (fetched text: render as text)
 }
 
-/** The trigger fire that queued a run: key "article:<id>" or "schedule:<YYYY-MM-DD>". */
+/** The trigger fire that queued a run: key "article:<id>" or "schedule:<YYYY-MM-DD>[T<HH:MM>]". */
 export interface RunTrigger {
   type: string
   key: string
   fired_at: string
+}
+
+/** One firing of a workflow's trigger. Only a `queued` one has a run; the others say why in `detail`. */
+export interface TriggerFire extends RunTrigger {
+  status: 'queued' | 'deferred' | 'skipped'
+  run_id: number | null
+  detail: string | null
+  article_title: string | null // fetched text: render as text
 }
 
 export interface WorkflowRun extends WorkflowRunSummary {
@@ -403,6 +411,12 @@ export const listWorkflowRuns = (workflow: string, articleId?: number) =>
   request<WorkflowRunSummary[]>(
     'GET',
     `/api/workflow-runs?workflow=${encodeURIComponent(workflow)}${articleId === undefined ? '' : `&article_id=${articleId}`}`,
+  )
+/** A workflow's latest trigger fires, newest first; `held` keeps only those that started no run. */
+export const listTriggerFires = (workflow: string, options: { held?: boolean; limit?: number } = {}) =>
+  request<TriggerFire[]>(
+    'GET',
+    `/api/workflows/${encodeURIComponent(workflow)}/trigger-fires?limit=${options.limit ?? 20}${options.held ? '&started=false' : ''}`,
   )
 /** The Runs page's filters: a workflow (none: every one but the library assistant), a status or group of them, an article. */
 export type RunStatusFilter = 'active' | 'attention' | 'finished'

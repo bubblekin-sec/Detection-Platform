@@ -591,14 +591,13 @@ The original goal (coverage from an article, with suggested rules) is complete a
   databases and fails without the lock; `cli fetch` fetches with triggers off when the registry can't be built; the
   fetch summary counts runs queued before a trigger failure; the coverage evaluation queues through
   `queue_checked_run` (re-runs keep their run's pinned versions by design); `"trigger": {}` is still manual.
-- **Deferred:** retrying deferred fires, a trigger per profile, import from files, and
-  showing a workflow's recent fires (only their runs are shown).
+- **Deferred:** retrying deferred fires, a trigger per profile and import from files.
 - **Weekdays and several times a day** (2026-12-09, owner's request; UTC only by the owner's choice). `daily_at` takes
   one time or a list of up to 24, and an optional `days` list (`mon` … `sun`) limits the days; one time and no days is
   stored and fired exactly as before. Several times fire once each (`schedule:<date>T<HH:MM>`), the latest passed only
   after a gap. The canvas has a Times (UTC) field and a box per day with Every day and Weekdays shortcuts; the
   definition page says "Runs on weekdays at 07:00 UTC."; the assistant converts a stated local time to UTC and says
-  so. Deferred: a `timezone` field, and showing deferred fires.
+  so. Deferred: a `timezone` field.
 
 ## After the slices
 
@@ -610,6 +609,11 @@ The original goal (coverage from an article, with suggested rules) is complete a
   version in the development database passes; the two runs (22 and 23) that used the faulty skill version are refused
   for that fault. Saving a skill doesn't check the workflows that
   use it, but queuing a run of one does, before anything is spent.
+
+- **Fires that started no run** (2026-12-10). `GET /api/workflows/{slug}/trigger-fires` (`recent_fires` in
+  `triggers.py`; `started=false` for the deferred and skipped ones). The workflow page's Runs view lists those above its
+  runs, as "Triggered, but not run", with the reason; the Graph view says under the trigger sentence what the live
+  trigger last did (a run, or no run and why). They are still never retried.
 
 ## Keeping the handoff current
 

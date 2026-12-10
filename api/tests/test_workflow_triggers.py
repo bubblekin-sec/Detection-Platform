@@ -17,6 +17,8 @@ from app.profiles.seed import latest_version
 from tests.test_auto_queue import HIGH, LOW, add_article, fetcher, source  # noqa: F401 (fixtures: feed, scored source)
 from tests.test_workflows_api import article, run_worker_once  # noqa: F401
 from workflow_engine.store import Run, TriggerFire
+from workflow_engine.store import latest_version as latest_workflow
+from workflow_engine.triggers import fire_trigger
 
 ON_ARTICLE = {
     "name": "Article on arrival",
@@ -198,3 +200,22 @@ def test_runs_queued_before_a_trigger_failure_are_still_counted(app_client, db_s
     summary = app_client.post(f"/api/sources/{source.id}/fetch").json()
 
     assert summary["workflow_runs"] == len(workflow_runs(db_session)) == 1
+
+
+def test_fires_that_started_no_run_are_listed_with_the_reason(db_client, article, test_settings, db_session,  # noqa: F811
+                                                             migrated_engine):
+    db_client.put("/api/workflows/on-arrival", json=ON_ARTICLE)
+    capped = test_settings.model_copy(update={"workflow_triggered_runs_max_per_day": 1})
+    registry = build_registry(sessionmaker(migrated_engine), capped)
+    version = latest_workflow(db_session, "workflow", "on-arrival")
+    for key in ("article:999999", f"article:{article.id}"):
+        fire_trigger(db_session, version, key, {"article_id": int(key.split(":")[1])}, registry=registry, max_budget=1000,
+                     max_per_day=1, now=datetime.now(UTC))
+
+    every = db_client.get("/api/workflows/on-arrival/trigger-fires").json()
+    [held] = db_client.get("/api/workflows/on-arrival/trigger-fires", params={"started": False}).json()
+
+    assert [(fire["status"], fire["run_id"] is None) for fire in every] == [("deferred", True), ("queued", False)]
+    assert (held["key"], held["article_title"]) == (f"article:{article.id}", article.title)
+    assert held["detail"] == "This workflow's 1 triggered runs for today are used up."
+    assert db_client.get("/api/workflows/nobody/trigger-fires").status_code == 404

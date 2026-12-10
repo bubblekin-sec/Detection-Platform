@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 
 import {
   ApiError,
@@ -40,6 +40,7 @@ import {
 
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
+import { HeldFires, LastFire } from './TriggerFires'
 
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
 
@@ -234,6 +235,11 @@ export function DefinitionPage({
             }}
             onOpenSkill={(skill) => onNavigate(definitionHref('skill', skill))}
             focusPanelRef={focusPanelRef}
+            triggerNote={
+              isLatest && ((definition.document as WorkflowDoc).trigger?.type ?? 'manual') !== 'manual' ? (
+                <LastFire slug={slug} runsHref={viewHref('runs')} onNavigate={onNavigate} />
+              ) : null
+            }
           />
         </div>
       )}
@@ -245,7 +251,12 @@ export function DefinitionPage({
         />
       )}
       {view === 'json' && <JsonView document={definition.document} />}
-      {view === 'runs' && kind === 'workflow' && <RunsView slug={slug} onOpenRun={onOpenRun} />}
+      {view === 'runs' && kind === 'workflow' && (
+        <>
+          <HeldFires slug={slug} onNavigate={onNavigate} />
+          <RunsView slug={slug} onOpenRun={onOpenRun} />
+        </>
+      )}
       {view === 'history' && (
         <HistoryView
           versions={versions}
@@ -267,6 +278,7 @@ function StepPanel({
   agentText,
   onOpenSkill,
   focusPanelRef,
+  triggerNote,
 }: {
   document: WorkflowDoc
   selected: string | null
@@ -275,6 +287,7 @@ function StepPanel({
   agentText: (slug: string) => string | null // what the agent skill may do, when its summary is loaded
   onOpenSkill: (slug: string) => void
   focusPanelRef: RefObject<boolean>
+  triggerNote: ReactNode // what the trigger last did, when this version's trigger is the live one
 }) {
   // A choice made in the panel replaces the panel: put focus on its new heading rather than losing it to the page.
   const panel = useRef<HTMLElement>(null)
@@ -314,6 +327,7 @@ function StepPanel({
         )}
         <p>Token budget: {(document.limits?.token_budget ?? 100000).toLocaleString('en-US')}</p>
         <p>{triggerText(document.trigger)}</p>
+        {triggerNote}
         {skillSlugs.length > 0 && (
           <>
             <h3>Skills</h3>

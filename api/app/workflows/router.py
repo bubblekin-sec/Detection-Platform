@@ -24,7 +24,7 @@ from workflow_engine.store import (
     FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
     TriggerFire, latest_skill, latest_version, queue_rerun, request_cancel, save_skill, save_workflow, step_results,
 )
-from workflow_engine.triggers import NoLongerFits, queue_checked_run
+from workflow_engine.triggers import NoLongerFits, queue_checked_run, recent_fires
 
 router = APIRouter(tags=["workflows"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -84,6 +84,15 @@ class TriggerOut(BaseModel):
     type: str  # new_article or schedule
     key: str
     fired_at: datetime
+
+
+class TriggerFireOut(TriggerOut):
+    """One firing of a workflow's trigger and what came of it. A fire is never repeated, whatever its status."""
+
+    status: str  # queued, deferred (past the workflow's daily cap) or skipped (the run could not start)
+    run_id: int | None  # the run it queued
+    detail: str | None  # why it queued none
+    article_title: str | None = None  # of a new article that still exists (untrusted, fetched text)
 
 
 class StepOut(BaseModel):
@@ -354,6 +363,23 @@ def list_workflow_versions(slug: str, session: SessionDep) -> list[VersionSummar
 @router.get("/api/workflows/{slug}/versions/{version}")
 def get_workflow_version(slug: str, version: int, session: SessionDep) -> DefinitionVersionOut:
     return _version(session, "workflow", slug, version)
+
+
+@router.get("/api/workflows/{slug}/trigger-fires")
+def list_trigger_fires(
+    slug: str, session: SessionDep, started: bool | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> list[TriggerFireOut]:
+    """The workflow's latest trigger fires, newest first. `started=false` lists only those that queued no run, which
+    nothing else shows; they are not tried again."""
+    if latest_version(session, "workflow", slug) is None:
+        raise _not_found(f"Workflow '{slug}'")
+    fires = recent_fires(session, slug, started=started, limit=limit)
+    articles = {fire.id: int(number) for fire in fires
+                if fire.trigger_type == "new_article" and (number := fire.fire_key.partition(":")[2]).isdecimal()}
+    titles = _article_titles(session, list(articles.values()))
+    return [TriggerFireOut(type=fire.trigger_type, key=fire.fire_key, fired_at=fire.fired_at, status=fire.status,
+                           run_id=fire.run_id, detail=fire.detail, article_title=titles.get(articles.get(fire.id)))
+            for fire in fires]
 
 
 @router.put("/api/workflows/{slug}", status_code=201, responses=SAVE_RESPONSES)

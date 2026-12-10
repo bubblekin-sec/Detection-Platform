@@ -219,6 +219,37 @@ describe('Workflow page', () => {
     expect(within(screen.getByRole('link', { name: '#8' }).closest('tr')!).queryByText(/Queued by/)).not.toBeInTheDocument()
   })
 
+  it('lists the times a trigger started no run, with the reason, and says what it last did', async () => {
+    const triggered = { ...coverage, trigger: { type: 'new_article', input: 'article_id' } }
+    const held = {
+      type: 'new_article', key: 'article:12', fired_at: '2026-12-04T06:30:00Z', status: 'deferred', run_id: null,
+      detail: "This workflow's 10 triggered runs for today are used up.", article_title: 'ClickFix returns',
+    }
+    const started = { ...held, key: 'article:11', status: 'queued', run_id: 9, detail: null }
+    const latest = vi.fn(() => ({ status: 200, body: [held] }))
+    routes({
+      'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4, triggered) }),
+      'GET /api/workflows/article-coverage/trigger-fires?limit=1': latest,
+      'GET /api/workflows/article-coverage/trigger-fires?limit=20&started=false': () => ({ status: 200, body: [held] }),
+      'GET /api/workflow-runs?workflow=article-coverage': () => ({ status: 200, body: [] }),
+    })
+    const user = userEvent.setup()
+    const page = open('/library/workflows/article-coverage')
+
+    expect(await screen.findByText(/but started no run/)).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: 'see why' }))
+
+    const row = (await screen.findByRole('link', { name: 'New article #12' })).closest('tr')!
+    expect(row).toHaveTextContent('ClickFix returns')
+    expect(row).toHaveTextContent("This workflow's 10 triggered runs for today are used up.")
+    expect(screen.getByText('No runs of this workflow yet.')).toBeInTheDocument()
+
+    page.unmount()
+    latest.mockReturnValue({ status: 200, body: [started as unknown as typeof held] })
+    open('/library/workflows/article-coverage')
+    expect(await screen.findByRole('link', { name: 'run #9' })).toHaveAttribute('href', '/workflow-runs/9')
+  })
+
   it('says when a version does not exist', async () => {
     routes({
       'GET /api/workflows/article-coverage/versions/9': () => ({

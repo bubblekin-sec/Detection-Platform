@@ -72,7 +72,7 @@ fails if any other import appears, including one from the host application.
 | `quotes.py` | `FoldedText`: case-insensitive, whitespace-collapsed quote finding with UTF-16 offsets |
 | `store.py` | The six `wf_` tables (own `EngineBase` metadata) and their statements |
 | `assistant_tools.py` | The assistant tool set: `ASSISTANT_TOOLS`, `AssistantContext`, `assistant_tool_specs`, `register_assistant_tools` |
-| `triggers.py` | `queue_checked_run` (every new run; re-runs keep their run's pinned versions), `fire_trigger`, `fire_due_schedules`, `triggered_workflows`, `run_trigger` |
+| `triggers.py` | `queue_checked_run` (every new run; re-runs keep their run's pinned versions), `fire_trigger`, `fire_due_schedules`, `triggered_workflows`, `run_trigger`, `recent_fires` |
 | `export.py` | `export_definitions`: the library's latest versions as JSON files with a manifest, for git |
 | `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
@@ -170,6 +170,9 @@ fails if any other import appears, including one from the host application.
    - Runs a trigger queued have `started_by` `"trigger"`; `triggers.run_trigger(session, run_id)` returns the
      `wf_trigger_fires` row (type, key such as `article:12` or `schedule:2026-12-04`), which the source repository
      returns as each run's `trigger`.
+   - `GET /api/workflows/{slug}/trigger-fires?started=false`: `triggers.recent_fires(session, slug, started=...,
+     limit=...)`, the fires that queued no run (deferred, skipped) with their `detail`. Nothing else shows them, so
+     without it a held trigger looks like one that never fired.
    - `GET /api/workflow-runs?workflow=<slug>`: the newest runs of one workflow, for a run list. The source repository
      also filters on one run input field (`article_id`) in Python, because JSON columns are never queried by path.
    - `POST /api/workflows/{slug}/validate`: the same `validate_workflow` call as saving, without saving (200 with no

@@ -189,19 +189,22 @@ export function triggerText(trigger: TriggerDoc | undefined): string {
   return 'Runs only when someone starts it.'
 }
 
-/**
- * What queued a run, from its trigger fire ("article:12", "schedule:2026-12-04", "schedule:2026-12-04T09:00" for a
- * schedule with several times); null for a run someone started.
- */
-export function queuedBy(trigger: { type: string; key: string } | null | undefined): { text: string; articleId: number | null } | null {
-  if (!trigger) return null
+/** What a trigger fired for: "article:12", "schedule:2026-12-04", or "schedule:2026-12-04T09:00" with several times. */
+export function firedFor(trigger: { type: string; key: string }): { text: string; articleId: number | null } {
   const value = trigger.key.slice(trigger.key.indexOf(':') + 1) // only the first colon: a time has its own
-  if (trigger.type === 'new_article') return { text: `Queued by new article #${value}`, articleId: Number(value) || null }
+  if (trigger.type === 'new_article') return { text: `new article #${value}`, articleId: Number(value) || null }
   if (trigger.type === 'schedule') {
     const [date, time] = value.split('T')
-    return { text: `Queued by the schedule (${time ? `${date} ${time} UTC` : date})`, articleId: null }
+    return { text: `the schedule (${time ? `${date} ${time} UTC` : date})`, articleId: null }
   }
-  return { text: `Queued by ${trigger.type}`, articleId: null }
+  return { text: trigger.type, articleId: null }
+}
+
+/** What queued a run, from its trigger fire; null for a run someone started. */
+export function queuedBy(trigger: { type: string; key: string } | null | undefined): { text: string; articleId: number | null } | null {
+  if (!trigger) return null
+  const { text, articleId } = firedFor(trigger)
+  return { text: `Queued by ${text}`, articleId }
 }
 
 /** Every step in document order, each for_each followed by its sub-steps. */
