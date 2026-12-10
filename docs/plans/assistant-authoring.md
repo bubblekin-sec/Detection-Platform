@@ -322,8 +322,9 @@ Definitions for the report, agreed with decision 10:
   extract → verify → pick (limit 20) → enrich (for_each of lookups) → briefing), saved through the API and exported;
   the plain `soc-briefing-iocs` is unchanged and still proposable.
 - **Open:** everything about the real service (attribute names, error bodies, quota reset, the GUI link) is checked
-  only against the fake; see the handoff's "Not built yet". Checking a for_each's output against the next skill's
-  input schema when a workflow is saved would have caught run 23's failure; not built.
+  only against the fake; see the handoff's "Not built yet". Saving now
+  checks a step's output against the next input down to its fields, which refuses the version run 23 failed on (see
+  the workflow builder plan, "After the slices").
 
 ## Increment 9 notes
 

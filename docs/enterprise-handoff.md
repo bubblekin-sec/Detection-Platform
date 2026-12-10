@@ -235,6 +235,11 @@ exactly as before, with the same fire key; one with several times fires once per
 No table changes. `Caps.max_triggered_runs_per_day` (new, optional) refuses a schedule with more times than the
 per-workflow daily cap. Times are UTC only: a `timezone` field can be added later without breaking documents.
 
+Validation change (2026-12-10): saving a workflow compares each step's input with what feeds it down to the fields of
+objects in lists, not only its outer type (`_misfits` in `validation.py`). The format is unchanged, but a saved workflow
+whose nested fields never fitted is now refused when it is saved again or a run of it is queued; triggered runs are
+skipped with the reason.
+
 ### What to copy and what to rewrite
 
 | Path | Action |

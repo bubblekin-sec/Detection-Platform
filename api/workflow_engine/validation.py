@@ -315,11 +315,14 @@ def _check_for_each(
         inner.earlier.setdefault(sub.id, sub_schema)
         # An item that failed has no output for the sub-steps it didn't finish.
         outputs[sub.id] = _nullable(_inline(sub_schema, sub_schema)) if sub_schema is not None else {}
-    return errors, for_each_output_schema(item_schema, outputs)
+    return errors, for_each_output_schema(item_schema, outputs, traces=any(sub.type == "agent" for sub in step.steps))
 
 
-def for_each_output_schema(item_schema: dict[str, Any], outputs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """The JSON Schema of a for_each step's output (see definitions.py)."""
+def for_each_output_schema(
+    item_schema: dict[str, Any], outputs: dict[str, dict[str, Any]], traces: bool = False
+) -> dict[str, Any]:
+    """The JSON Schema of a for_each step's output (see definitions.py). `traces`: it has an agent sub-step, so its
+    items carry {sub-step id: trace} (see agent.py)."""
     return {"type": "object", "required": ["items", "succeeded", "failed"], "properties": {
         "items": {"type": "array", "items": {"type": "object", "required": ["index", "item", "status", "error", "outputs"],
                                              "properties": {
@@ -328,8 +331,7 @@ def for_each_output_schema(item_schema: dict[str, Any], outputs: dict[str, dict[
             "status": {"type": "string", "enum": ["succeeded", "failed"]},
             "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "outputs": {"type": "object", "properties": outputs},
-            # Only when the item ran an agent sub-step: {sub-step id: trace} (see agent.py).
-            "traces": {"type": "object"},
+            **({"traces": {"type": "object"}} if traces else {}),
         }}},
         "succeeded": {"type": "integer"},
         "failed": {"type": "integer"},
@@ -354,10 +356,112 @@ def _check_step_input(where: str, given: dict[str, Any], target: str, schema: di
         if problem:
             errors.append(f"{field}: {problem}")
             continue
-        expected = _types(properties[name], schema)
-        if source is not None and expected is not None and not _fits(source, expected):
-            errors.append(f"{field}: expected {_describe(expected)}, got {_describe(source)}")
+        node, root = _source_shape(value, source, scope)
+        problems = _misfits(node, root, properties[name], schema, target)
+        if problems:
+            more = f"; and {len(problems) - MAX_MISFITS} more" if len(problems) > MAX_MISFITS else ""
+            errors.append(f"{field}: {'; '.join(problems[:MAX_MISFITS])}{more}")
     return errors
+
+
+MAX_MISFITS = 5  # problems listed for one input; a wrongly declared list of objects can differ in every field
+
+
+def _source_shape(value: Any, kinds: set[str] | None, scope: _Scope) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The schema of what `value` produces and the root its $refs resolve against; only its types (`kinds`, from
+    _source_types) when that is all that is known."""
+    reference = references.parse(value)
+    if reference is None:
+        return _literal_schema(references.literal(value)), {}
+    if reference.root != "input":
+        node, root, _ = _source_node(reference, scope)
+        if node is not None:
+            return node, root
+    return ({"type": sorted(kinds)} if kinds is not None else {}), {}
+
+
+def _literal_schema(value: Any) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": _json_type(value)}
+    if isinstance(value, dict):
+        schema |= {"properties": {name: _literal_schema(item) for name, item in value.items()},
+                   "additionalProperties": False}
+    elif isinstance(value, list) and value:
+        schema["items"] = {"anyOf": [_literal_schema(item) for item in value]}
+    elif isinstance(value, str):
+        schema["enum"] = [value]
+    return schema
+
+
+def _misfits(source: dict[str, Any], source_root: dict[str, Any], target: dict[str, Any], target_root: dict[str, Any],
+             taker: str, at: str = "", depth: int = 0) -> list[str]:
+    """Why a value of the `source` schema would be refused where `target` is expected, down to the fields of the objects
+    in a list; [] when it fits, or when it can't be told before the run. `taker` names the tool or skill; `at` is where
+    in the value, e.g. "[].item.url" (a field of each entry in a list).
+
+    Every declared field of a source counts as present: outputs are stored with their defaults. A null that may occur
+    is a problem unless the target takes null, as for a whole input. Bounds and patterns are left to the run."""
+    if depth > 20:
+        return []  # recursive models on both sides
+    source, target = _deref(source, source_root), _deref(target, target_root)
+    prefix = f"at {at}: " if at else ""
+    given, expected = _types(source, source_root), _types(target, target_root)
+    if given is not None and expected is not None and not _fits(given, expected):
+        return [f"{prefix}expected {_describe(expected)}, got {_describe(given)}"]
+    takers = _shapes(target, target_root)
+    problems: list[str] = []
+    for shape in _shapes(source, source_root):
+        kinds = _types(shape, source_root)
+        if kinds is None:
+            continue
+        found = []
+        for candidate in takers:
+            accepts = _types(candidate, target_root)
+            if accepts is None or accepts & kinds - {"null"} or ("integer" in kinds and "number" in accepts):
+                found.append(_shape_misfits(shape, source_root, candidate, target_root, taker, at, depth))
+        if found and all(found):  # none of the shapes the target takes fits
+            problems += [problem for problem in min(found, key=len) if problem not in problems]
+    return problems
+
+
+def _shape_misfits(source: dict[str, Any], source_root: dict[str, Any], target: dict[str, Any],
+                   target_root: dict[str, Any], taker: str, at: str, depth: int) -> list[str]:
+    """_misfits for one shape on each side."""
+    prefix = f"at {at}: " if at else ""
+    if "items" in source and "items" in target:
+        return _misfits(source["items"], source_root, target["items"], target_root, taker, f"{at}[]", depth + 1)
+    if "enum" in source and "enum" in target and not any(value in target["enum"] for value in source["enum"]):
+        return [f"{prefix}expected one of {_listed(target['enum'])}, got {_listed(source['enum'])}"]
+    if "properties" not in source and source.get("additionalProperties") is not False:
+        return []  # free-form: its fields are known only in the run
+    fields, accepted = source.get("properties", {}), target.get("properties", {})
+    others = target.get("additionalProperties", True)  # False, True, or a schema for fields the target doesn't name
+    problems = []
+    unknown = [name for name in fields if name not in accepted] if others is False else []
+    if unknown:
+        takes = f"it takes {_listed(accepted)}" if accepted else "its schema declares no fields for this object"
+        problems.append(f"{prefix}{taker} doesn't accept {_listed(unknown)} ({takes})")
+    missing = [name for name in target.get("required", []) if name not in fields]
+    if missing and not source.get("additionalProperties"):
+        problems.append(f"{prefix}{taker} requires {_listed(missing)}")
+    for name, field in fields.items():
+        inner = accepted.get(name, others if isinstance(others, dict) else None)
+        if inner is not None:
+            where = f"{at}.{name}" if at else name
+            problems += _misfits(field, source_root, inner, target_root, taker, where, depth + 1)
+    return problems
+
+
+def _shapes(node: dict[str, Any], root: dict[str, Any]) -> list[dict[str, Any]]:
+    """The non-null alternatives of a schema: itself, or the members of its anyOf/oneOf."""
+    node = _deref(node, root)
+    for key in ("anyOf", "oneOf"):
+        if key in node:
+            return [shape for member in node[key] for shape in _shapes(member, root)]
+    return [] if node.get("type") == "null" else [node]
+
+
+def _listed(names: Any) -> str:
+    return ", ".join(f"'{name}'" for name in names)
 
 
 def _check_reference(field: str, value: str, scope: _Scope) -> list[str]:

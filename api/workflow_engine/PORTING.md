@@ -39,6 +39,14 @@ Two kinds of control flow, both in format version 1:
 
 Step ids are unique across the whole workflow, sub-steps included.
 
+Validation compares what a reference or a written value produces with what the input takes, down to the fields of
+objects in lists: a wrong type, a field the target doesn't accept (a skill's objects take only the fields its schema
+declares, so `{"type": "object"}` alone takes none), a required field that is missing, a fixed value outside the
+target's `enum`, and a value that may be null where null isn't taken. The message says where in the value (`at
+[].item.url: ...`). Free-form objects, values of several possible shapes, bounds and patterns are left to the run.
+`queue_checked_run` validates again against the skills' latest versions, so a run of a version that no longer fits is
+refused (`NoLongerFits`) before it spends anything, and a trigger's fire is `skipped` with the reason. `for_each` outputs list `traces` only when the loop has an agent sub-step.
+
 A workflow's `trigger` says what starts it besides a person: `{"type": "manual"}` (the default), `{"type":
 "new_article", "input": "<integer input>"}` (a run per new article, with its id in that input; no other input may be
 required), or `{"type": "schedule", "daily_at": "HH:MM" or ["HH:MM", ...], "days": ["mon", ...], "input": {...}}` (at

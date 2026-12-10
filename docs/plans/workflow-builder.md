@@ -600,6 +600,17 @@ The original goal (coverage from an article, with suggested rules) is complete a
   definition page says "Runs on weekdays at 07:00 UTC."; the assistant converts a stated local time to UTC and says
   so. Deferred: a `timezone` field, and showing deferred fires.
 
+## After the slices
+
+- **Nested input checks** (2026-12-10). Run 23 failed at its last step, after spending tokens on the others, because a
+  skill declared a list of bare objects and validation compared outer types only. `_misfits` (`validation.py`) now
+  compares the two schemas down to the fields of objects in lists, for references and for values written in the
+  document, with the rule whole inputs already had: a null that may occur needs an input that takes null. What can't be
+  known before the run (free-form objects, several possible shapes, bounds, patterns) is left to it. Every saved
+  version in the development database passes; the two runs (22 and 23) that used the faulty skill version are refused
+  for that fault. Saving a skill doesn't check the workflows that
+  use it, but queuing a run of one does, before anything is spent.
+
 ## Keeping the handoff current
 
 The enterprise receives this feature by cloning the repository, so the repository must explain itself to an agent that

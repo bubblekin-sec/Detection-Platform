@@ -1,9 +1,12 @@
+from typing import Any
+
 import pytest
 from pydantic import BaseModel
 
+from workflow_engine.definitions import SkillDefinition
 from workflow_engine.registry import Tool
 from workflow_engine.validation import Caps, Invalid, validate_run_input, validate_workflow
-from workflow_engine.tests.tools import Nothing, make_registry, workflow
+from workflow_engine.tests.tools import AGENT_SKILL, Nothing, make_registry, workflow
 
 GREET = {"id": "greet", "type": "tool", "tool": "greet", "input": {"name": "$input.who"}}
 COUNT = {"id": "count", "type": "tool", "tool": "count_words", "input": {"text": "$steps.greet.output.text"}}
@@ -245,3 +248,113 @@ def test_every_seeded_workflow_still_stores_its_document_unchanged():
         stored = WorkflowDefinition.model_validate(json.loads(path.read_text(encoding="utf-8"))).document()
         assert stored["trigger"] == {"type": "manual"}
         assert WorkflowDefinition.model_validate(stored).document() == stored
+
+
+class Indicator(BaseModel):
+    type: str
+    value: str
+    note: str | None = None
+
+
+class Indicators(BaseModel):
+    found: list[Indicator] = []
+    extra: dict[str, Any] = {}
+
+
+LOOP = {"id": "each", "type": "for_each", "items": "$steps.find.output.found", "steps": [
+    {"id": "shout", "type": "tool", "tool": "shout", "input": {"name": "$item.value"}}]}
+
+
+def schema(required=(), **properties) -> dict:
+    return {"type": "object", "properties": properties, "required": list(required)}
+
+
+TEXT = {"type": "string"}
+EACH_ITEM = schema(
+    ["index", "item", "status"], index={"type": "integer"}, item=schema(["type", "value"], type=TEXT, value=TEXT, note=TEXT),
+    status={"type": "string", "enum": ["succeeded", "failed"]}, error=TEXT, outputs=schema(shout=schema(["text"], text=TEXT)))
+
+
+def reading(entry: dict, value="$steps.each.output.items", steps=(LOOP,)) -> list[str]:
+    """Problems with a workflow whose last step gives `value` to a skill that takes a list of `entry`."""
+    skills = {"report": {
+        "slug": "report", "name": "Report", "instructions": "Report.", "model_tier": "fast",
+        "limits": {"max_output_tokens": 100}, "output_schema": schema(["text"], text=TEXT),
+        "input_schema": schema(["rows"], rows={"type": "array", "items": entry}),
+    }, "loud-greeter": AGENT_SKILL}
+    registry = make_registry()
+    registry.register(Tool("find", "", Nothing, Indicators, lambda given, context: Indicators()))
+    document = workflow({"id": "find", "type": "tool", "tool": "find"}, *steps,
+                        {"id": "report", "type": "skill", "skill": "report", "input": {"rows": value}}, inputs=[])
+    try:
+        validate_workflow(document, registry, skills=lambda slug: SkillDefinition.model_validate(skills[slug]))
+    except Invalid as invalid:
+        return invalid.errors
+    return []
+
+
+def test_a_loops_results_fit_a_skill_that_declares_their_fields():
+    assert reading(EACH_ITEM) == []
+
+
+def test_a_loops_results_do_not_fit_a_skill_that_leaves_an_object_undeclared():
+    entry = EACH_ITEM | {"properties": EACH_ITEM["properties"] | {"outputs": schema(shout={"type": "object"})}}
+
+    assert reading(entry) == [
+        "steps.2.input.rows: at [].outputs.shout: skill 'report' doesn't accept 'text' (its schema declares no fields "
+        "for this object)"]
+
+
+def test_every_nested_difference_is_named_where_it_is():
+    entry = schema(["type", "value", "source"], type={"type": "integer"}, value=TEXT, source=TEXT)
+
+    assert reading(entry, "$steps.find.output.found", steps=()) == [
+        "steps.1.input.rows: at []: skill 'report' doesn't accept 'note' (it takes 'type', 'value', 'source'); "
+        "at []: skill 'report' requires 'source'; at [].type: expected integer, got string"]
+
+
+def test_a_nested_value_that_may_be_null_needs_a_field_that_takes_null():
+    entry = schema(["type", "value", "note"], type=TEXT, value=TEXT, note=TEXT)
+
+    assert reading(entry, "$steps.find.output.found", steps=()) == [
+        "steps.1.input.rows: at [].note: expected string, got null or string"]
+
+
+def test_a_written_value_is_checked_to_its_fields():
+    entry = schema(["kind"], kind={"type": "string", "enum": ["ip", "domain"]}, size={"type": "number"})
+
+    assert reading(entry, [{"kind": "ip", "size": 3}, {"kind": "domain"}], steps=()) == []
+    assert reading(entry, [], steps=()) == []
+    assert reading(entry, [{"kind": "ip"}, {"kind": "hash"}, {}], steps=()) == [
+        "steps.1.input.rows: at [].kind: expected one of 'ip', 'domain', got 'hash'; at []: skill 'report' requires 'kind'"]
+
+
+def test_an_agents_traces_are_part_of_a_loops_results_only_when_it_has_an_agent():
+    agent = LOOP | {"steps": [{"id": "shout", "type": "agent", "skill": "loud-greeter", "input": {"who": "$item.value"}}]}
+    entry = EACH_ITEM | {"properties": EACH_ITEM["properties"] | {"outputs": schema(shout=schema(greeting=TEXT))}}
+
+    [error] = reading(entry, steps=(agent,))
+
+    assert error.startswith("steps.2.input.rows: at []: skill 'report' doesn't accept 'traces' (it takes")
+
+
+def test_fields_known_only_in_the_run_are_left_to_it():
+    registry = make_registry()
+
+    class Holder(BaseModel):
+        given: Indicator
+
+    class Choice(BaseModel):
+        given: Indicator | Nothing | list[str]
+
+    registry.register(Tool("find", "", Nothing, Indicators, lambda given, context: Indicators()))
+    registry.register(Tool("hold", "", Holder, Nothing, lambda given, context: Nothing()))
+    registry.register(Tool("choose", "", Choice, Nothing, lambda given, context: Nothing()))
+
+    validate_workflow(workflow(
+        {"id": "find", "type": "tool", "tool": "find"},
+        {"id": "a", "type": "tool", "tool": "hold", "input": {"given": "$steps.find.output.extra"}},
+        {"id": "b", "type": "tool", "tool": "hold", "input": {"given": "$input.anything"}},
+        {"id": "c", "type": "tool", "tool": "choose", "input": {"given": {"other": 1}}},  # fits one of the shapes
+        inputs=[{"name": "anything", "type": "object"}],
+    ), registry)
