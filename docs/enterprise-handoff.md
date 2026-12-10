@@ -11,7 +11,7 @@ lists the inputs they need to supply.
 | --- | --- | --- |
 | ui | `ui/Dockerfile` (nginx, port 8080) | External ingress. `API_UPSTREAM=https://<api-app>.internal.<environment domain>`. Probes on `/healthz`. |
 | api | `api/Dockerfile` (uvicorn, port 8000) | Internal ingress. Liveness `/api/health`, readiness `/api/ready`. No model key. |
-| worker | same image, `python -m app.worker` | No ingress, min replicas 1 (more are safe). Holds the model key. Without a running worker, queued runs wait (the article page says so). |
+| worker | same image, `python -m app.worker` | No ingress, min replicas 1 (more are safe). Waits out a database restart or failover of up to 5 minutes, then exits 1 to be restarted. Holds the model key. Without a running worker, queued runs wait (the article page says so). |
 | migrate | same image, `alembic upgrade head && python -m app.cli seed-sources && python -m app.cli seed-profiles` | A Container Apps Job run by the deploy pipeline before a new api or worker revision. |
 | sync-rules | same image, `python -m app.cli sync-rules --dir <rules checkout>` | A pipeline job (or Container Apps Job) with database access and a checkout of the rules repository. It writes files; committing them is the pipeline's step. |
 | export-workflows | same image, `python -m app.cli export-workflows --dir <checkout>` | Optional, like sync-rules: writes the workflow library as JSON files; committing is the pipeline's step. |

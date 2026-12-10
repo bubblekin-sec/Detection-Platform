@@ -14,7 +14,7 @@ import threading
 import time
 
 from pydantic import ValidationError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app.config import Settings
 from app.db import make_engine, make_session_factory
@@ -29,6 +29,11 @@ from app.workflows.triggers import fire_schedules
 from workflow_engine import claim_and_run_next
 
 log = logging.getLogger("app.worker")
+
+# How long the worker keeps trying when the database goes away (a restart, a failover) before it exits for whatever
+# runs it to notice and restart it.
+OUTAGE_SECONDS = 300
+MAX_RETRY_SECONDS = 15
 
 
 def _raise_interrupt(signum, frame) -> None:
@@ -67,28 +72,46 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = make_engine(settings)
     session_factory = make_session_factory(engine)
-    worker_id = f"{socket.gethostname()}:{os.getpid()}"
-    _best_effort(lambda session: register(session, worker_id, llm.provider), session_factory, "register the worker")
+    identity = _Identity()
+    _best_effort(lambda session: register(session, identity.id, llm.provider), session_factory, "register the worker")
     # Beat from a thread: the loop below can spend minutes inside one model call.
     stop = threading.Event()
-    beating = threading.Thread(target=_beat_until, args=(stop, session_factory, worker_id, llm.provider), daemon=True)
+    beating = threading.Thread(target=_beat_until, args=(stop, session_factory, identity, llm.provider), daemon=True)
     beating.start()
     registry = build_registry(session_factory, settings, hunting=hunting, lookups=lookups)
     workflow_runner = runner_settings(settings, session_factory)
     workflow_model = LLMModelClient(llm, settings)
     log.info("Worker started (provider=%s, relevance=%s, hunting=%s, lookups=%s)", llm.provider,
              settings.relevance_model, ",".join(sorted(hunting)) or "off", ",".join(sorted(lookups)) or "off")
+    reached = False  # the database, at least once: one that never answers is a wrong setting, not an outage
+    lost_at: float | None = None
+    failures = 0
     try:
         while True:
-            # Scheduled workflows first, so a run that falls due is claimed in the same pass.
-            _fire_schedules(session_factory, registry, settings)
-            # One of each per pass, so a backlog of pipeline runs never starves workflow runs (or the reverse).
-            run_id = process_next_run(session_factory, llm, settings, worker_id=worker_id)
-            if run_id is not None:
-                log.info("Run %s processed", run_id)
-            workflow_run_id = claim_and_run_next(
-                session_factory, registry, runner_id=worker_id, model=workflow_model, settings=workflow_runner
-            )
+            try:
+                if lost_at is not None:
+                    _go_on(session_factory, identity, llm.provider)
+                # Scheduled workflows first, so a run that falls due is claimed in the same pass.
+                _fire_schedules(session_factory, registry, settings)
+                # One of each per pass, so a backlog of pipeline runs never starves workflow runs (or the reverse).
+                run_id = process_next_run(session_factory, llm, settings, worker_id=identity.id)
+                if run_id is not None:
+                    log.info("Run %s processed", run_id)
+                workflow_run_id = claim_and_run_next(
+                    session_factory, registry, runner_id=identity.id, model=workflow_model, settings=workflow_runner
+                )
+            except (OperationalError, InterfaceError) as error:
+                now = time.monotonic()
+                lost_at = now if lost_at is None else lost_at
+                if args.once or not reached or now - lost_at > OUTAGE_SECONDS:
+                    raise
+                failures += 1
+                wait = min(MAX_RETRY_SECONDS, 2 ** min(failures - 1, 10))
+                log.warning("The database could not be used (%s); trying again in %s s", type(error.orig).__name__, wait)
+                engine.dispose()
+                time.sleep(wait)
+                continue
+            reached, lost_at, failures = True, None, 0
             if workflow_run_id is not None:
                 log.info("Workflow run %s processed", workflow_run_id)
             if run_id is not None or workflow_run_id is not None:
@@ -102,11 +125,38 @@ def main(argv: list[str] | None = None) -> int:
         stop.set()
         beating.join(timeout=5)
         try:  # the database may be why we're stopping; the row then just ages out
-            _best_effort(lambda session: forget(session, worker_id), session_factory, "remove the worker heartbeat")
+            _best_effort(lambda session: forget(session, identity.id), session_factory, "remove the worker heartbeat")
         except KeyboardInterrupt:  # a second Ctrl+C or SIGTERM while cleaning up
             pass
         engine.dispose()
     return 0
+
+
+class _Identity:
+    """The name this worker claims runs and beats under: host:pid, then host:pid:2 and so on after each outage."""
+
+    def __init__(self) -> None:
+        self.generation = 1
+        self.id = f"{socket.gethostname()}:{os.getpid()}"
+
+    def following(self) -> str:
+        return f"{socket.gethostname()}:{os.getpid()}:{self.generation + 1}"
+
+    def become(self, worker_id: str) -> None:
+        self.generation += 1
+        self.id = worker_id
+
+
+def _go_on(session_factory, identity: _Identity, provider: str) -> None:
+    """After an outage, before claiming anything: a run it cut off still names the worker that claimed it, so go on under
+    a new name and drop the old one. That run is then failed like any stopped worker's, instead of looking alive. Raises
+    while the database is still away."""
+    with session_factory() as session:
+        new = identity.following()
+        register(session, new, provider)
+        forget(session, identity.id)
+    identity.become(new)  # only now: until both are done, the old name is still the one to drop
+    log.info("The database is back; going on as %s", identity.id)
 
 
 def _fire_schedules(session_factory, registry, settings: Settings) -> None:
@@ -122,9 +172,9 @@ def _fire_schedules(session_factory, registry, settings: Settings) -> None:
         log.info("Scheduled workflows queued %s run(s)", queued)
 
 
-def _beat_until(stop: threading.Event, session_factory, worker_id: str, provider: str) -> None:
+def _beat_until(stop: threading.Event, session_factory, identity: _Identity, provider: str) -> None:
     while not stop.wait(BEAT_INTERVAL.total_seconds()):
-        _best_effort(lambda session: beat(session, worker_id, provider), session_factory, "record the worker heartbeat")
+        _best_effort(lambda session: beat(session, identity.id, provider), session_factory, "record the worker heartbeat")
 
 
 def _best_effort(action, session_factory, what: str) -> None:

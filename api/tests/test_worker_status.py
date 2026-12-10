@@ -3,17 +3,20 @@
 import threading
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
 from app.main import create_app
 from app.models import Article, DetectionRule, PipelineRun, Source, WorkerHeartbeat
 from app.pipeline.run import process_next_run
-from app.pipeline.workers import ORPHANED, beat, forget, register
+from app.pipeline.workers import ORPHANED, beat, fail_orphaned_runs, forget, register
 from app.profiles.seed import seed_profiles
 from app.rules.duplicates import mark_duplicates
 from tests.fakes import ScriptedLLM
@@ -149,6 +152,78 @@ def test_the_worker_registers_beats_and_removes_its_row(monkeypatch, test_settin
     assert len(seen) == 1 and seen[0][1] == "offline" and seen[0][0].endswith(f":{__import__('os').getpid()}")
     with sessionmaker(migrated_engine)() as session:
         assert session.scalars(select(WorkerHeartbeat)).all() == []
+
+
+def outage() -> OperationalError:
+    return OperationalError("SELECT 1", {}, psycopg.OperationalError("the database system is shutting down"))
+
+
+@pytest.fixture
+def worker_loop(monkeypatch, test_settings):
+    """The worker, and its waits: recorded, and moving its clock on, instead of slept."""
+    from app import worker
+
+    monkeypatch.setenv("DATABASE_URL", test_settings.database_url)
+    monkeypatch.setenv("LLM_PROVIDER", "offline")
+    monkeypatch.chdir("tests")  # no api/.env here
+    waits = []
+    monkeypatch.setattr(worker, "time", SimpleNamespace(sleep=waits.append, monotonic=lambda: float(sum(waits))))
+    return worker, waits
+
+
+def test_a_worker_outlives_a_database_outage_and_lets_go_of_the_run_it_cut_off(worker_loop, monkeypatch, api, article,
+                                                                              db_session):
+    worker, waits = worker_loop
+    run = queue(api, article)
+    names = []
+
+    def passes(session_factory, llm, settings, *, worker_id):
+        names.append(worker_id)
+        with session_factory() as session:
+            assert session.get(WorkerHeartbeat, worker_id)  # registered before it claims anything
+            if len(names) == 2:  # a run is claimed, then the database goes away under it, twice
+                start(session, run["id"], worker_id)
+            if len(names) in (2, 3):
+                raise outage()
+        if len(names) == 4:
+            raise KeyboardInterrupt
+        return None
+
+    monkeypatch.setattr(worker, "process_next_run", passes)
+    registering = iter([None, outage()])  # the worker's start, then a database still away at the first try to go on
+
+    def flaky(session, worker_id, provider):
+        if (problem := next(registering, None)) is not None:
+            raise problem
+        register(session, worker_id, provider)
+
+    monkeypatch.setattr(worker, "register", flaky)
+
+    assert worker.main([]) == 0
+
+    first = names[0]
+    assert names == [first, first, f"{first}:2", f"{first}:3"]
+    assert waits == [worker.Settings().worker_poll_seconds, 1, 2, 4]
+    assert fail_orphaned_runs(db_session) == 1  # at once: its worker's name is gone
+    assert db_session.scalars(select(WorkerHeartbeat)).all() == []
+
+
+def test_a_worker_gives_up_on_a_database_that_never_answered_or_stays_away(worker_loop, monkeypatch):
+    worker, waits = worker_loop
+
+    def away(*args, **kwargs):
+        raise outage()
+
+    monkeypatch.setattr(worker, "process_next_run", away)
+    with pytest.raises(OperationalError):
+        worker.main([])
+    assert waits == []
+
+    monkeypatch.setattr(worker, "process_next_run", lambda *args, **kwargs: None if not waits else away())
+    with pytest.raises(OperationalError):
+        worker.main([])
+    assert waits[1:6] == [1, 2, 4, 8, 15]
+    assert worker.OUTAGE_SECONDS < sum(waits[1:]) <= worker.OUTAGE_SECONDS + worker.MAX_RETRY_SECONDS
 
 
 def test_two_workers_saving_rules_at_once_take_turns_so_the_second_sees_the_first(article, db_session, migrated_engine):
