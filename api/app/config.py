@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     workflow_catalog_path: Path = Path(__file__).parent / "workflows" / "data" / "synthetic-catalog.json"
     # The library assistant (the seeded `assistant` workflow, run by a worker): at most this many messages a day, each
     # bounded by that workflow's token budget. 0 turns it off.
-    assistant_max_messages_per_day: int = Field(default=20, ge=0)
+    assistant_max_messages_per_day: int = Field(default=60, ge=0)
     # Data queries (app/workflows/data_queries.py): the most rows one returns, and how long its statement may run.
     data_query_max_rows: int = Field(default=200, ge=1, le=10_000)
     data_query_timeout_seconds: float = Field(default=5, gt=0, le=60)

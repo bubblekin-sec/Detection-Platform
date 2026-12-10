@@ -55,6 +55,7 @@ function open(drafts: Draft[] = [draft()], slug: string | null = 'brief', extra:
     'GET /api/workflows/brief/versions': () => ({ status: 200, body: [{ version: 3, author: 'local', created_at: '2026-12-10T09:00:00Z' }] }),
     'GET /api/tools': () => ({ status: 200, body: ['read_it', 'sum_up', 'tell'].map(tool) }),
     'GET /api/skills': () => ({ status: 200, body: [] }),
+    'GET /api/assistant/usage': () => ({ status: 200, body: { limit: 60, left: 41 } }),
     'GET /api/worker': () => ({ status: 200, body: { alive: true, last_seen_at: null, queued: 0, running: 1, orphaned: 0 } }),
     'POST /api/assistant/messages': () => ({ status: 202, body: run('queued') }),
     'GET /api/workflow-runs/42': () => ({ status: 200, body: run(replied ? 'succeeded' : 'running') }),
@@ -94,6 +95,7 @@ describe('The assistant beside the canvas', () => {
     await user.keyboard('{Enter}')
     await ask(user, 'Tell the team every morning')
 
+    expect(screen.getByText(/41 of 60 messages left today\./)).toBeInTheDocument()
     expect(api.calls.find((call) => call.route === 'POST /api/assistant/messages')?.body).toEqual({
       message: 'Tell the team every morning', conversation: [],
       editing: { document: JSON.stringify(SAVED, null, 2), selected_step: 'sum', problems: [] },

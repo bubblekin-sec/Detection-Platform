@@ -293,7 +293,7 @@ Settings this repository adds for the engine: `WORKFLOW_MAX_TOKEN_BUDGET`, `WORK
 `WORKFLOW_MAX_TURNS` (platform maximums a definition may ask for; `WORKFLOW_MAX_TURNS` defaults to 16 because the seeded `assistant` skill asks for 16 turns, so a lower cap needs that skill's `limits.max_turns` lowered to match), `WORKFLOW_FAST_MODEL`, `WORKFLOW_STRONG_MODEL` and `WORKFLOW_STRONG_EFFORT` (the models behind
 the skill tiers), and `WORKFLOW_CATALOG_PATH` (the catalog JSON; a synthetic one by default). Runs with no progress
 for `RUN_STALE_AFTER_SECONDS` are failed as stalled. A `for_each` may run at most 100 items (the engine's default
-`Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 turns the assistant off) caps assistant messages, each a worker run.
+`Caps.max_items`; this repository doesn't change it). `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 60, 0 turns the assistant off) caps assistant messages, each a worker run.
 `WORKFLOW_TRIGGERED_RUNS_MAX_PER_DAY` (default 10 per workflow, 0 turns triggers off) caps runs that triggers queue,
 and `WORKFLOWS_DIR` is where `cli export-workflows` writes.
 Migrations: 0011, 0012, 0013, 0015, 0016, 0017 and 0025.

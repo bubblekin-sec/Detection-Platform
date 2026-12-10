@@ -673,6 +673,8 @@ export const ASSISTANT_WORKFLOW = 'assistant'
  * assistant workflow is not seeded. `conversation`: at most 10 earlier messages, oldest first. */
 export const sendAssistantMessage = (message: string, conversation: AssistantTurn[], editing?: AssistantEditing) =>
   request<WorkflowRun>('POST', '/api/assistant/messages', { message, conversation, ...(editing && { editing }) })
+/** How many of today's (UTC) messages are left. */
+export const getAssistantUsage = () => request<{ limit: number; left: number }>('GET', '/api/assistant/usage')
 /** The workflow open in the editor, sent with a message: its JSON text as it is now, the selected step, and what the last
  * check reported. */
 export interface AssistantEditing {

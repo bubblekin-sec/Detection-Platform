@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   describeError,
+  getAssistantUsage,
   getWorkerStatus,
   listRunDrafts,
   sendAssistantMessage,
@@ -134,6 +135,7 @@ export function useAssistant({
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [workerDown, setWorkerDown] = useState(false)
+  const [usage, setUsage] = useState<{ limit: number; left: number } | null>(null) // today's messages; null: not known
   const pending = entries.find((entry): entry is Reply => entry.role === 'assistant' && !entry.done)
   const pendingId = pending?.runId ?? null
   const state = useWorkflowRun(pendingId, pollMs)
@@ -182,6 +184,19 @@ export function useAssistant({
       current = false
     }
   }, [enabled])
+
+  // Asked again after each message, so it counts those sent elsewhere too.
+  const messages = entries.length
+  useEffect(() => {
+    if (!enabled) return
+    let current = true
+    getAssistantUsage()
+      .then((found) => current && setUsage(found))
+      .catch(() => {}) // an extra: sending says when they are used up
+    return () => {
+      current = false
+    }
+  }, [enabled, messages])
 
   // When the pending run finishes, record its reply (or why there is none) and the drafts it saved, whatever its status.
   const run = state.run
@@ -236,6 +251,7 @@ export function useAssistant({
     sending,
     error,
     workerDown,
+    usage,
     state,
     waiting: pendingId !== null,
     awaiting: last?.role === 'assistant' && last.done && last.needsAnswer === true, // a question nobody has answered

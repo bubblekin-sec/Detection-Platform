@@ -75,7 +75,7 @@ export function Composer({
   inputRef: RefObject<HTMLTextAreaElement | null>
   rows?: number
 }) {
-  const { message, setMessage, sending, waiting, awaiting, error, state, workerDown, entries, send } = assistant
+  const { message, setMessage, sending, waiting, awaiting, error, state, workerDown, usage, entries, send } = assistant
   const id = useId()
   const tooLong = message.length > MAX_MESSAGE
   const said = entries.filter((entry) => entry.role === 'user' || entry.reply).length
@@ -131,6 +131,7 @@ export function Composer({
               </span>
             )}
             Each message is one model run and uses tokens. Ctrl+Enter sends.
+            {usage && usage.limit > 0 && ` ${usage.left} of ${usage.limit} messages left today.`}
             {said > HISTORY_TURNS && ` The assistant sees your last ${HISTORY_TURNS} messages.`}
           </p>
         </div>

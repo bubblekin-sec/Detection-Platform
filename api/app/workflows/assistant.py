@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import get_session
-from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
+from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap, sent_today
 from app.hunting.saved import latest_hunting_query
 from app.workflows.hunting_drafts import HUNTING_QUERY_DRAFT
 from app.workflows.query_drafts import DATA_QUERY_DRAFT
@@ -93,6 +93,18 @@ def send_message(body: MessageIn, request: Request, session: SessionDep) -> Work
             "This library's assistant was saved before it could read an open workflow. Save the skill and workflow in "
             "app/workflows/seed/ (assistant.skill.json, then assistant.workflow.json) as new versions."]})
     return queue_version(session, request, ASSISTANT_WORKFLOW, version, body.model_dump(mode="json", exclude_none=True))
+
+
+class UsageOut(BaseModel):
+    limit: int  # messages a UTC day (ASSISTANT_MAX_MESSAGES_PER_DAY); 0: the assistant is off
+    left: int
+
+
+@router.get("/api/assistant/usage")
+def usage(request: Request, session: SessionDep) -> UsageOut:
+    """How many of today's assistant messages are left. Every run of the assistant counts, however it was queued."""
+    limit = request.app.state.settings.assistant_max_messages_per_day
+    return UsageOut(limit=limit, left=max(0, limit - sent_today(session, datetime.now(UTC))))
 
 
 @router.get("/api/drafts")

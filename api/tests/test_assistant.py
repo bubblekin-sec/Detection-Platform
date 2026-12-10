@@ -607,3 +607,11 @@ def test_an_assistant_saved_before_it_could_read_an_open_workflow_says_how_to_up
     assert db_client.post("/api/assistant/messages", json={"message": "Anything"}).status_code == 202
     too_long = {"message": "x", "editing": {"document": "x" * 100_001}}
     assert db_client.post("/api/assistant/messages", json=too_long).status_code == 422
+
+
+def test_how_many_messages_are_left_today(db_session, test_settings):
+    seed(db_session, test_settings)
+    with TestClient(create_app(test_settings.model_copy(update={"assistant_max_messages_per_day": 1}))) as client:
+        assert client.get("/api/assistant/usage").json() == {"limit": 1, "left": 1}
+        client.post("/api/assistant/messages", json={"message": "Hello"})
+        assert client.get("/api/assistant/usage").json() == {"limit": 1, "left": 0}

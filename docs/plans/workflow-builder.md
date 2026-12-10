@@ -490,7 +490,7 @@ The original goal (coverage from an article, with suggested rules) is complete a
   again on each later turn, so `list_tools` gives names and descriptions, and schemas only for the tools named. `register_assistant_tools` registers the six `for_agents`; a draft
   records its run and is authored by the run's `started_by`. The browser keeps the conversation (session storage) and
   sends the last 10 messages of exchanges that got a reply; `POST /api/assistant/messages` caps them at
-  `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, 0 = off; `app/workflows/assistant_cap.py`), which also applies to runs
+  `ASSISTANT_MAX_MESSAGES_PER_DAY` (default 20, raised to 60 on 2026-12-10, 0 = off; `app/workflows/assistant_cap.py`), which also applies to runs
   of `assistant` started from the library and to re-runs. It queues through the same path as the library's Run
   (`queue_version`), so a message is refused with 409 when the workflow isn't seeded or no longer fits its skill.
 - **UI.** `/library/assistant` (from the library's "Ask the assistant"): labelled turns, one reply at a time, each
@@ -690,8 +690,9 @@ a field path, `$input` or `$item`), pan and zoom, multi-select.
 - **Trial** (real model, 2026-12-10, `soc-briefing` with an unsaved edit): asked to add ATT&CK techniques and keep the rest, it
   kept the unsaved text and both steps and added the `article-behaviours` chain (run 26, 24 s, 86,976 tokens); told to
   rename "that new step" to an id already in use, it asked which step was meant (run 27, 9 s, 10,329 tokens).
-- **Open:** messages count against `ASSISTANT_MAX_MESSAGES_PER_DAY` (20), which building by conversation will use faster; the
-  panel doesn't show how many are left. Two edits to the same step aren't merged.
+- **Daily cap** raised from 20 to 60 messages by the owner (2026-12-10), since building by conversation uses them faster. The
+  message box says how many are left (`GET /api/assistant/usage`).
+- **Open:** two edits to the same step aren't merged.
 
 - **After review** (of Archive and this increment): another workflow's draft is never offered as a change to a new one; a
   preview ends when another message is sent or answered; a correction the step comparison can't name (an unknown field,
