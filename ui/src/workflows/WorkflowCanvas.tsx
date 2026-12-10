@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { describeError, getDefinition, listDefinitions, listTools, type DefinitionSummary, type ToolInfo } from '../api'
 import {
@@ -35,6 +35,9 @@ export interface CanvasProblem {
   message: string
 }
 
+/** What the column beside the canvas shows: the selected step (or the workflow's settings), or the assistant. */
+export type CanvasSide = 'details' | 'assistant'
+
 const INPUT_TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object']
 
 /** The palette and the schemas the source picker reads. Loaded once; skill documents as the workflow uses them. */
@@ -44,6 +47,17 @@ function useCatalog(document: WorkflowDoc) {
   const [skillDocs, setSkillDocs] = useState<Map<string, SkillDoc>>(new Map())
   const [error, setError] = useState<string | null>(null)
   const asked = useRef(new Set<string>())
+  const [visit, setVisit] = useState(0)
+
+  // A skill may have been saved in another tab (a draft the workflow needs, say): look again on coming back.
+  useEffect(() => {
+    const back = () => {
+      asked.current.clear()
+      setVisit((n) => n + 1)
+    }
+    window.addEventListener('focus', back)
+    return () => window.removeEventListener('focus', back)
+  }, [])
 
   useEffect(() => {
     let current = true
@@ -54,7 +68,7 @@ function useCatalog(document: WorkflowDoc) {
         setSkills(skillList)
       })
       .catch((failure) => {
-        if (!current) return
+        if (!current || visit > 0) return // what was loaded before still serves
         setTools(new Map())
         setSkills([])
         setError(describeError(failure))
@@ -62,7 +76,7 @@ function useCatalog(document: WorkflowDoc) {
     return () => {
       current = false
     }
-  }, [])
+  }, [visit])
 
   const wanted = [...new Set(allSteps(document).map((step) => step.skill))]
     .filter((slug): slug is string => typeof slug === 'string' && slug !== '')
@@ -75,7 +89,7 @@ function useCatalog(document: WorkflowDoc) {
         .then((found) => setSkillDocs((docs) => new Map(docs).set(slug, found.document as SkillDoc)))
         .catch(() => {}) // an unknown skill: its inputs are shown as written, and Save says what is wrong
     }
-  }, [wanted])
+  }, [wanted, visit])
 
   return { tools, skills, skillDocs, error }
 }
@@ -117,6 +131,12 @@ export function WorkflowCanvas({
   onEditJson,
   headingRef,
   focusRequest,
+  side,
+  onSide,
+  assistant,
+  assistantNote,
+  preview,
+  onEndPreview,
 }: {
   document: WorkflowDoc
   isNew: boolean
@@ -129,6 +149,12 @@ export function WorkflowCanvas({
   onEditJson: () => void
   headingRef: RefObject<HTMLHeadingElement | null>
   focusRequest: number // raised when a step is chosen: the inspector heading takes focus, once it is there
+  side: CanvasSide
+  onSide: (side: CanvasSide) => void
+  assistant: ReactNode // the assistant's panel
+  assistantNote: string | null // what it is doing while its panel is hidden
+  preview: { document: WorkflowDoc; marks: Record<string, string> } | null // a proposed change, drawn instead and not editable
+  onEndPreview: () => void
 }) {
   const { tools, skills, skillDocs, error } = useCatalog(document)
   const [adding, setAdding] = useState<Place | null>(null)
@@ -199,8 +225,19 @@ export function WorkflowCanvas({
             Could not load the tools and skills: {error} The canvas still edits; inputs are shown as written.
           </p>
         )}
-        <GraphBoundary resetKey={document} fallback="The canvas can't draw this document. Edit it in the JSON view; Save lists what to fix.">
+        {preview && (
+          <div className="banner banner-info preview-bar" role="status">
+            <strong>Showing the proposed change. Not applied.</strong>{' '}
+            <button type="button" className="link-button" onClick={onEndPreview}>
+              Back to mine
+            </button>
+          </div>
+        )}
+        <GraphBoundary resetKey={preview?.document ?? document} fallback="The canvas can't draw this document. Edit it in the JSON view; Save lists what to fix.">
           <Suspense fallback={<p className="muted">Loading canvas…</p>}>
+            {preview ? (
+              <WorkflowGraph document={preview.document} selected={null} onSelect={() => {}} skillLabel={(slug) => slug} marks={preview.marks} />
+            ) : (
             <WorkflowGraph
               document={document}
               selected={exists ? selected : null}
@@ -214,6 +251,7 @@ export function WorkflowCanvas({
                 adding,
                 onAdd: (place) => {
                   onSelect(null)
+                  onSide('details')
                   setAdding(place)
                 },
                 onMove: moveTo,
@@ -225,11 +263,21 @@ export function WorkflowCanvas({
                 ownSlots: (id) => ownSlots(document, id),
               }}
             />
+            )}
           </Suspense>
         </GraphBoundary>
       </div>
       <div className="canvas-side">
-        {!catalog ? (
+        <div className="side-switch" role="group" aria-label="Beside the canvas">
+          {(['details', 'assistant'] as const).map((choice) => (
+            <button key={choice} type="button" className="secondary" aria-pressed={side === choice} onClick={() => onSide(choice)}>
+              {choice === 'details' ? 'Details' : `Assistant${side === 'details' && assistantNote ? ` · ${assistantNote}` : ''}`}
+            </button>
+          ))}
+        </div>
+        {side === 'assistant' ? (
+          assistant
+        ) : !catalog ? (
           <p className="muted">Loading tools and skills…</p>
         ) : adding ? (
           <AddStep

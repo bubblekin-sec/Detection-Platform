@@ -50,6 +50,12 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   with copyable rows; an empty list says "None". Everything is a text node: article and model text never becomes
   HTML or a link. A Formatted/JSON toggle (JSON wraps, `.code-block-wrap`); the result is only ever the workflow's
   last step, never an earlier step's output.
+- **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`): beside the canvas, one column with
+  pressed-button choices (Details, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
+  · replying"). Choosing an insertion slot goes back to Details.
+- **Proposed change on the canvas** (`ui/src/workflows/AssistantPanel.tsx`, `.proposal`): a model's change states its own
+  status ("Not applied", "On the canvas, not saved"), summarises by step, warns first when it would start runs, and
+  previews read-only with a word on each step and a bar saying it isn't applied. Apply is one undoable edit.
 - **What changed** (`ui/src/workflows/DocumentChanges.tsx`, `diff.ts`): two versions of a library document as lines
   with + and −, as `ins` and `del` and with colour as a second cue; unchanged runs fold to a count. In an editor it is
   a `<details>` whose summary carries the counts, open when the edit is an assistant draft. In History each version

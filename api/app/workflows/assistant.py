@@ -32,9 +32,19 @@ class Turn(BaseModel):
     text: str = Field(max_length=4000)
 
 
+class Editing(BaseModel):
+    """The workflow open in the editor, as it is there now. The document travels as JSON text: skill schemas are closed,
+    so a free-form object can't be a skill's input, and the run then keeps exactly what the assistant was shown."""
+
+    document: str = Field(min_length=1, max_length=100_000)
+    selected_step: str | None = Field(default=None, max_length=63)
+    problems: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=20)
+
+
 class MessageIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation: list[Turn] = Field(default_factory=list, max_length=10)  # earlier messages, oldest first
+    editing: Editing | None = None  # sent from the editor: the assistant changes this document
 
 
 class DraftOut(BaseModel):
@@ -77,7 +87,12 @@ def send_message(body: MessageIn, request: Request, session: SessionDep) -> Work
     if version is None:
         raise HTTPException(status_code=409, detail={"errors": [
             "The assistant workflow is not in the library. Run `python -m app.cli seed-workflows`."]})
-    return queue_version(session, request, ASSISTANT_WORKFLOW, version, body.model_dump(mode="json"))
+    if body.editing is not None and not any(
+            given.get("name") == "editing" for given in version.document.get("inputs") or []):
+        raise HTTPException(status_code=409, detail={"errors": [
+            "This library's assistant was saved before it could read an open workflow. Save the skill and workflow in "
+            "app/workflows/seed/ (assistant.skill.json, then assistant.workflow.json) as new versions."]})
+    return queue_version(session, request, ASSISTANT_WORKFLOW, version, body.model_dump(mode="json", exclude_none=True))
 
 
 @router.get("/api/drafts")

@@ -2,7 +2,7 @@
   "kind": "workflow",
   "slug": "assistant",
   "name": "Library assistant",
-  "description": "One assistant reply: the assistant skill as an agent step that may read the library and save drafts, never run or version anything. Started from the library's assistant page.",
+  "description": "One assistant reply: the assistant skill as an agent step that may read the library and save drafts, never run or version anything. Started from the library's assistant page or a workflow's editor.",
   "inputs": [
     {
       "name": "message",
@@ -13,6 +13,12 @@
       "name": "conversation",
       "type": "array",
       "description": "Earlier messages ({role, text}), oldest first."
+    },
+    {
+      "name": "editing",
+      "type": "object",
+      "required": false,
+      "description": "The workflow open in the editor ({document, selected_step, problems}), when the message was sent from there."
     }
   ],
   "limits": {
@@ -25,7 +31,8 @@
       "skill": "assistant",
       "input": {
         "message": "$input.message",
-        "conversation": "$input.conversation"
+        "conversation": "$input.conversation",
+        "editing": "$input.editing"
       }
     }
   ]

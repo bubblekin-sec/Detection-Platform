@@ -16,7 +16,7 @@ import type { Place } from './canvasEdit'
 import type { WorkflowDoc } from './definitions'
 import { graphOf, nearestSlot, type GraphNode, type GraphSlot } from './graph'
 
-type StepNodeType = Node<{ node: GraphNode }, 'step'>
+type StepNodeType = Node<{ node: GraphNode; mark?: string }, 'step'>
 type SlotNodeType = Node<{ slot: GraphSlot; active: boolean; onAdd: (place: Place) => void }, 'slot'>
 type CanvasNode = StepNodeType | SlotNodeType
 
@@ -32,8 +32,9 @@ export interface Editing {
 const KIND_LABEL: Record<GraphNode['kind'], string> = { input: 'Input', tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' }
 
 function StepNode({ data }: NodeProps<StepNodeType>) {
-  const { node } = data
+  const { node, mark } = data
   const classes = ['step-node', `step-node-${node.kind}`]
+  if (mark) classes.push('is-marked')
   if (node.when) classes.push('is-conditional')
   if (node.problems > 0) classes.push('has-problems')
   return (
@@ -43,6 +44,7 @@ function StepNode({ data }: NodeProps<StepNodeType>) {
       <div className="step-node-head">
         <span className="step-node-kind">{KIND_LABEL[node.kind]}</span>
         {node.kind !== 'input' && <span className="step-node-id">{node.title}</span>}
+        {mark && <span className="step-node-mark">{mark}</span>}
       </div>
       <div className="step-node-sub">{node.subtitle}</div>
       {node.when && <div className="step-node-when">{node.when}</div>}
@@ -94,6 +96,7 @@ export default function WorkflowGraph({
   problems,
   skillLabel,
   editing,
+  marks,
 }: {
   document: WorkflowDoc
   selected: string | null
@@ -101,6 +104,7 @@ export default function WorkflowGraph({
   problems?: Record<string, number>
   skillLabel?: (slug: string) => string
   editing?: Editing
+  marks?: Record<string, string> // a word on each step a preview points out ("Added")
 }) {
   const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null)
   const refocus = useRef<string | null>(null) // a step moved from the keyboard: focus it again where it lands
@@ -124,12 +128,12 @@ export default function WorkflowGraph({
     width: node.width,
     height: node.height,
     style: { width: node.width, height: node.height },
-    data: { node },
+    data: { node, mark: marks?.[node.id] },
     selected: node.id === selected,
     selectable: node.kind !== 'input',
     draggable: editing !== undefined && node.kind !== 'input',
     zIndex: drag?.id === node.id ? 10 : undefined,
-    ariaLabel: node.ariaLabel,
+    ariaLabel: marks?.[node.id] ? `${marks[node.id]}. ${node.ariaLabel}` : node.ariaLabel,
     top: node.y + (node.parent ? (byId.get(node.parent)?.y ?? 0) : 0),
   }))
   const slots: (SlotNodeType & { top: number })[] = editing

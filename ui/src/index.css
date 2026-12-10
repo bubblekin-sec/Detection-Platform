@@ -2745,3 +2745,59 @@ button.add-step-entry:hover {
   color: var(--partial);
   font-size: 0.72rem;
 }
+
+/* Beside the canvas: the selected step's details, or the assistant. */
+.side-switch {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.side-switch [aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.assistant-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.assistant-panel > p {
+  margin: 0;
+}
+
+.assistant-panel .assistant-transcript {
+  margin: 0;
+}
+
+.proposal {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.proposal h3,
+.proposal p {
+  margin: 0;
+}
+
+.preview-bar {
+  margin-bottom: 12px;
+}
+
+.step-node.is-marked {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.step-node-mark {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}

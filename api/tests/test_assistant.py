@@ -1,6 +1,8 @@
 """The library assistant (slice 7): a message is a worker run of the seeded `assistant` workflow, which may read the
 library and save drafts, never run or version anything."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -566,3 +568,42 @@ def test_every_registered_platform_read_and_the_assistant_itself_are_refused(db_
     assistant = WorkflowDefinition.model_validate({**TITLE_WORKFLOW, "kind": "workflow", "slug": "assistant"})
     assert "runs only from the assistant page" in refuse(assistant)
 
+
+def test_a_message_from_the_editor_carries_the_open_workflow_and_its_draft_is_the_proposed_change(
+        db_client, db_session, monkeypatch, test_settings):
+    seed(db_session, test_settings)
+    open_now = {**TITLE_WORKFLOW, "description": "Edited, not saved."}
+    proposed = {**open_now, "description": "Reads one article by its number."}
+    llm = ScriptedLLM()
+    llm.queue_tool_turns([("save_draft", {"kind": "workflow", "document": proposed, "note": "Clearer description."})],
+                         {"reply": "I changed the description.", "needs_answer": False})
+    monkeypatch.setattr(worker, "build_llm_client", lambda settings: llm)
+
+    sent = db_client.post("/api/assistant/messages", json={"message": "Describe it better", "editing": {
+        "document": json.dumps(open_now), "selected_step": "article", "problems": ["steps.0.input.article_id: required"]}})
+    run_worker_once(monkeypatch, test_settings)
+
+    run = db_client.get(f"/api/workflow-runs/{sent.json()['id']}").json()
+    assert run["status"] == "succeeded", run["error"]
+    assert run["input"]["editing"]["document"] == json.dumps(open_now)
+    shown = llm.calls[0]["user"]
+    assert "Edited, not saved." in shown and '"selected_step": "article"' in shown and "steps.0.input.article_id" in shown
+    (draft,) = db_client.get(f"/api/drafts?run_id={run['id']}").json()
+    assert (draft["slug"], draft["document"]["description"]) == ("article-title", "Reads one article by its number.")
+    assert db_client.get("/api/workflows/article-title").status_code == 404
+
+
+def test_an_assistant_saved_before_it_could_read_an_open_workflow_says_how_to_update_it(db_client, db_session, test_settings):
+    seed(db_session, test_settings)
+    old = db_client.get("/api/workflows/assistant").json()["document"]
+    old["inputs"] = [given for given in old["inputs"] if given["name"] != "editing"]
+    del old["steps"][0]["input"]["editing"]
+    assert db_client.put("/api/workflows/assistant", json=old).status_code == 201
+
+    refused = db_client.post("/api/assistant/messages", json={"message": "Change it", "editing": {"document": "{}"}})
+
+    assert refused.status_code == 409
+    assert "assistant.skill.json, then assistant.workflow.json" in refused.json()["detail"]["errors"][0]
+    assert db_client.post("/api/assistant/messages", json={"message": "Anything"}).status_code == 202
+    too_long = {"message": "x", "editing": {"document": "x" * 100_001}}
+    assert db_client.post("/api/assistant/messages", json=too_long).status_code == 422

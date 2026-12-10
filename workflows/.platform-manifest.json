@@ -1,7 +1,7 @@
 {
   "about": "Files written by `export-workflows` from the workflow library. Edit definitions in the library, not here.",
   "files": {
-    "skills/assistant.json": "066d6b1121ad366a97ddb11871a0bb1b7bcbd692b5274a40beef684d53311cca",
+    "skills/assistant.json": "4c29f6ea68403ce6254bbb091158ed096b246d644a4a101b5605eb706baa3dd7",
     "skills/draft-sigma-rule.json": "607239ca38818ef1e7fa15e7a1dab03c0bbe4e0eb9300b609eb05d469959ee7f",
     "skills/extract-behaviours.json": "b1dade5e93e05027256fd513cbb2f3aa7b905ac12fb4255a6e7cc08139b534ca",
     "skills/extract-iocs.json": "120ec865b4555b0d4cc9ccad407da801cf55c6353f583ff4cc99a5e658f37bc1",
@@ -13,7 +13,7 @@
     "workflows/article-behaviours.json": "37c5418421069a781f0531196efc1e15b70e9fc3e38b9904812339815c048aaf",
     "workflows/article-coverage.json": "17b04ede319186b64e525dfc9a5b0a88e9e5b846a4414844ddd5685400d74d41",
     "workflows/article-iocs.json": "f99886a0dadb51577b972097b6d0d2a24fff0ca111880790c7f7bae50e73702b",
-    "workflows/assistant.json": "6905197b30a4d255bc2d82567590784ff39356bfe14ea0a97b354417c8d6b838",
+    "workflows/assistant.json": "61ba5ad27ae9d42e341a77c919ab7b8a04dc065ae6f463c31f9fc57645131f1c",
     "workflows/coverage-eval-agent.json": "a140c842f37c4536f6ba544090df8f8452e81a46fe9df5d5fbe7a7842180a152",
     "workflows/coverage-eval.json": "d33cfd7cc79bb993a23d8802360d8ebf9e672d0849a49e0db2cba82cba791498",
     "workflows/daily-article-stats.json": "e8848259cc6b865d32f982ed6032cb16b9cfbea77aaf877d0e15bd3dcd7645fe",
@@ -22,7 +22,7 @@
     "workflows/soc-briefing.json": "ceb9a42cf521d442e55bc3d3223057cf04fad2e5a3dda3f14327775b0cb2eedf"
   },
   "versions": {
-    "skills/assistant.json": 9,
+    "skills/assistant.json": 10,
     "skills/draft-sigma-rule.json": 1,
     "skills/extract-behaviours.json": 1,
     "skills/extract-iocs.json": 1,
@@ -34,7 +34,7 @@
     "workflows/article-behaviours.json": 1,
     "workflows/article-coverage.json": 1,
     "workflows/article-iocs.json": 1,
-    "workflows/assistant.json": 2,
+    "workflows/assistant.json": 3,
     "workflows/coverage-eval-agent.json": 1,
     "workflows/coverage-eval.json": 1,
     "workflows/daily-article-stats.json": 1,

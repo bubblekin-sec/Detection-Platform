@@ -235,6 +235,10 @@ exactly as before, with the same fire key; one with several times fires once per
 No table changes. `Caps.max_triggered_runs_per_day` (new, optional) refuses a schedule with more times than the
 per-workflow daily cap. Times are UTC only: a `timezone` field can be added later without breaking documents.
 
+Assistant in the editor (2026-12-10): the canvas has an Assistant panel that sends the open workflow with each message
+(`editing` in `POST /api/assistant/messages`, an optional input of the assistant workflow and skill). A host with its own
+chatbot can do the same: pass the document as JSON text, and treat the draft `save_draft` stores as a proposed change.
+
 Table change (2026-12-10): `wf_definitions` gains `archived_at` and `archived_by`, both nullable (migration 0025, and
 PORTING.md step 2 for the statements), so workflows and skills can be archived and restored.
 

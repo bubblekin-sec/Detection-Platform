@@ -2,7 +2,8 @@
 
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
 5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set), 8 (canvas) and
-9 (triggers and export) on 2026-12-04; see their notes. Every planned slice is built.
+9 (triggers and export) on 2026-12-04; see their notes. Every planned slice is built. Work since is in "After the slices"
+and "Building with the assistant" (increment 1 of 6 done on 2026-12-10).
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -643,6 +644,55 @@ The original goal (coverage from an article, with suggested rules) is complete a
   and its slug stays taken. A skill a workflow in use calls can't be archived; a restored workflow whose skill is still
   archived is refused at Run. The assistant doesn't list archived definitions. The export removes an archived
   definition's file, and an import leaves it archived. Data queries and hunting queries can't be archived yet.
+
+## Building with the assistant
+
+The owner's priority (2026-12-10): a visual workflow builder, with the assistant helping to build workflows and the skills
+and tools they need; integrations later. `ui-designer` walked the task "build an idea, including a skill that doesn't
+exist yet, try it, fix it, save it" and ranked six increments. The canvas stays the one workplace; the column beside it
+switches between **Details**, **Assistant** and, later, **Runs**.
+
+1. **Assistant beside the canvas** (done 2026-12-10, notes below).
+2. **Skills beside the canvas.** A form (instructions, input and output fields, tier, limits, tools) with JSON second;
+   create or edit a step's skill without leaving the canvas, and save it as its own version. Needs
+   `POST /api/skills/{slug}/validate`.
+3. **Try it on the canvas.** Save and run without leaving the editor; each node shows its status and, selected, its
+   output or error. Only saved versions run (`wf_runs.workflow_version_id` is required).
+4. **Wire new steps automatically** from sources in scope with the same name and a compatible type.
+5. **A starting point that asks what you want**: one primary New workflow, opening on "Describe what it should do".
+6. **Ask the assistant to fix a failed run**: step statuses and errors only, never step outputs (they can carry article
+   text that would steer what it drafts).
+
+Judged not worth building: a drag palette (slots do it, and by keyboard), connecting by dragging edges (an edge can't carry
+a field path, `$input` or `$item`), pan and zoom, multi-select.
+
+### Increment 1 notes
+
+- **Why:** the assistant couldn't see the open workflow, and couldn't read its own earlier draft either (no tool returns a
+  draft, and the conversation holds only reply text), so a follow-up made it rebuild the document from memory.
+- **API.** `POST /api/assistant/messages` takes an optional `editing`: `document` (JSON text, at most 100,000 characters),
+  `selected_step` and `problems`. Text, because a skill's input schema is closed and can't take a free-form object; the
+  run then also records exactly what the assistant was shown. The seeded assistant workflow has an optional `editing`
+  input and the skill the matching schema and rule. An assistant saved before this answers 409 saying which two files to
+  save. **Existing databases:** `PUT` `assistant.skill.json` to `/api/skills/assistant`, then `assistant.workflow.json` to
+  `/api/workflows/assistant`.
+- **Panel** (`AssistantPanel.tsx`, over `useAssistant.ts` and `AssistantConversation.tsx`, shared with
+  `/library/assistant`). Its state lives in `DefinitionEditor`, since the canvas mounts afresh on a view switch; the
+  transcript is kept per workflow in session storage (for a new workflow, from its first save). The canvas stays editable
+  while a reply is on its way, and a reply is announced without moving focus. An untouched new template isn't sent, so
+  the assistant doesn't keep it.
+- **Proposed change.** The reply's draft of this workflow, compared with the canvas as it is now (`proposal.ts`: steps added,
+  changed, moved, removed, and settings; stored defaults aren't changes). Preview draws it read-only with a word on each
+  step; Apply is one `applyCanvas` edit, so Undo takes it back, followed by a Check. If the person edited meanwhile, the
+  card says which edits applying would lose and offers to ask again. Anything else it drafts (another workflow, a skill,
+  a query, a tool request) is a row as on the assistant's page.
+- **The review gate stays.** After an apply, the trigger warning and the open "Changes from version N" show above the canvas,
+  as for a draft opened with `?draft=`.
+- **Trial** (real model, 2026-12-10, `soc-briefing` with an unsaved edit): asked to add ATT&CK techniques and keep the rest, it
+  kept the unsaved text and both steps and added the `article-behaviours` chain (run 26, 24 s, 86,976 tokens); told to
+  rename "that new step" to an id already in use, it asked which step was meant (run 27, 9 s, 10,329 tokens).
+- **Open:** messages count against `ASSISTANT_MAX_MESSAGES_PER_DAY` (20), which building by conversation will use faster; the
+  panel doesn't show how many are left. Two edits to the same step aren't merged.
 
 ## Keeping the handoff current
 

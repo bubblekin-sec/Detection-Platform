@@ -18,9 +18,12 @@ import { DraftApproval } from './DraftApproval'
 import { DraftBanner, SaveSkillsFirst } from './DraftBanner'
 import { unsavedSkillDrafts } from './drafts'
 import { GraphBoundary } from './GraphBoundary'
-import { canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
+import { allSteps, canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
-import { WorkflowCanvas, type CanvasProblem } from './WorkflowCanvas'
+import { AssistantPanel } from './AssistantPanel'
+import { changesTo, marksOf } from './proposal'
+import { storeEntries, useAssistant } from './useAssistant'
+import { WorkflowCanvas, type CanvasProblem, type CanvasSide } from './WorkflowCanvas'
 
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
 
@@ -156,6 +159,7 @@ export function DefinitionEditor({
   onSaved,
   onCancel,
   onRedirect = onCancel,
+  pollMs,
 }: {
   kind: DefinitionKind
   slug: string | null // null: a new definition, named by the slug in its document
@@ -166,6 +170,7 @@ export function DefinitionEditor({
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
   onRedirect?: (href: string) => void // replaces this page in the history (a draft that belongs in another editor)
+  pollMs?: number
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -183,11 +188,36 @@ export function DefinitionEditor({
   const [focusInspector, setFocusInspector] = useState(0)
   const pendingLine = useRef<number | null>(null) // a line to select once the JSON view is showing
   const [checking, setChecking] = useState(false)
+  const [side, setSide] = useState<CanvasSide>('details')
+  const [previewed, setPreviewed] = useState<Draft | null>(null) // a proposed change shown on the canvas, not applied
+  const [applied, setApplied] = useState<ReadonlySet<number>>(new Set()) // the assistant's drafts applied here
   const inspectorHeading = useRef<HTMLHeadingElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const prose = useRef<HTMLTextAreaElement>(null)
   const problemsHeading = useRef<HTMLHeadingElement>(null)
   const name = slug ?? `the new ${kind}`
+
+  // The assistant's panel beside the canvas. Its state lives here: the canvas mounts afresh on a view switch.
+  const assistantKey = (of: string) => `workflow-assistant/${of}`
+  const untouched = slug === null && loaded !== null && text === loaded.text // the template nobody has edited yet
+  const assistant = useAssistant({
+    storageKey: kind === 'workflow' && slug !== null ? assistantKey(slug) : null,
+    pollMs,
+    enabled: side === 'assistant',
+    onReply: () => setCanvasNotice('The assistant replied.'), // a status beside Undo: said without moving focus
+    editing: () => ({
+      base: text,
+      sent: untouched
+        ? undefined // it would be asked to keep the template
+        : {
+            document: text,
+            ...(selected !== null && { selected_step: selected }),
+            problems: (problems ?? [])
+              .slice(0, 20)
+              .map((problem) => `${problem.path ?? 'document'}: ${problem.message}`.slice(0, 500)),
+          },
+    }),
+  })
 
   // The latest callback, without reloading the definition when the parent re-renders.
   const redirect = useRef(onRedirect)
@@ -256,6 +286,7 @@ export function DefinitionEditor({
   /** A canvas edit: the new document becomes the text (formatted), undoably; `select` changes the selected step. */
   function applyCanvas(next: WorkflowDoc, message: string, select?: string | null, renamed?: { from: string; to: string }) {
     const nextText = JSON.stringify(next, null, 2)
+    setPreviewed(null)
     if (nextText !== text) {
       setPast((earlier) => [...earlier.slice(-99), text])
       setFuture([])
@@ -271,6 +302,15 @@ export function DefinitionEditor({
     }
   }
 
+  /** The assistant's proposal in place of the workflow, as one edit to undo, then checked as saving would. */
+  function applyProposal(draft: Draft) {
+    const next = draft.document as WorkflowDoc
+    applyCanvas(next, 'Applied the proposed change. Undo takes it back.')
+    setApplied((before) => new Set(before).add(draft.id))
+    if (selected !== null && !allSteps(next).some((step) => step.id === selected)) setSelected(null)
+    void check(JSON.stringify(next, null, 2), 'Applied the proposed change. No problems; not saved yet.')
+  }
+
   /** Switch view. The canvas mounts afresh each time, so a pending focus request is dropped when it is left. */
   function switchView(next: EditorView) {
     if (next === 'json') setFocusInspector(0)
@@ -284,6 +324,7 @@ export function DefinitionEditor({
     setFuture([text, ...future])
     setText(previous)
     show(previous)
+    setPreviewed(null)
     setCanvasNotice('Undone.')
   }
 
@@ -294,6 +335,7 @@ export function DefinitionEditor({
     setPast([...past, text])
     setText(next)
     show(next)
+    setPreviewed(null)
     setCanvasNotice('Redone.')
   }
 
@@ -358,13 +400,13 @@ export function DefinitionEditor({
    * What Save and Check send: the document and the slug it goes to, or null with the problems shown (text that isn't
    * a JSON object, no slug, or a new definition whose slug is taken).
    */
-  async function prepare(): Promise<{ document: Record<string, unknown>; target: string } | null> {
-    const scan = scanJson(text)
+  async function prepare(source = text): Promise<{ document: Record<string, unknown>; target: string } | null> {
+    const scan = scanJson(source)
     if (scan.error) {
       setProblems([{ path: null, message: `Not valid JSON: ${scan.error.message}.`, offset: scan.error.offset }])
       return null
     }
-    const parsed: unknown = JSON.parse(text)
+    const parsed: unknown = JSON.parse(source)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       setProblems([{ path: null, message: 'The document must be a JSON object ({ … }).' }])
       return null
@@ -403,6 +445,7 @@ export function DefinitionEditor({
           ? ` Version ${loaded.latest + 1} was saved by someone else after you opened version ${loaded.from}; yours is the newest.`
           : ''
       setLeaveGuard(null)
+      if (kind === 'workflow' && slug === null) storeEntries(assistantKey(target), assistant.entries) // it has a name now
       onSaved(
         definitionHref(kind, target),
         created
@@ -428,17 +471,17 @@ export function DefinitionEditor({
   }
 
   /** Workflows: what saving would say, without saving. */
-  async function check() {
+  async function check(source = text, passed = 'Checked: no problems. Nothing was saved.') {
     setFailure(null)
     setChecking(true)
     let sent: Record<string, unknown> | null = null
     try {
-      const prepared = await prepare()
+      const prepared = await prepare(source)
       if (!prepared) return
       sent = prepared.document
       await checkWorkflow(prepared.target, prepared.document)
       setProblems([])
-      setCanvasNotice('Checked: no problems. Nothing was saved.')
+      setCanvasNotice(passed)
     } catch (error) {
       if (error instanceof ApiError && error.status === 422 && sent) setProblems(keyed(sent, error.errors))
       else setFailure(`Could not check: ${describeError(error)}`)
@@ -505,6 +548,8 @@ export function DefinitionEditor({
   const isWorkflow = kind === 'workflow'
   const shownView: EditorView = isWorkflow ? view : 'json'
   const fromOlder = loaded.from !== null && loaded.latest !== null && loaded.from !== loaded.latest
+  // What saving replaces, when that is what the edit started from (an older version isn't: its trigger isn't live).
+  const latestDocument = loaded.latest !== null && !fromOlder ? (JSON.parse(loaded.text) as WorkflowDoc) : null
 
   return (
     <article className={`page definition-editor${kind === 'workflow' ? ' has-preview' : ''}`}>
@@ -536,14 +581,14 @@ export function DefinitionEditor({
         <DraftBanner noun={kind} draft={loaded.draft} latest={loaded.latest} versionHref={(version) => definitionHref(kind, loaded.draft!.slug, { version })} />
       )}
       <SaveSkillsFirst drafts={loaded.skillDrafts} />
-      {loaded.draft && (
+      {(loaded.draft || applied.size > 0) && (
         <DraftApproval
           kind={kind}
           text={text}
           document={current}
           instructions={instructions}
           parses={scan.error === null}
-          base={loaded.latest !== null ? (JSON.parse(loaded.text) as unknown) : null}
+          base={latestDocument}
           latest={loaded.latest}
         />
       )}
@@ -555,7 +600,7 @@ export function DefinitionEditor({
       {dirty && loaded.from !== null && (
         <EditChanges
           version={loaded.from}
-          open={loaded.draft !== null}
+          open={loaded.draft !== null || applied.size > 0}
           before={whole(kind, JSON.parse(loaded.text) as Record<string, unknown>, loaded.instructions)}
           after={scan.error === null && isObject(current) ? whole(kind, current, instructions) : null}
         />
@@ -655,6 +700,33 @@ export function DefinitionEditor({
               onEditJson={() => switchView('json')}
               headingRef={inspectorHeading}
               focusRequest={focusInspector}
+              side={side}
+              onSide={setSide}
+              assistantNote={assistant.waiting ? 'replying' : assistant.awaiting ? 'has a question' : null}
+              preview={
+                previewed && {
+                  document: previewed.document as WorkflowDoc,
+                  marks: marksOf(changesTo(current as WorkflowDoc, previewed.document as WorkflowDoc)),
+                }
+              }
+              onEndPreview={() => setPreviewed(null)}
+              assistant={
+                <AssistantPanel
+                  assistant={assistant}
+                  document={current as WorkflowDoc}
+                  saved={latestDocument}
+                  latest={loaded.latest}
+                  isNew={slug === null}
+                  selected={selected}
+                  onClearSelected={() => setSelected(null)}
+                  problems={problems?.length ?? 0}
+                  applied={applied}
+                  previewing={previewed?.id ?? null}
+                  onPreview={setPreviewed}
+                  onApply={applyProposal}
+                  onNavigate={onCancel}
+                />
+              }
             />
             </GraphBoundary>
           ) : (

@@ -79,7 +79,7 @@ function sortedKeys(value: unknown): unknown {
  * Only the latest version's trigger is live, so saving a draft can switch a workflow on, change what starts it, or
  * switch it off. Says which; nothing when it is run by hand before and after.
  */
-function TriggerChange({ document, base, latest }: { document: WorkflowDoc; base: WorkflowDoc | null; latest: number | null }) {
+export function TriggerChange({ document, base, latest }: { document: WorkflowDoc; base: WorkflowDoc | null; latest: number | null }) {
   const next = selfStarting(document)
   const before = selfStarting(base)
   if (!next && !before) return null

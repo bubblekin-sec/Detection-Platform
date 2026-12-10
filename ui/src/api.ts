@@ -671,7 +671,14 @@ export interface Draft {
 export const ASSISTANT_WORKFLOW = 'assistant'
 /** Queue one assistant reply (a worker runs it). 429: today's messages are used up or the assistant is off; 409: the
  * assistant workflow is not seeded. `conversation`: at most 10 earlier messages, oldest first. */
-export const sendAssistantMessage = (message: string, conversation: AssistantTurn[]) =>
-  request<WorkflowRun>('POST', '/api/assistant/messages', { message, conversation })
+export const sendAssistantMessage = (message: string, conversation: AssistantTurn[], editing?: AssistantEditing) =>
+  request<WorkflowRun>('POST', '/api/assistant/messages', { message, conversation, ...(editing && { editing }) })
+/** The workflow open in the editor, sent with a message: its JSON text as it is now, the selected step, and what the last
+ * check reported. */
+export interface AssistantEditing {
+  document: string
+  selected_step?: string
+  problems?: string[]
+}
 export const listRunDrafts = (runId: number) => request<Draft[]>('GET', `/api/drafts?run_id=${runId}`)
 export const getDraft = (id: number) => request<Draft>('GET', `/api/drafts/${id}`)
