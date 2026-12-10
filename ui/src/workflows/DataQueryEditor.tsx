@@ -13,6 +13,7 @@ import {
 } from '../api'
 import { dataQueryHref, setLeaveGuard } from '../routes'
 import { splitError, type Notice } from './definitions'
+import { EditChanges } from './DocumentChanges'
 import { DraftBanner } from './DraftBanner'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 import { QueryExplanation } from './QueryExplanation'
@@ -43,6 +44,15 @@ async function loadBase(name: string | null, from: number | null): Promise<Loade
   const [found, versions] = await Promise.all([getDataQuery(name, from ?? undefined), listDataQueryVersions(name)])
   const text = JSON.stringify(found.document, null, 2)
   return { text, shown: text, from: found.version, latest: versions[0]?.version ?? found.version }
+}
+
+function asObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
 }
 
 /** An assistant draft over the latest version of its query (or none, for a new one). */
@@ -333,6 +343,14 @@ export function DataQueryEditor({
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>
+      )}
+      {dirty && loaded.from !== null && (
+        <EditChanges
+          version={loaded.from}
+          open={loaded.draft !== undefined}
+          before={JSON.parse(loaded.text) as Record<string, unknown>}
+          after={asObject(text)}
+        />
       )}
       {failure && (
         <p className="banner banner-error" role="alert">

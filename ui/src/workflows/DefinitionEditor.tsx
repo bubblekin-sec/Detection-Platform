@@ -13,6 +13,7 @@ import {
   type Draft,
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
+import { EditChanges } from './DocumentChanges'
 import { DraftApproval } from './DraftApproval'
 import { DraftBanner, SaveSkillsFirst } from './DraftBanner'
 import { unsavedSkillDrafts } from './drafts'
@@ -102,6 +103,15 @@ function split(kind: DefinitionKind, document: Record<string, unknown>): { text:
     return { text: JSON.stringify(rest, null, 2), instructions: typeof instructions === 'string' ? instructions : '' }
   }
   return { text: JSON.stringify(document, null, 2), instructions: '' }
+}
+
+/** `split` undone: the document as it is saved. */
+function whole(kind: DefinitionKind, rest: Record<string, unknown>, instructions: string): Record<string, unknown> {
+  return kind === 'skill' ? { ...rest, instructions } : rest
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /**
@@ -541,6 +551,14 @@ export function DefinitionEditor({
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>
+      )}
+      {dirty && loaded.from !== null && (
+        <EditChanges
+          version={loaded.from}
+          open={loaded.draft !== null}
+          before={whole(kind, JSON.parse(loaded.text) as Record<string, unknown>, loaded.instructions)}
+          after={scan.error === null && isObject(current) ? whole(kind, current, instructions) : null}
+        />
       )}
       {failure && (
         <p className="banner banner-error" role="alert">

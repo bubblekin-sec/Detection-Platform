@@ -13,6 +13,7 @@ import {
 } from '../api'
 import { huntingQueryHref, setLeaveGuard } from '../routes'
 import { splitError, type Notice } from './definitions'
+import { EditChanges } from './DocumentChanges'
 import { DraftBanner } from './DraftBanner'
 import { HuntingExplanation } from './HuntingExplanation'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
@@ -45,6 +46,7 @@ interface Loaded {
   extra: Record<string, unknown> // keys the form has no field for: kept and sent so the server names them, removable
   from: number | null
   latest: number | null
+  saved?: Record<string, unknown> // version `from` as stored
   draft?: Draft // an assistant draft the form opened with
 }
 
@@ -65,7 +67,7 @@ async function load(name: string | null, from: number | null): Promise<Loaded> {
   if (name === null) return { form: { ...toForm(TEMPLATE), name: '' }, extra: {}, from: null, latest: null }
   const [found, versions] = await Promise.all([getHuntingQuery(name, from ?? undefined), listHuntingQueryVersions(name)])
   const extra = Object.fromEntries(Object.entries(found.document).filter(([key]) => !KNOWN.includes(key)))
-  return { form: toForm(found.document), extra, from: found.version, latest: versions[0]?.version ?? found.version }
+  return { form: toForm(found.document), extra, saved: found.document, from: found.version, latest: versions[0]?.version ?? found.version }
 }
 
 /** An assistant draft over the latest version of its query (or none, for a new one). */
@@ -401,6 +403,9 @@ export function HuntingQueryEditor({
         <p className="banner banner-info">
           You're editing version {loaded.from}; the latest is version {loaded.latest}. Saving makes it the newest version.
         </p>
+      )}
+      {dirty && loaded.saved && loaded.from !== null && (
+        <EditChanges version={loaded.from} open={loaded.draft !== undefined} before={loaded.saved} after={sendable?.document ?? null} />
       )}
       {failure && (
         <p className="banner banner-error" role="alert">

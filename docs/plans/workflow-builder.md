@@ -497,7 +497,7 @@ The original goal (coverage from an article, with suggested rules) is complete a
   linking to the run page, and its tool calls folded away. A failed or cancelled reply still lists drafts it saved and
   offers Send again, which keeps the failed exchange (it is never sent as history). "Open in editor" goes to `/library/new/{kind}?draft=ID` or `/library/{kind}s/:slug/edit?draft=ID`:
   the latest version stays the base and the draft is the unsaved edit, so Save makes the version and leaving asks.
-  There is no diff against the base version yet; the banner links to it.
+  The diff against the base version came later ("After the slices").
 - **Measured:** `list_tools` returns about 3,700 characters with this repository's tools (20,700 with every schema),
   two named tools about 2,700, the workflow schema 6,200. Not yet tried with a real model.
 - **Since then:** the assistant asks when a request is unclear instead of drafting on an assumption, its output
@@ -553,8 +553,8 @@ The original goal (coverage from an article, with suggested rules) is complete a
   drive. Pointer dragging is therefore checked only through `nearestSlot` and by hand. Slots set `pointer-events:
   all` themselves, as React Flow turns them off on nodes that are neither selectable nor draggable.
 - **Deferred:** "pick mode" (clicking a node to fill a source picker), dragging from a palette, connecting by
-  dragging edges, pan and zoom, multi-select and copy, a diff against the base version, editing skills from the
-  canvas, and auto-wiring.
+  dragging edges, pan and zoom, multi-select and copy, editing skills from the canvas, and auto-wiring. (A diff
+  against the base version came later: "After the slices".)
 
 ## Slice 9 notes
 
@@ -614,6 +614,14 @@ The original goal (coverage from an article, with suggested rules) is complete a
   `triggers.py`; `started=false` for the deferred and skipped ones). The workflow page's Runs view lists those above its
   runs, as "Triggered, but not run", with the reason; the Graph view says under the trigger sentence what the live
   trigger last did (a run, or no run and why). They are still never retried.
+
+- **What changed** (2026-12-10). The editors show "Changes from version N" for any edit of a saved definition: open for
+  an assistant draft, where it is what a person approves, folded to its line counts for their own edit. The History
+  view of workflows, skills, data queries and hunting queries shows what each version changed from the one before it.
+  Compared in the browser (`ui/src/workflows/diff.ts`, no dependency): JSON by line, with key order ignored and steps
+  and inputs matched by id or name, and long text (instructions, a query) by line under its own name. Moving a step
+  reads as a removal and an addition. A draft made from an older version is compared with the latest one, which is
+  what saving replaces.
 
 ## Keeping the handoff current
 

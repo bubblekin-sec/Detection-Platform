@@ -2681,3 +2681,57 @@ button.add-step-entry:hover {
 .run-proposal-started p {
   margin: 0;
 }
+
+/* What changed between two versions of a library document (DocumentChanges.tsx). */
+.document-changes > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.diff-section h4 {
+  margin: 12px 0 4px;
+  font-size: 0.85rem;
+}
+
+.diff {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.diff-line {
+  display: flex;
+  gap: 8px;
+  padding: 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line ins,
+.diff-line del {
+  text-decoration: none;
+}
+
+.diff-mark {
+  flex: 0 0 1ch;
+  user-select: none;
+}
+
+.diff-line.is-added {
+  background: var(--tag-user-bg);
+  color: var(--tag-user-text);
+}
+
+.diff-line.is-removed {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.diff-line.is-skipped {
+  color: var(--muted);
+}

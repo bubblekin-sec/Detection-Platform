@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 
 import {
   ApiError,
@@ -38,6 +38,7 @@ import {
   type WorkflowInputDoc,
 } from './definitions'
 
+import { DocumentChanges } from './DocumentChanges'
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
 import { HeldFires, LastFire } from './TriggerFires'
@@ -263,6 +264,7 @@ export function DefinitionPage({
           current={definition.version}
           href={(number) => definitionHref(kind, slug, { version: number === latest ? null : number })}
           onOpen={(event, href) => go(event, href)}
+          load={(number) => getDefinition(kind, slug, number).then((found) => found.document)}
         />
       )}
     </article>
@@ -492,17 +494,21 @@ function RunsView({ slug, onOpenRun }: { slug: string; onOpenRun: (id: number) =
   )
 }
 
+/** Every saved version, newest first, each with what it changed from the one before it. */
 export function HistoryView({
   versions,
   current,
   href,
   onOpen,
+  load,
 }: {
   versions: VersionSummary[]
   current: number
   href: (version: number) => string
   onOpen: (event: MouseEvent<HTMLAnchorElement>, href: string) => void
+  load: (version: number) => Promise<Record<string, unknown>> // a version's document
 }) {
+  const [open, setOpen] = useState<number | null>(null)
   return (
     <div className="table-wrap">
       <table>
@@ -511,11 +517,13 @@ export function HistoryView({
             <th scope="col">Version</th>
             <th scope="col">Saved</th>
             <th scope="col">Author</th>
+            <th scope="col">Changes</th>
           </tr>
         </thead>
         <tbody>
           {versions.map((entry, index) => (
-            <tr key={entry.version}>
+            <Fragment key={entry.version}>
+            <tr>
               <th scope="row">
                 <a
                   href={href(entry.version)}
@@ -529,12 +537,52 @@ export function HistoryView({
               </th>
               <td>{formatDate(entry.created_at)}</td>
               <td>{entry.author}</td>
+              <td>
+                {versions[index + 1] ? (
+                  <button
+                    type="button"
+                    className="link-button"
+                    aria-expanded={open === entry.version}
+                    onClick={() => setOpen(open === entry.version ? null : entry.version)}
+                  >
+                    {open === entry.version ? 'Hide changes' : `Changes from v${versions[index + 1].version}`}
+                  </button>
+                ) : (
+                  <span className="muted">First version</span>
+                )}
+              </td>
             </tr>
+            {open === entry.version && (
+              <tr>
+                <td colSpan={4}>
+                  <VersionChanges from={versions[index + 1].version} to={entry.version} load={load} />
+                </td>
+              </tr>
+            )}
+            </Fragment>
           ))}
         </tbody>
       </table>
     </div>
   )
+}
+
+function VersionChanges({ from, to, load }: { from: number; to: number; load: (version: number) => Promise<Record<string, unknown>> }) {
+  const [found, setFound] = useState<{ before: Record<string, unknown>; after: Record<string, unknown> } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const latestLoad = useRef(load) // a new function on every render of the page, for the same definition
+  useEffect(() => {
+    let current = true
+    Promise.all([latestLoad.current(from), latestLoad.current(to)])
+      .then(([before, after]) => current && setFound({ before, after }))
+      .catch((failure) => current && setError(describeError(failure)))
+    return () => {
+      current = false
+    }
+  }, [from, to])
+  if (error) return <p className="field-error" role="alert">Could not load the two versions: {error}</p>
+  if (!found) return <p className="muted">Loading…</p>
+  return <DocumentChanges before={found.before} after={found.after} />
 }
 
 function SkillOverview({

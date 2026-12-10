@@ -216,6 +216,7 @@ export function DataQueryPage({
           current={query.version}
           href={(number) => dataQueryHref(name, { version: number === latest ? null : number })}
           onOpen={(event, href) => go(event, href)}
+          load={(number) => getDataQuery(name, number).then((found) => found.document)}
         />
       )}
     </article>

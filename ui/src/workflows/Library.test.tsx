@@ -163,6 +163,24 @@ describe('Workflow page', () => {
     expect(screen.getByLabelText('Definition JSON')).toHaveTextContent('"slug": "article-coverage"')
   })
 
+  it('shows what each version changed from the one before it', async () => {
+    routes({
+      'GET /api/workflows/article-coverage/versions/4': () => ({ status: 200, body: version(4, { ...coverage, name: 'Renamed' }) }),
+      'GET /api/workflows/article-coverage/versions/3': () => ({ status: 200, body: version(3) }),
+    })
+    const user = userEvent.setup()
+    open('/library/workflows/article-coverage?view=history')
+
+    expect(await screen.findByText('First version')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Changes from v3' }))
+
+    const changes = await screen.findByRole('region', { name: 'Changes to the definition' })
+    expect(changes.querySelector('del')).toHaveTextContent(`"name": ${JSON.stringify(coverage.name)}`)
+    expect(changes.querySelector('ins')).toHaveTextContent('"name": "Renamed"')
+    await user.click(screen.getByRole('button', { name: 'Hide changes' }))
+    expect(screen.queryByRole('region', { name: 'Changes to the definition' })).not.toBeInTheDocument()
+  })
+
   it('runs an earlier version with its inputs and opens the run', async () => {
     const run = { id: 77, workflow: 'article-coverage', workflow_version: 1, status: 'queued', steps: [] } as unknown as WorkflowRun
     const api = routes({

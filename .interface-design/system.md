@@ -50,6 +50,10 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   with copyable rows; an empty list says "None". Everything is a text node: article and model text never becomes
   HTML or a link. A Formatted/JSON toggle (JSON wraps, `.code-block-wrap`); the result is only ever the workflow's
   last step, never an earlier step's output.
+- **What changed** (`ui/src/workflows/DocumentChanges.tsx`, `diff.ts`): two versions of a library document as lines
+  with + and −, as `ins` and `del` and with colour as a second cue; unchanged runs fold to a count. In an editor it is
+  a `<details>` whose summary carries the counts, open when the edit is an assistant draft. In History each version
+  opens its changes under its row.
 - **Runs list** (`ui/src/workflows/RunsPage.tsx`, the Runs tab): run, workflow name, subject (the article's number
   and title, else the inputs), status in words, queued, took; filters (workflow, status group) in the URL; the
   assistant's own runs only when chosen; polls while any run is active and says when queued runs have no worker.

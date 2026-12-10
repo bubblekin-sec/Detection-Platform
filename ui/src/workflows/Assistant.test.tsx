@@ -419,6 +419,10 @@ describe('Editing an assistant draft', () => {
     expect(screen.getByText('Version 4 was saved after this draft was made')).toBeInTheDocument()
     expect(screen.queryByText(/switches it on/)).not.toBeInTheDocument() // run by hand: saving starts nothing
     expect(screen.getByLabelText('Definition (JSON)')).toHaveValue(JSON.stringify(DOCUMENT, null, 2))
+    // What it changes is in view, not behind a click.
+    const changes = screen.getByText(/^Changes from version 4: 1 line added, 1 removed/).closest('details')!
+    expect(changes).toHaveAttribute('open')
+    expect(changes.querySelector('ins')).toHaveTextContent('"description"')
     // The draft is an unsaved edit: leaving asks first.
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await user.click(screen.getByRole('link', { name: 'Library' }))

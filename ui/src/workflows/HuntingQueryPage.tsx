@@ -222,6 +222,7 @@ export function HuntingQueryPage({
           current={query.version}
           href={(number) => huntingQueryHref(name, { version: number === latest ? null : number })}
           onOpen={(event, href) => go(event, href)}
+          load={(number) => getHuntingQuery(name, number).then((found) => found.document)}
         />
       )}
     </article>
