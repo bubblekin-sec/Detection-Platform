@@ -7,6 +7,7 @@ import {
   movesFor,
   ownSlots,
   moveToSlot,
+  placeOf,
   nudge,
   places,
   removeStep,
@@ -22,7 +23,10 @@ import {
   agentLimitsText, allSteps, DAY_NAMES, DAYS, parseReference, scheduleDays, scheduleTimes, triggerText, WEEKDAYS, type Day, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
 } from './definitions'
 import { GraphBoundary } from './GraphBoundary'
-import { forEachOutput, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
+import { sourceFields } from './schemaEdit'
+import { forEachOutput, inlined, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
+import type { SkillEdit, SkillProblem } from './skillEdit'
+import { SkillPanel } from './SkillPanel'
 import { StepInspector, type StepProblem } from './StepInspector'
 import { useDraft } from './useDraft'
 
@@ -38,23 +42,36 @@ export interface CanvasProblem {
 /** What the column beside the canvas shows: the selected step (or the workflow's settings), or the assistant. */
 export type CanvasSide = 'details' | 'assistant'
 
+/** The skill form's state, which the editor holds: the canvas mounts afresh on a view switch. */
+export interface SkillEditing {
+  edit: SkillEdit
+  shown: boolean
+  problems: SkillProblem[]
+  failure: string | null
+  saving: boolean
+  onChange: (update: (edit: SkillEdit) => SkillEdit) => void
+  onSave: () => void
+  onClose: () => void
+  onShow: () => void
+}
+
 const INPUT_TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object']
 
 /** The palette and the schemas the source picker reads. Loaded once; skill documents as the workflow uses them. */
-function useCatalog(document: WorkflowDoc) {
+function useCatalog(document: WorkflowDoc, version: number) {
   const [tools, setTools] = useState<Map<string, ToolInfo> | null>(null)
   const [skills, setSkills] = useState<DefinitionSummary[] | null>(null)
   const [skillDocs, setSkillDocs] = useState<Map<string, SkillDoc>>(new Map())
   const [error, setError] = useState<string | null>(null)
   const asked = useRef(new Set<string>())
-  const [visit, setVisit] = useState(0)
+  const [visits, setVisits] = useState(0)
+  const visit = visits + version
+  const looked = useRef(visit)
+  const loaded = useRef(false)
 
-  // A skill may have been saved in another tab (a draft the workflow needs, say): look again on coming back.
+  // A skill may have been saved here (`version`) or in another tab: look again then, and on coming back.
   useEffect(() => {
-    const back = () => {
-      asked.current.clear()
-      setVisit((n) => n + 1)
-    }
+    const back = () => setVisits((n) => n + 1)
     window.addEventListener('focus', back)
     return () => window.removeEventListener('focus', back)
   }, [])
@@ -64,11 +81,13 @@ function useCatalog(document: WorkflowDoc) {
     Promise.all([listTools(), listDefinitions('skill')])
       .then(([toolList, skillList]) => {
         if (!current) return
+        loaded.current = true
         setTools(new Map(toolList.map((tool) => [tool.name, tool])))
         setSkills(skillList)
+        setError(null)
       })
       .catch((failure) => {
-        if (!current || visit > 0) return // what was loaded before still serves
+        if (!current || loaded.current) return // what was loaded before still serves
         setTools(new Map())
         setSkills([])
         setError(describeError(failure))
@@ -83,6 +102,10 @@ function useCatalog(document: WorkflowDoc) {
     .sort()
     .join(' ')
   useEffect(() => {
+    if (looked.current !== visit) {
+      looked.current = visit
+      asked.current.clear()
+    }
     for (const slug of wanted.split(' ').filter((candidate) => candidate && !asked.current.has(candidate))) {
       asked.current.add(slug)
       getDefinition('skill', slug)
@@ -103,8 +126,13 @@ function schemaReader(document: WorkflowDoc, tools: Map<string, ToolInfo>, skill
     if (step.type === 'tool') return (step.tool && (tools.get(step.tool)?.output_schema as JsonSchema)) || null
     if (step.type === 'skill' || step.type === 'agent') return (step.skill && (skillDocs.get(step.skill)?.output_schema as JsonSchema)) || null
     if (step.type === 'for_each') {
-      const item = itemOf(id, depth + 1) ?? {}
-      return { ...forEachOutput(item), $defs: item.$defs }
+      const whole = (schema: JsonSchema | null) => (schema ? inlined(schema, schema) : {})
+      const subs = step.steps ?? []
+      return forEachOutput(
+        whole(itemOf(id, depth + 1)),
+        Object.fromEntries(subs.map((sub) => [sub.id, whole(outputOf(sub.id, depth + 1))])),
+        subs.some((sub) => sub.type === 'agent'),
+      )
     }
     return null
   }
@@ -137,6 +165,10 @@ export function WorkflowCanvas({
   assistantNote,
   preview,
   onEndPreview,
+  catalogVersion,
+  skill,
+  onNewSkill,
+  onEditSkill,
 }: {
   document: WorkflowDoc
   isNew: boolean
@@ -155,10 +187,15 @@ export function WorkflowCanvas({
   assistantNote: string | null // what it is doing while its panel is hidden
   preview: { document: WorkflowDoc; marks: Record<string, string> } | null // a proposed change, drawn instead and not editable
   onEndPreview: () => void
+  catalogVersion: number // raised when a skill is saved here: the tools and skills are read again
+  skill: SkillEditing | null // a skill being written or changed, in place of the details while it is shown
+  onNewSkill: (place: Place, name: string) => void
+  onEditSkill: (slug: string, step: string) => void
 }) {
-  const { tools, skills, skillDocs, error } = useCatalog(document)
+  const { tools, skills, skillDocs, error } = useCatalog(document, catalogVersion)
   const [adding, setAdding] = useState<Place | null>(null)
   const filterRef = useRef<HTMLInputElement>(null)
+  const column = useRef<HTMLDivElement>(null)
   const returnTo = useRef<string | null>(null) // the slot whose chooser was cancelled: focus goes back to it
   const catalog: Catalog | null = useMemo(
     () =>
@@ -210,6 +247,17 @@ export function WorkflowCanvas({
     return wiringNotes(document, id, schema ? (resolve(schema, schema).required ?? []) : [])
   }
 
+  // What the skill being written could take: whatever is in scope where its step is, or will be.
+  const skillPlace = skill?.edit.target ? ('place' in skill.edit.target ? skill.edit.target.place : placeOf(document, skill.edit.target.step)) : null
+  const skillSources = () => {
+    if (!catalog || !skillPlace) return []
+    try {
+      return sourceFields(document, skillPlace, catalog)
+    } catch {
+      return [] // its loop is gone: the skill can still be saved
+    }
+  }
+
   function add(step: StepDoc) {
     if (!adding) return
     const place = adding
@@ -219,7 +267,7 @@ export function WorkflowCanvas({
 
   return (
     <div className="canvas-layout">
-      <div className="canvas-column">
+      <div className="canvas-column" tabIndex={-1} ref={column}>
         {error && (
           <p className="banner banner-error" role="alert">
             Could not load the tools and skills: {error} The canvas still edits; inputs are shown as written.
@@ -228,7 +276,14 @@ export function WorkflowCanvas({
         {preview && (
           <div className="banner banner-info preview-bar" role="status">
             <strong>Showing the proposed change. Not applied.</strong>{' '}
-            <button type="button" className="link-button" onClick={onEndPreview}>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                onEndPreview()
+                column.current?.focus() // this button goes with the preview
+              }}
+            >
               Back to mine
             </button>
           </div>
@@ -275,8 +330,29 @@ export function WorkflowCanvas({
             </button>
           ))}
         </div>
+        {side === 'details' && skill && !skill.shown && (
+          <p className="banner banner-info">
+            Unsaved skill {skill.edit.document.slug ? <code>{skill.edit.document.slug}</code> : 'without a name'}.{' '}
+            <button type="button" className="link-button" onClick={skill.onShow}>
+              Continue editing it
+            </button>
+          </p>
+        )}
         {side === 'assistant' ? (
           assistant
+        ) : skill?.shown ? (
+          <SkillPanel
+            edit={skill.edit}
+            workflow={document.slug}
+            sources={skillSources()}
+            tools={tools && tools.size > 0 ? [...tools.values()] : null}
+            problems={skill.problems}
+            failure={skill.failure}
+            saving={skill.saving}
+            onChange={skill.onChange}
+            onSave={skill.onSave}
+            onClose={skill.onClose}
+          />
         ) : !catalog ? (
           <p className="muted">Loading tools and skills…</p>
         ) : adding ? (
@@ -286,6 +362,10 @@ export function WorkflowCanvas({
             catalog={catalog}
             filterRef={filterRef}
             onChoose={add}
+            onNewSkill={(name) => {
+              setAdding(null)
+              onNewSkill(adding, name)
+            }}
             onCancel={cancelAdding}
           />
         ) : exists ? (
@@ -332,6 +412,7 @@ export function WorkflowCanvas({
               }}
               onSelect={onSelect}
               onEditJson={onEditJson}
+              onEditSkill={(slug) => onEditSkill(slug, selected)}
             />
           </GraphBoundary>
         ) : (
@@ -355,6 +436,7 @@ function AddStep({
   catalog,
   filterRef,
   onChoose,
+  onNewSkill,
   onCancel,
 }: {
   document: WorkflowDoc
@@ -362,6 +444,7 @@ function AddStep({
   catalog: Catalog
   filterRef: RefObject<HTMLInputElement | null>
   onChoose: (step: StepDoc) => void
+  onNewSkill: (name: string) => void // the filter's text, which nothing may have matched
   onCancel: () => void
 }) {
   const [filter, setFilter] = useState('')
@@ -425,6 +508,10 @@ function AddStep({
         <label htmlFor={filterId}>Filter</label>
         <input id={filterId} ref={filterRef} value={filter} onChange={(event) => setFilter(event.target.value)} />
       </div>
+      <button type="button" className="add-step-entry" onClick={() => onNewSkill(filter.trim())}>
+        <strong>New skill{filter.trim() && ` “${filter.trim()}”`}…</strong>
+        <span className="muted small">One model call you describe here: extract, classify, summarise, judge or rewrite.</span>
+      </button>
       {groups.map((group) =>
         group.entries.length === 0 ? null : (
           <div key={group.title} role="group" aria-label={group.title}>

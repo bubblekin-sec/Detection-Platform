@@ -9,8 +9,7 @@ const MARK = { added: '+', removed: '−', same: ' ', skipped: '⋯' } as const
 
 /** What differs between two versions of a library document, as lines added and removed. */
 export function DocumentChanges({ before, after }: { before: Doc; after: Doc }) {
-  const diff = useMemo(() => diffDocuments(before, after), [before, after])
-  return <Sections diff={diff} />
+  return <Sections diff={useDiff(before, after)!} />
 }
 
 /**
@@ -18,12 +17,7 @@ export function DocumentChanges({ before, after }: { before: Doc; after: Doc }) 
  * is what a person approves; folded to its counts for their own edit. `after` is null while the text doesn't parse.
  */
 export function EditChanges({ before, after, version, open }: { before: Doc; after: Doc | null; version: number; open: boolean }) {
-  const key = after && JSON.stringify(after)
-  const beforeKey = JSON.stringify(before)
-  const diff = useMemo(
-    () => (key === null ? null : diffDocuments(JSON.parse(beforeKey) as Doc, JSON.parse(key) as Doc)),
-    [beforeKey, key],
-  )
+  const diff = useDiff(before, after)
   return (
     <details className="panel document-changes" open={open}>
       <summary>
@@ -31,6 +25,16 @@ export function EditChanges({ before, after, version, open }: { before: Doc; aft
       </summary>
       {diff && <Sections diff={diff} />}
     </details>
+  )
+}
+
+/** Compared again only when either document says something else, however often it is parsed afresh. */
+function useDiff(before: Doc, after: Doc | null): DocumentDiff | null {
+  const beforeText = JSON.stringify(before)
+  const afterText = after && JSON.stringify(after)
+  return useMemo(
+    () => (afterText === null ? null : diffDocuments(JSON.parse(beforeText) as Doc, JSON.parse(afterText) as Doc)),
+    [beforeText, afterText],
   )
 }
 

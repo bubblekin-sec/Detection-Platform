@@ -48,6 +48,7 @@ export function StepInspector({
   onDelete,
   onSelect,
   onEditJson,
+  onEditSkill,
 }: {
   document: WorkflowDoc
   id: string
@@ -61,6 +62,7 @@ export function StepInspector({
   onDelete: () => void
   onSelect: (id: string | null) => void
   onEditJson: () => void
+  onEditSkill: (slug: string) => void // in the form beside the canvas
 }) {
   const step = allSteps(document).find((candidate) => candidate.id === id)!
   const at = placeOf(document, id)!
@@ -157,7 +159,7 @@ export function StepInspector({
         } />
       )}
       {(step.type === 'skill' || step.type === 'agent') && (
-        <SkillField step={step} catalog={catalog} problems={fieldProblems('skill')} onChange={(skill) => set({ skill }, `Changed ${id} to ${skill}.`)} />
+        <SkillField step={step} catalog={catalog} onEdit={onEditSkill} problems={fieldProblems('skill')} onChange={(skill) => set({ skill }, `Changed ${id} to ${skill}.`)} />
       )}
 
       {step.type === 'for_each' && !odd.includes('items') && (
@@ -357,7 +359,7 @@ function ToolField({ step, catalog, problems, onChange }: {
   )
 }
 
-function SkillField({ step, catalog, problems, onChange }: { step: StepDoc; catalog: Catalog; problems: StepProblem[]; onChange: (skill: string) => void }) {
+function SkillField({ step, catalog, problems, onChange, onEdit }: { step: StepDoc; catalog: Catalog; problems: StepProblem[]; onChange: (skill: string) => void; onEdit: (slug: string) => void }) {
   const inputId = useId()
   // The server's rule: an agent step runs a skill that lists tools, a skill step one that lists none.
   const choices = catalog.skills.filter((skill) => (step.type === 'agent') === Boolean(skill.allowed_tools?.length))
@@ -377,9 +379,9 @@ function SkillField({ step, catalog, problems, onChange }: { step: StepDoc; cata
         <p className="muted small">
           {current.description} {current.model_tier ? `· ${TIER_TEXT[current.model_tier]}` : ''}
           {step.type === 'agent' ? ` · ${agentLimitsText(current)}` : ''}{' '}
-          <a href={`/library/skills/${encodeURIComponent(current.slug)}`} target="_blank" rel="noreferrer">
-            Open skill
-          </a>
+          <button type="button" className="link-button" onClick={() => onEdit(current.slug)}>
+            Edit skill
+          </button>
         </p>
       )}
       <Messages problems={problems} />

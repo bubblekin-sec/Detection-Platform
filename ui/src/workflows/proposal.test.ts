@@ -42,6 +42,22 @@ describe('changesTo', () => {
     expect(changesTo(before, after)).toMatchObject({ added: [], removed: [], changed: [], moved: ['a'] })
   })
 
+  it('never calls a correction no change: unknown fields, repeated ids, misplaced steps, a wrong kind', () => {
+    const fixed = doc([tool('a'), tool('b')])
+    const broken: unknown[] = [
+      { ...fixed, timeout: 5 },
+      { ...fixed, limits: { token_budget: 100000, retries: 2 } },
+      { ...fixed, kind: 'flow' },
+      { ...fixed, trigger: { type: 'manual', at: 'noon' } },
+      doc([tool('a'), tool('b'), tool('b')]),
+      doc([tool('a', { steps: [] }), tool('b')]),
+    ]
+
+    for (const document of broken) {
+      expect(changesTo(document as WorkflowDoc, fixed).settings, JSON.stringify(document)).toEqual(['document structure'])
+    }
+  })
+
   it('names the settings that differ', () => {
     const change = changesTo(
       doc([tool('a')]),

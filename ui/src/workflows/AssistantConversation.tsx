@@ -10,11 +10,17 @@ import { RunProposal } from './RunProposal'
 import { HISTORY_TURNS, MAX_MESSAGE, type Assistant, type Reply } from './useAssistant'
 import type { useWorkflowRun } from './useWorkflowRun'
 
+/** What the editor's panel draws for a reply itself, and the drafts that covers (they get no row). */
+export interface DrawnHere {
+  drafts: number[]
+  card: ReactNode
+}
+
 const COUNT_FROM = 3600 // show the character count once a message gets near the limit
 
 /**
- * The messages so far, each reply with what it drafted, filed or proposed. `proposal` draws a reply's change to the
- * workflow that is open in the editor, in place of the row of the draft that holds it.
+ * The messages so far, each reply with what it drafted, filed or proposed. `proposal` draws what a reply changes in the
+ * editor the conversation sits beside, in place of those drafts' rows.
  */
 export function Transcript({
   assistant,
@@ -23,7 +29,7 @@ export function Transcript({
 }: {
   assistant: Assistant
   onNavigate: (href: string) => void
-  proposal?: (index: number, reply: Reply) => { draftId: number; card: ReactNode } | null
+  proposal?: (index: number, reply: Reply) => DrawnHere | null
 }) {
   const { entries, awaiting, state, sending, workerDown, sendAgain } = assistant
   return (
@@ -179,7 +185,7 @@ function ReplyBody({
   onSendAgain: (() => void) | null
   busy: boolean
   workerDown: boolean
-  proposal: { draftId: number; card: ReactNode } | null
+  proposal: DrawnHere | null
 }) {
   const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
   const runHref = `/workflow-runs/${entry.runId}`
@@ -188,7 +194,7 @@ function ReplyBody({
   // A tool request is stored beside the drafts but is not one: nothing to save, a developer builds it. Nor is a
   // proposed run: nothing to save, a person starts it here.
   const proposals = entry.drafts.filter((draft) => draft.kind === 'run_request')
-  const saved = entry.drafts.filter((draft) => draft.kind !== 'run_request' && draft.id !== proposal?.draftId)
+  const saved = entry.drafts.filter((draft) => draft.kind !== 'run_request' && !proposal?.drafts.includes(draft.id))
   const requests = saved.filter((draft) => draft.kind === 'tool_request').length
   const definitions = saved.length - requests
   return (

@@ -19,9 +19,9 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from workflow_engine import Caps, ToolRegistry, validate_workflow
+from workflow_engine import Caps, Invalid, ToolRegistry, validate_workflow
 from workflow_engine.coverage import VERDICTS
-from workflow_engine.store import latest_skill, save_workflow
+from workflow_engine.store import is_archived, latest_skill, save_workflow
 from workflow_engine.triggers import queue_checked_run
 
 CASES_PATH = Path(__file__).parent / "eval" / "coverage-cases.json"
@@ -92,6 +92,9 @@ def queue_evaluation(session: Session, registry: ToolRegistry, caps: Caps, autho
                           skills=lambda slug: latest_skill(session, slug))
         for judge in judges
     ]
+    archived = [definition.slug for definition in definitions if is_archived(session, "workflow", definition.slug)]
+    if archived:
+        raise Invalid([f"{', '.join(archived)}: archived; restore to run the evaluation"])
     run_ids = []
     for definition in definitions:
         version, _ = save_workflow(session, definition, author, now)

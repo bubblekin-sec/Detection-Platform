@@ -470,7 +470,7 @@ describe('Editing an assistant draft', () => {
       ] }),
     })
     const user = userEvent.setup()
-    window.history.pushState(null, '', '/library/new/skill?draft=12')
+    window.history.pushState(null, '', '/library/new/skill?draft=12&view=json')
     render(<App />)
 
     const approves = await screen.findByRole('region', { name: 'What saving approves' })

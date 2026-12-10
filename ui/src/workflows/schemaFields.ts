@@ -17,6 +17,7 @@ export interface JsonSchema {
   $ref?: string
   $defs?: Record<string, JsonSchema>
   default?: unknown
+  const?: unknown
 }
 
 /** A schema with its `$ref` followed and a nullable `anyOf` ([X, null]) reduced to X. */
@@ -77,12 +78,46 @@ export function fieldsOf(root: JsonSchema, depth = 2): Field[] {
   return found
 }
 
-/** What a for_each step outputs (workflow_engine/definitions.py), given its item's schema. */
-export function forEachOutput(item: JsonSchema): JsonSchema {
+/** `schema` with each reference replaced by what it names, so it can sit inside another schema; a model that refers to
+ * itself is left untyped where it repeats. */
+export function inlined(schema: JsonSchema, root: JsonSchema, within: string[] = []): JsonSchema {
+  if (schema.$ref !== undefined) {
+    const { $ref, ...beside } = schema
+    if (within.includes($ref)) return {}
+    return { ...inlined(root.$defs?.[$ref.replace('#/$defs/', '')] ?? {}, root, [...within, $ref]), ...beside }
+  }
+  const { $defs: _defs, ...found } = schema
+  const inner = (child: JsonSchema) => inlined(child, root, within)
+  if (found.properties) found.properties = Object.fromEntries(Object.entries(found.properties).map(([name, child]) => [name, inner(child)]))
+  if (found.items) found.items = inner(found.items)
+  if (found.anyOf) found.anyOf = found.anyOf.map(inner)
+  return found
+}
+
+const orNull = (schema: JsonSchema): JsonSchema => ({ anyOf: [schema, { type: 'null' }] })
+
+/**
+ * What a for_each step outputs (workflow_engine/definitions.py), given its item's schema and each sub-step's output
+ * ({} where it isn't known). A failed item lacks the outputs it didn't reach. `traces`: it has an agent sub-step.
+ */
+export function forEachOutput(item: JsonSchema, outputs: Record<string, JsonSchema>, traces: boolean): JsonSchema {
+  const properties: Record<string, JsonSchema> = {
+    index: { type: 'integer' },
+    item,
+    status: { type: 'string', enum: ['succeeded', 'failed'] },
+    error: orNull({ type: 'string' }),
+    outputs: {
+      type: 'object',
+      properties: Object.fromEntries(Object.entries(outputs).map(([id, output]) => [id, orNull(output)])),
+      required: Object.keys(outputs),
+    },
+    ...(traces && { traces: { type: 'object' } }),
+  }
   return {
     type: 'object',
+    required: ['items', 'succeeded', 'failed'],
     properties: {
-      items: { type: 'array', items: { type: 'object', properties: { index: { type: 'integer' }, item, status: { type: 'string' }, error: { type: 'string' }, outputs: { type: 'object' } } } },
+      items: { type: 'array', items: { type: 'object', properties, required: Object.keys(properties) } },
       succeeded: { type: 'integer' },
       failed: { type: 'integer' },
     },

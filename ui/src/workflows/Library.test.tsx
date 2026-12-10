@@ -540,7 +540,7 @@ describe('Definition editor', () => {
   it('edits a skill’s instructions as text and refuses a new slug that already exists', async () => {
     routes({ 'GET /api/skills/new-skill': () => ({ status: 200, body: version(1) }) })
     const user = userEvent.setup()
-    open('/library/new/skill')
+    open('/library/new/skill?view=json')
 
     const instructions = await screen.findByLabelText('Instructions')
     expect(instructions).toHaveValue('Say what the model should do with its input, and what to return.')

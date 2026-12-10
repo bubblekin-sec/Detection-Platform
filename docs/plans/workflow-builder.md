@@ -3,7 +3,7 @@
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
 5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set), 8 (canvas) and
 9 (triggers and export) on 2026-12-04; see their notes. Every planned slice is built. Work since is in "After the slices"
-and "Building with the assistant" (increment 1 of 6 done on 2026-12-10).
+and "Building with the assistant" (increments 1 and 2 of 6 done on 2026-12-10).
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -653,9 +653,8 @@ exist yet, try it, fix it, save it" and ranked six increments. The canvas stays 
 switches between **Details**, **Assistant** and, later, **Runs**.
 
 1. **Assistant beside the canvas** (done 2026-12-10, notes below).
-2. **Skills beside the canvas.** A form (instructions, input and output fields, tier, limits, tools) with JSON second;
-   create or edit a step's skill without leaving the canvas, and save it as its own version. Needs
-   `POST /api/skills/{slug}/validate`.
+2. **Skills beside the canvas** (done 2026-12-10, notes below). A form (instructions, input and output fields, tier,
+   limits, tools) with JSON second; create or edit a step's skill without leaving the canvas, saved as its own version.
 3. **Try it on the canvas.** Save and run without leaving the editor; each node shows its status and, selected, its
    output or error. Only saved versions run (`wf_runs.workflow_version_id` is required).
 4. **Wire new steps automatically** from sources in scope with the same name and a compatible type.
@@ -693,6 +692,32 @@ a field path, `$input` or `$item`), pan and zoom, multi-select.
   rename "that new step" to an id already in use, it asked which step was meant (run 27, 9 s, 10,329 tokens).
 - **Open:** messages count against `ASSISTANT_MAX_MESSAGES_PER_DAY` (20), which building by conversation will use faster; the
   panel doesn't show how many are left. Two edits to the same step aren't merged.
+
+- **After review** (of Archive and this increment): another workflow's draft is never offered as a change to a new one; a
+  preview ends when another message is sent or answered; a correction the step comparison can't name (an unknown field,
+  a repeated id) shows as "document structure" and can be applied; whether a proposal is applied follows the undo history
+  and survives a save; the summary says what each step runs, not only the id the model chose, and the model's note is
+  quoted as its own; a check that comes back after a later edit is ignored. An import no longer fails over an archived
+  workflow whose skill is archived too, and a run isn't re-run with a skill archived since.
+
+### Increment 2 notes
+
+- **Where.** "New skill…" heads the Add step chooser (named from the filter's text), "Edit skill" is on a skill or agent
+  step, and "Review" is on a skill the assistant drafted. All open `SkillPanel.tsx` in the Details column. Its state is
+  in `DefinitionEditor` (`SkillEdit` in `skillEdit.ts`): looking at another step leaves the skill a click away, and
+  unsaved skill edits count in the leave question. A skill's own editor shows the same `SkillForm.tsx` as its Form view,
+  beside JSON; both edit one document.
+- **Fields.** `SchemaEditor.tsx` edits names, types, required, meaning, allowed values and two levels of nested objects;
+  deeper levels and lists of lists are shown, and edited as JSON. Bounds and patterns the form has no control for are kept.
+- **Taking a value from an earlier step** (`sourceFields`, `asSkillSchema` in `schemaEdit.ts`) adds an input field with
+  the source's exact type, every nested field declared (a skill refuses one it doesn't declare, which is what failed run
+  23), optional when the source may be null, and wires it when the skill is saved. What a skill can't take (free-form
+  objects) isn't offered. A loop's output now carries its sub-steps' outputs in the canvas's schemas too. Checked by
+  taking all 17 values `soc-briefing-iocs-enriched` offers after its loop, and validating the result with the engine.
+- **Saving** makes the skill's version at once and then one canvas edit: the new step at its slot, or the step it was
+  opened from with any new wiring. A skill with tools runs in an agent step and one without in a skill step, so its
+  steps change type with it. The panel says which other workflows run the new version from their next run.
+- **No validate route for skills:** a refused save saves nothing and returns the same problems, shown by their fields.
 
 ## Keeping the handoff current
 

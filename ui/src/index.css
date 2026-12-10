@@ -2801,3 +2801,44 @@ button.add-step-entry:hover {
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* A skill as a form, on its page and beside the canvas. */
+.skill-form,
+.schema-editor,
+.skill-tools {
+  display: grid;
+  gap: 12px;
+}
+
+.skill-form {
+  max-width: 80ch;
+}
+
+.skill-form details > :not(summary) {
+  margin-top: 12px;
+}
+
+.skill-tools,
+.schema-field {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.schema-field {
+  display: grid;
+  gap: 8px;
+}
+
+.schema-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.schema-field-row .field {
+  flex: 1 1 9rem;
+  min-width: 0;
+}

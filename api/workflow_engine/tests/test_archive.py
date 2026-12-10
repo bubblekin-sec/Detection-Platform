@@ -1,12 +1,13 @@
 """Archiving: out of use everywhere a definition can be listed, run, triggered, saved or exported, and back again."""
 
+import json
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
 
 from workflow_engine.export import export_definitions
-from workflow_engine.importing import plan_import
+from workflow_engine.importing import apply_import, plan_import
 from workflow_engine.store import (
     NotRerunnable, Run, StillUsed, TriggerFire, archive_definition, definition_versions, find_definition,
     latest_definitions, latest_skill, latest_version, queue_rerun, restore_definition, save_skill, save_workflow,
@@ -127,3 +128,30 @@ def test_the_export_drops_an_archived_definition_s_file_and_an_import_leaves_it_
 
     restore_definition(session, "workflow", "greeting")
     assert export_definitions(session, tmp_path).written == ["workflows/greeting.json"]
+
+
+def test_an_import_leaves_an_archived_workflow_and_its_archived_skill_alone_and_takes_the_rest(session, tmp_path):
+    save_skill(session, validate_skill(BEHAVIOURS_SKILL), "tester", NOW)
+    save(session, FIND)
+    export_definitions(session, tmp_path)
+    archive(session)
+    archive(session, "skill", "find-behaviours")
+    (tmp_path / "workflows" / "other.json").write_text(json.dumps(workflow(GREET, inputs=[]) | {"slug": "other"}), encoding="utf-8")
+
+    items = plan_import(session, tmp_path, make_registry())
+
+    assert [(item.path, item.status) for item in items] == [
+        ("skills/find-behaviours.json", "archived"), ("workflows/greeting.json", "archived"), ("workflows/other.json", "new")]
+    assert len(apply_import(session, items, "tester", NOW)) == 1
+
+
+def test_a_run_is_not_rerun_with_a_skill_archived_since(session):
+    save_skill(session, validate_skill(BEHAVIOURS_SKILL), "tester", NOW)
+    failed = run(session, save(session, FIND))
+    failed.status = "failed"
+    session.commit()
+    save(session, GREET)  # the next version no longer uses the skill
+    archive(session, "skill", "find-behaviours")
+
+    with pytest.raises(NotRerunnable, match="archived skill \\(find-behaviours\\)"):
+        queue_rerun(session, failed.id, started_by="ann", token_budget=1, now=NOW)

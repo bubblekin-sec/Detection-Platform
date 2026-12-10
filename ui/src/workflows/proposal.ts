@@ -52,7 +52,28 @@ function order(document: WorkflowDoc): { id: string; parent: string }[] {
   ])
 }
 
+/** A whole document, defaults filled in as the stored form has them and everything else as it is written. */
+function whole(document: WorkflowDoc): string {
+  const step = (found: StepDoc): unknown =>
+    found.type === 'for_each' ? { max_items: 50, ...found, steps: (found.steps ?? []).map(step) } : { input: {}, ...found }
+  const given = document.trigger as Record<string, unknown> | undefined
+  return canonical({
+    format_version: 1, kind: 'workflow', description: '', ...document,
+    trigger: given?.type === 'schedule' ? trigger(given) : { type: 'manual', ...given },
+    inputs: (document.inputs ?? []).map((input) => ({ required: true, description: '', ...input })),
+    limits: { token_budget: 100000, ...document.limits },
+    steps: (document.steps ?? []).map(step),
+  })
+}
+
 export function changesTo(current: WorkflowDoc, proposed: WorkflowDoc): ProposedChange {
+  const change = named(current, proposed)
+  // Something else differs: a field the format doesn't have, or two steps with one id, which a correction takes out.
+  if (isEmpty(change) && whole(current) !== whole(proposed)) change.settings.push('document structure')
+  return change
+}
+
+function named(current: WorkflowDoc, proposed: WorkflowDoc): ProposedChange {
   const before = new Map(allSteps(current).map((step) => [step.id, step]))
   const after = new Map(allSteps(proposed).map((step) => [step.id, step]))
   const kept = (document: WorkflowDoc) =>

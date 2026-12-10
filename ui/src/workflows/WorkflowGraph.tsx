@@ -118,6 +118,7 @@ export default function WorkflowGraph({
   const touching = new Set(
     selected ? graph.edges.filter((e) => e.source === selected || e.target === selected).map((e) => e.id) : [],
   )
+  const markOf = (id: string) => (marks && Object.hasOwn(marks, id) ? marks[id] : undefined) // `constructor` is a valid step id
   const dropTargets = new Set(drag && editing ? editing.movesFor(drag.id).map(key) : [])
   const steps: (StepNodeType & { top: number })[] = graph.nodes.map((node) => ({
     id: node.id,
@@ -128,12 +129,12 @@ export default function WorkflowGraph({
     width: node.width,
     height: node.height,
     style: { width: node.width, height: node.height },
-    data: { node, mark: marks?.[node.id] },
+    data: { node, mark: markOf(node.id) },
     selected: node.id === selected,
     selectable: node.kind !== 'input',
     draggable: editing !== undefined && node.kind !== 'input',
     zIndex: drag?.id === node.id ? 10 : undefined,
-    ariaLabel: marks?.[node.id] ? `${marks[node.id]}. ${node.ariaLabel}` : node.ariaLabel,
+    ariaLabel: markOf(node.id) ? `${markOf(node.id)}. ${node.ariaLabel}` : node.ariaLabel,
     top: node.y + (node.parent ? (byId.get(node.parent)?.y ?? 0) : 0),
   }))
   const slots: (SlotNodeType & { top: number })[] = editing

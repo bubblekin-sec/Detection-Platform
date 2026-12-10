@@ -383,6 +383,9 @@ def queue_rerun(session: Session, run_id: int, *, started_by: str, token_budget:
         .where(DefinitionVersion.id == source.workflow_version_id)
     ) is not None:
         raise NotRerunnable(f"run {run_id} is of an archived workflow; restore it to run it again")
+    archived = [slug for slug in sorted(source.skill_versions or {}) if is_archived(session, "skill", slug)]
+    if archived:
+        raise NotRerunnable(f"run {run_id} uses an archived skill ({', '.join(archived)}); restore it to run it again")
     newer = session.scalar(select(Run.id).where(Run.rerun_of == run_id).order_by(Run.id.desc()).limit(1))
     if newer is not None:
         raise NotRerunnable(f"run {run_id} was already re-run as run {newer}; re-run that one instead")

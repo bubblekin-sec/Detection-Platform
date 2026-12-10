@@ -6,11 +6,14 @@ import {
   describeError,
   getDefinition,
   getDraft,
+  listDefinitions,
   listDefinitionVersions,
   listRunDrafts,
+  listTools,
   saveDefinition,
   type DefinitionKind,
   type Draft,
+  type ToolInfo,
 } from '../api'
 import { definitionHref, setLeaveGuard } from '../routes'
 import { EditChanges } from './DocumentChanges'
@@ -18,10 +21,13 @@ import { DraftApproval } from './DraftApproval'
 import { DraftBanner, SaveSkillsFirst } from './DraftBanner'
 import { unsavedSkillDrafts } from './drafts'
 import { GraphBoundary } from './GraphBoundary'
-import { allSteps, canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type WorkflowDoc } from './definitions'
+import { allSteps, canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type SkillDoc, type WorkflowDoc } from './definitions'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 import { AssistantPanel } from './AssistantPanel'
-import { changesTo, marksOf } from './proposal'
+import { changesTo, marksOf, parseWorkflow } from './proposal'
+import { uniqueId, insertStep } from './canvasEdit'
+import { BLANK_SKILL, isSkillDirty, slugFrom, type SkillEdit, type SkillProblem } from './skillEdit'
+import { SkillForm } from './SkillForm'
 import { storeEntries, useAssistant } from './useAssistant'
 import { WorkflowCanvas, type CanvasProblem, type CanvasSide } from './WorkflowCanvas'
 
@@ -96,6 +102,7 @@ interface Loaded {
   instructions: string // skills only: edited as prose, put back on save
   from: number | null // the version the edit started from
   latest: number | null // the latest version when the editor opened
+  latestDocument: Record<string, unknown> | null // what saving replaces
   draft: Draft | null // `?draft=`: the assistant's draft is in the text, not yet saved
   skillDrafts: Draft[] // a workflow draft's skills drafted with it in its run and not saved yet
 }
@@ -126,12 +133,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * unsaved edit, so Save is the only way it becomes a version and leaving asks first.
  */
 async function loadBase(kind: DefinitionKind, slug: string | null, from: number | null): Promise<Loaded> {
-  if (!slug) return { ...split(kind, TEMPLATES[kind]), from: null, latest: null, draft: null, skillDrafts: [] }
-  const [found, versions] = await Promise.all([getDefinition(kind, slug, from ?? undefined), listDefinitionVersions(kind, slug)])
+  if (!slug) return { ...split(kind, TEMPLATES[kind]), from: null, latest: null, latestDocument: null, draft: null, skillDrafts: [] }
+  const [found, versions, newest] = await Promise.all([
+    getDefinition(kind, slug, from ?? undefined),
+    listDefinitionVersions(kind, slug),
+    from === null ? null : getDefinition(kind, slug),
+  ])
   return {
     ...split(kind, found.document),
     from: found.version,
     latest: versions[0]?.version ?? found.version,
+    latestDocument: (newest ?? found).document,
     draft: null,
     skillDrafts: [],
   }
@@ -190,7 +202,20 @@ export function DefinitionEditor({
   const [checking, setChecking] = useState(false)
   const [side, setSide] = useState<CanvasSide>('details')
   const [previewed, setPreviewed] = useState<Draft | null>(null) // a proposed change shown on the canvas, not applied
-  const [applied, setApplied] = useState<ReadonlySet<number>>(new Set()) // the assistant's drafts applied here
+  // The assistant's drafts applied here: the text each one made, which is in the undo history until it is undone; and
+  // those whose place in that history typing in the JSON cleared.
+  const [applied, setApplied] = useState<ReadonlyMap<number, string>>(new Map())
+  const [settled, setSettled] = useState<ReadonlySet<number>>(new Set())
+  const isApplied = (id: number) => settled.has(id) || (applied.has(id) && (text === applied.get(id) || past.includes(applied.get(id)!)))
+  const anyApplied = [...applied.keys()].some(isApplied)
+  // A skill written or changed beside the canvas. Its own save: the workflow stays an unsaved edit.
+  const [skillEdit, setSkillEdit] = useState<SkillEdit | null>(null)
+  const [skillShown, setSkillShown] = useState(false)
+  const [skillProblems, setSkillProblems] = useState<SkillProblem[]>([])
+  const [skillFailure, setSkillFailure] = useState<string | null>(null)
+  const [savingSkill, setSavingSkill] = useState(false)
+  const [catalogVersion, setCatalogVersion] = useState(0)
+  const [tools, setTools] = useState<ToolInfo[] | null>(null) // the skill form's list
   const inspectorHeading = useRef<HTMLHeadingElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const prose = useRef<HTMLTextAreaElement>(null)
@@ -204,19 +229,22 @@ export function DefinitionEditor({
     storageKey: kind === 'workflow' && slug !== null ? assistantKey(slug) : null,
     pollMs,
     enabled: side === 'assistant',
-    onReply: () => setCanvasNotice('The assistant replied.'), // a status beside Undo: said without moving focus
-    editing: () => ({
-      base: text,
-      sent: untouched
-        ? undefined // it would be asked to keep the template
-        : {
-            document: text,
-            ...(selected !== null && { selected_step: selected }),
-            problems: (problems ?? [])
-              .slice(0, 20)
-              .map((problem) => `${problem.path ?? 'document'}: ${problem.message}`.slice(0, 500)),
-          },
-    }),
+    onReply: (reply) => {
+      setPreviewed(null) // what it showed may no longer be the newest proposal
+      setCanvasNotice(reply.reply ? 'The assistant replied.' : 'The assistant gave no reply.') // said without moving focus
+    },
+    editing: () => {
+      setCanvasNotice(null)
+      setPreviewed(null)
+      if (untouched) return { base: text, sent: undefined } // it would be asked to keep the template
+      const shown = parseWorkflow(text) ?? {}
+      const now = (problems ?? []).flatMap((problem) => {
+        const path = currentPath(shown, problem) // where its step is now
+        return path === null && problem.step ? [] : [`${path ?? 'document'}: ${problem.message}`.slice(0, 500)]
+      })
+      const exists = selected !== null && allSteps(shown).some((step) => step.id === selected)
+      return { base: text, sent: { document: text, ...(exists && { selected_step: selected }), problems: now.slice(0, 20) } }
+    },
   })
 
   // The latest callback, without reloading the definition when the parent re-renders.
@@ -250,10 +278,29 @@ export function DefinitionEditor({
 
   const dirty = loaded !== null && (text !== loaded.text || instructions !== loaded.instructions)
 
-  // Ask before leaving an unsaved edit: in-app links through the leave guard, closing the tab through the browser.
+  // The skill form on a skill's own page lists the tools it may allow.
   useEffect(() => {
-    if (!dirty) return
-    const question = draft !== null ? `Leave without saving draft #${draft}?` : `Discard your unsaved edit of ${name}?`
+    if (kind !== 'skill') return
+    let current = true
+    listTools()
+      .then((found) => current && setTools(found))
+      .catch(() => {}) // the form says the list isn't loaded; the JSON still edits it
+    return () => {
+      current = false
+    }
+  }, [kind])
+
+  // Ask before leaving an unsaved edit: in-app links through the leave guard, closing the tab through the browser.
+  const skillDirty = isSkillDirty(skillEdit)
+  const skillName = skillEdit?.document.slug || 'without a name'
+  useEffect(() => {
+    if (!dirty && !skillDirty) return
+    const question =
+      draft !== null
+        ? `Leave without saving draft #${draft}?`
+        : dirty
+          ? `Discard your unsaved edit of ${name}${skillDirty ? ` and the skill ${skillName}` : ''}?`
+          : `Discard your unsaved skill ${skillName}?`
     setLeaveGuard(() => window.confirm(question))
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', onUnload)
@@ -261,11 +308,12 @@ export function DefinitionEditor({
       setLeaveGuard(null)
       window.removeEventListener('beforeunload', onUnload)
     }
-  }, [dirty, name, draft])
+  }, [dirty, skillDirty, skillName, name, draft])
 
   // The graph preview follows the last text that parsed. Typing here ends the canvas's undo history: undoing a canvas
   // edit would otherwise drop what was typed after it.
   function edit(next: string) {
+    setSettled(new Set([...settled, ...[...applied.keys()].filter(isApplied)]))
     setText(next)
     setPast([])
     setFuture([])
@@ -305,10 +353,120 @@ export function DefinitionEditor({
   /** The assistant's proposal in place of the workflow, as one edit to undo, then checked as saving would. */
   function applyProposal(draft: Draft) {
     const next = draft.document as WorkflowDoc
+    const nextText = JSON.stringify(next, null, 2)
     applyCanvas(next, 'Applied the proposed change. Undo takes it back.')
-    setApplied((before) => new Set(before).add(draft.id))
+    setApplied((before) => new Map(before).set(draft.id, nextText))
     if (selected !== null && !allSteps(next).some((step) => step.id === selected)) setSelected(null)
-    void check(JSON.stringify(next, null, 2), 'Applied the proposed change. No problems; not saved yet.')
+    void check(nextText, 'Applied the proposed change. No problems; not saved yet.')
+  }
+
+  // The canvas as it is when a request comes back, not as it was when it was sent.
+  const live = useRef({ text, applyCanvas })
+  useEffect(() => {
+    live.current = { text, applyCanvas }
+  })
+
+  /** Open a skill in the form beside the canvas, in place of any other being edited there. */
+  function showSkill(next: SkillEdit) {
+    if (skillDirty && !window.confirm(`Discard your unsaved skill ${skillName}?`)) return
+    setSkillEdit(next)
+    setSkillProblems([])
+    setSkillFailure(null)
+    setSide('details')
+    setSkillShown(true)
+  }
+
+  function closeSkill() {
+    if (skillDirty && !window.confirm(`Discard your unsaved skill ${skillName}?`)) return
+    setSkillEdit(null)
+    setSkillShown(false)
+    setFocusInspector((n) => n + 1)
+  }
+
+  /** A saved skill's latest version, or an assistant's change to it, with who else uses it. */
+  async function openSkill(slug: string, target: SkillEdit['target'], proposed?: Draft) {
+    try {
+      const [found, all] = await Promise.all([getDefinition('skill', slug), listDefinitions('skill')])
+      const document = found.document as SkillDoc
+      showSkill({
+        document: proposed ? (proposed.document as SkillDoc) : document,
+        saved: { document, version: found.version },
+        usedBy: all.find((skill) => skill.slug === slug)?.used_by ?? [],
+        target,
+        wires: {},
+        fromAssistant: proposed !== undefined,
+      })
+    } catch (error) {
+      setCanvasNotice(`Could not open the skill ${slug}: ${describeError(error)}`)
+    }
+  }
+
+  function reviewSkill(proposed: Draft) {
+    if (proposed.latest_version !== null) void openSkill(proposed.slug, null, proposed)
+    else showSkill({ document: proposed.document as SkillDoc, saved: null, usedBy: [], target: null, wires: {}, fromAssistant: true })
+  }
+
+  async function saveSkill() {
+    if (!skillEdit) return
+    const { document, saved } = skillEdit
+    const target = document.slug ?? ''
+    setSkillFailure(null)
+    setSkillProblems([])
+    if (!target) {
+      setSkillProblems([{ path: document.name ? 'slug' : 'name', message: 'Give the skill a name.' }])
+      return
+    }
+    setSavingSkill(true)
+    try {
+      if (!saved) {
+        const taken = await getDefinition('skill', target).then(
+          () => true,
+          (error) => (error instanceof ApiError && error.status === 404 ? false : Promise.reject(error)),
+        )
+        if (taken) {
+          setSkillProblems([{ path: 'slug', message: `'${target}' already exists: choose another slug, or add that skill's step and edit it.` }])
+          return
+        }
+      }
+      const result = await saveDefinition('skill', target, document as Record<string, unknown>)
+      placeSkill(skillEdit, result.saved.version)
+      setSkillEdit(null)
+      setSkillShown(false)
+      setCatalogVersion((n) => n + 1)
+      assistant.refreshDrafts()
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422) setSkillProblems(error.errors.map(splitError))
+      else setSkillFailure(`Could not save the skill: ${describeError(error)} It is still here.`)
+    } finally {
+      setSavingSkill(false)
+    }
+  }
+
+  /** The saved skill on the canvas: its new step, or the step it was opened from, wired to what its fields were taken
+   * from. A skill that calls tools runs in an agent step and any other in a skill step, so its steps change with it. */
+  function placeSkill({ document: skill, target, wires }: SkillEdit, version: number) {
+    const slug = skill.slug!
+    const said = `Saved the skill ${slug}, version ${version}`
+    const type = skill.allowed_tools?.length ? ('agent' as const) : ('skill' as const)
+    const input = Object.fromEntries(Object.entries(wires).filter(([field]) => Object.hasOwn(skill.input_schema?.properties ?? {}, field)))
+    const now = parseWorkflow(live.current.text)
+    if (!now || !canvasCanEdit(now)) return setCanvasNotice(`${said}.`)
+    if (target && 'place' in target) {
+      const id = uniqueId(now, slug)
+      try {
+        live.current.applyCanvas(insertStep(now, { id, type, skill: slug, input }, target.place), `${said}, and added ${id}.`, id)
+      } catch {
+        setCanvasNotice(`${said}. Its place is gone: add its step with a + on the canvas.`)
+      }
+      return
+    }
+    const next = structuredClone(now)
+    for (const step of allSteps(next)) {
+      if (step.skill !== slug) continue
+      step.type = type
+      if (target && step.id === target.step) step.input = { ...step.input, ...input }
+    }
+    live.current.applyCanvas(next, `${said}.`, target ? target.step : undefined)
   }
 
   /** Switch view. The canvas mounts afresh each time, so a pending focus request is dropped when it is left. */
@@ -360,6 +518,7 @@ export function DefinitionEditor({
 
   function selectStep(id: string | null) {
     setSelected(id)
+    setSkillShown(false) // an unsaved skill stays a click away
     if (id !== null) setFocusInspector((n) => n + 1)
   }
 
@@ -372,7 +531,7 @@ export function DefinitionEditor({
   }, [view])
 
   function showLine(offset: number) {
-    if (kind === 'workflow' && view !== 'json') {
+    if (view !== 'json') {
       pendingLine.current = offset
       switchView('json')
     } else {
@@ -445,7 +604,16 @@ export function DefinitionEditor({
           ? ` Version ${loaded.latest + 1} was saved by someone else after you opened version ${loaded.from}; yours is the newest.`
           : ''
       setLeaveGuard(null)
-      if (kind === 'workflow' && slug === null) storeEntries(assistantKey(target), assistant.entries) // it has a name now
+      // The conversation goes on over the saved version: under its name, now it has one, and knowing what was applied.
+      if (kind === 'workflow' && assistant.entries.length > 0) {
+        storeEntries(
+          assistantKey(target),
+          assistant.entries.map((entry) => {
+            const taken = entry.role === 'assistant' ? entry.drafts.filter((found) => isApplied(found.id)).map((found) => found.id) : []
+            return entry.role === 'assistant' && taken.length > 0 ? { ...entry, applied: [...(entry.applied ?? []), ...taken] } : entry
+          }),
+        )
+      }
       onSaved(
         definitionHref(kind, target),
         created
@@ -480,9 +648,11 @@ export function DefinitionEditor({
       if (!prepared) return
       sent = prepared.document
       await checkWorkflow(prepared.target, prepared.document)
+      if (live.current.text !== source) return // edited or undone since: it says nothing about what is shown
       setProblems([])
       setCanvasNotice(passed)
     } catch (error) {
+      if (live.current.text !== source) return
       if (error instanceof ApiError && error.status === 422 && sent) setProblems(keyed(sent, error.errors))
       else setFailure(`Could not check: ${describeError(error)}`)
     } finally {
@@ -546,10 +716,11 @@ export function DefinitionEditor({
   const parsedWorkflow = kind === 'workflow' && scan.error === null && canvasCanEdit(current)
   const syntaxLine = scan.error ? lineColumn(text, scan.error.offset).line : null
   const isWorkflow = kind === 'workflow'
-  const shownView: EditorView = isWorkflow ? view : 'json'
+  const shownView: EditorView = view // a skill's `canvas` view is its form
+  const skillDocument = !isWorkflow && scan.error === null && isObject(current) ? (current as SkillDoc) : null
   const fromOlder = loaded.from !== null && loaded.latest !== null && loaded.from !== loaded.latest
-  // What saving replaces, when that is what the edit started from (an older version isn't: its trigger isn't live).
-  const latestDocument = loaded.latest !== null && !fromOlder ? (JSON.parse(loaded.text) as WorkflowDoc) : null
+  // What saving replaces: the version whose trigger is live, whichever one the edit started from.
+  const latestDocument = loaded.latestDocument as WorkflowDoc | null
 
   return (
     <article className={`page definition-editor${kind === 'workflow' ? ' has-preview' : ''}`}>
@@ -581,7 +752,7 @@ export function DefinitionEditor({
         <DraftBanner noun={kind} draft={loaded.draft} latest={loaded.latest} versionHref={(version) => definitionHref(kind, loaded.draft!.slug, { version })} />
       )}
       <SaveSkillsFirst drafts={loaded.skillDrafts} />
-      {(loaded.draft || applied.size > 0) && (
+      {(loaded.draft || anyApplied) && (
         <DraftApproval
           kind={kind}
           text={text}
@@ -600,7 +771,7 @@ export function DefinitionEditor({
       {dirty && loaded.from !== null && (
         <EditChanges
           version={loaded.from}
-          open={loaded.draft !== null || applied.size > 0}
+          open={loaded.draft !== null || anyApplied}
           before={whole(kind, JSON.parse(loaded.text) as Record<string, unknown>, loaded.instructions)}
           after={scan.error === null && isObject(current) ? whole(kind, current, instructions) : null}
         />
@@ -645,7 +816,7 @@ export function DefinitionEditor({
                     </button>
                   )}
                 </span>
-                {isInstructions(kind, problem.path) && (
+                {isInstructions(kind, problem.path) && shownView === 'json' && (
                   <button type="button" className="link-button" onClick={() => prose.current?.focus()}>
                     Go to instructions
                   </button>
@@ -655,25 +826,46 @@ export function DefinitionEditor({
           </ul>
         </section>
       )}
-      {isWorkflow && (
-        <nav className="tabs" aria-label="Editor views">
-          {(['canvas', 'json'] as const).map((candidate) => (
-            <a
-              key={candidate}
-              href={viewHref(candidate)}
-              className={candidate === shownView ? 'tab is-selected' : 'tab'}
-              aria-current={candidate === shownView ? 'page' : undefined}
-              onClick={(event) => {
-                event.preventDefault()
-                switchView(candidate)
+      <nav className="tabs" aria-label="Editor views">
+        {(['canvas', 'json'] as const).map((candidate) => (
+          <a
+            key={candidate}
+            href={viewHref(candidate)}
+            className={candidate === shownView ? 'tab is-selected' : 'tab'}
+            aria-current={candidate === shownView ? 'page' : undefined}
+            onClick={(event) => {
+              event.preventDefault()
+              switchView(candidate)
+            }}
+          >
+            {candidate === 'json' ? 'JSON' : isWorkflow ? 'Canvas' : 'Form'}
+          </a>
+        ))}
+      </nav>
+      {shownView === 'canvas' && !isWorkflow && (
+        skillDocument ? (
+          <GraphBoundary resetKey={text} fallback="The form can't show this document. Edit it in the JSON view; Save lists what to fix.">
+            <SkillForm
+              document={{ ...skillDocument, instructions }}
+              isNew={slug === null}
+              tools={tools}
+              problems={problems ?? []}
+              onChange={({ instructions: told, ...rest }) => {
+                edit(JSON.stringify(rest, null, 2))
+                setInstructions(told ?? '')
               }}
-            >
-              {candidate === 'canvas' ? 'Canvas' : 'JSON'}
-            </a>
-          ))}
-        </nav>
+            />
+          </GraphBoundary>
+        ) : (
+          <p className="banner banner-error">
+            {scan.error ? `The JSON doesn't parse (line ${syntaxLine}): ${scan.error.message}. ` : 'The form needs a JSON object. '}
+            <button type="button" className="link-button" onClick={() => (scan.error ? showLine(scan.error.offset) : switchView('json'))}>
+              Fix it in the JSON view
+            </button>
+          </p>
+        )
       )}
-      {shownView === 'canvas' && (
+      {shownView === 'canvas' && isWorkflow && (
         <div className="canvas-editor">
           <div className="canvas-toolbar">
             <button type="button" className="secondary" onClick={undo} disabled={past.length === 0}>
@@ -710,6 +902,24 @@ export function DefinitionEditor({
                 }
               }
               onEndPreview={() => setPreviewed(null)}
+              catalogVersion={catalogVersion}
+              onNewSkill={(place, name) =>
+                showSkill({ document: { ...BLANK_SKILL, name, slug: slugFrom(name) }, saved: null, usedBy: [], target: { place }, wires: {}, fromAssistant: false })
+              }
+              onEditSkill={(skill, step) => void openSkill(skill, { step })}
+              skill={
+                skillEdit && {
+                  edit: skillEdit,
+                  shown: skillShown,
+                  problems: skillProblems,
+                  failure: skillFailure,
+                  saving: savingSkill,
+                  onChange: (update) => setSkillEdit((edited) => edited && update(edited)),
+                  onSave: () => void saveSkill(),
+                  onClose: closeSkill,
+                  onShow: () => setSkillShown(true),
+                }
+              }
               assistant={
                 <AssistantPanel
                   assistant={assistant}
@@ -717,13 +927,14 @@ export function DefinitionEditor({
                   saved={latestDocument}
                   latest={loaded.latest}
                   isNew={slug === null}
-                  selected={selected}
+                  selected={selected !== null && parsedWorkflow && allSteps(current as WorkflowDoc).some((step) => step.id === selected) ? selected : null}
                   onClearSelected={() => setSelected(null)}
                   problems={problems?.length ?? 0}
-                  applied={applied}
+                  isApplied={isApplied}
                   previewing={previewed?.id ?? null}
                   onPreview={setPreviewed}
                   onApply={applyProposal}
+                  onReviewSkill={reviewSkill}
                   onNavigate={onCancel}
                 />
               }

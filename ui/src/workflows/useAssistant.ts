@@ -32,6 +32,7 @@ export interface Reply {
   took: string | null
   trace: AgentTrace | null
   drafts: Draft[]
+  applied?: number[] // its drafts that were applied in the editor and saved
 }
 
 /** One message in the transcript. A reply is a worker run until it finishes. `base`: the document that was open in the
@@ -125,7 +126,7 @@ export function useAssistant({
   storageKey: string | null // null: kept only while the component is mounted
   pollMs?: number
   editing?: () => { base: string; sent: AssistantEditing | undefined }
-  onReply?: () => void
+  onReply?: (reply: Reply) => void
   enabled?: boolean // false until the conversation is shown: whether a worker is running isn't asked before
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => loadEntries(storageKey))
@@ -145,10 +146,16 @@ export function useAssistant({
     if (storageKey !== null) storeEntries(storageKey, entries)
   }, [storageKey, entries])
 
-  // Drafts change after a reply (a person saves one as a version): refresh what each row says once, on arrival.
+  // Drafts change after a reply (a person saves one as a version): refresh what each row says once, on arrival, and when
+  // told that one was saved (`refreshDrafts`).
+  const [refreshes, setRefreshes] = useState(0)
+  const shown = useRef(entries)
+  useEffect(() => {
+    shown.current = entries
+  })
   useEffect(() => {
     let current = true
-    const runs = loadEntries(storageKey).flatMap((entry) => (entry.role === 'assistant' && entry.done && entry.drafts.length > 0 ? [entry.runId] : []))
+    const runs = shown.current.flatMap((entry) => (entry.role === 'assistant' && entry.done && entry.drafts.length > 0 ? [entry.runId] : []))
     for (const runId of runs) {
       listRunDrafts(runId)
         .then((drafts) => {
@@ -162,7 +169,7 @@ export function useAssistant({
     return () => {
       current = false
     }
-  }, [storageKey])
+  }, [refreshes])
 
   // Before sending: say so when no worker would pick a message up (sending is still allowed; it waits).
   useEffect(() => {
@@ -185,8 +192,9 @@ export function useAssistant({
       .catch(() => [] as Draft[])
       .then((drafts) => {
         if (!current) return
-        setEntries((all) => all.map((entry) => (entry.role === 'assistant' && entry.runId === run.id ? finished(run, drafts) : entry)))
-        replied.current?.()
+        const reply = finished(run, drafts)
+        setEntries((all) => all.map((entry) => (entry.role === 'assistant' && entry.runId === run.id ? reply : entry)))
+        replied.current?.(reply)
       })
     return () => {
       current = false
@@ -213,9 +221,10 @@ export function useAssistant({
 
   function startOver() {
     const question = pendingId !== null ? 'A reply is still on its way. Start a new conversation anyway?' : 'Start a new conversation? This one is cleared, and drafts it saved can no longer be opened from here.'
-    if (!window.confirm(question)) return
+    if (!window.confirm(question)) return false
     setEntries([])
     setError(null)
+    return true
   }
 
   const last = entries.at(-1)
@@ -237,6 +246,7 @@ export function useAssistant({
         ? () => void send(lastQuestion.text, true)
         : null,
     startOver,
+    refreshDrafts: () => setRefreshes((n) => n + 1),
   }
 }
 

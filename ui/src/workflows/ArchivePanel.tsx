@@ -77,6 +77,8 @@ export function ArchivedBanner({
         <strong>Archived</strong> {formatDate(definition.archived_at!)} by {definition.archived_by}. It can't be{' '}
         {kind === 'workflow' ? 'run or changed, and its trigger is off,' : 'changed or used in a workflow'} until it is
         restored.{' '}
+        {(definition.document as WorkflowDoc).trigger?.type === 'schedule' &&
+          'Restoring turns its schedule back on: if it runs today and a time has passed, a run starts at once. '}
         <button type="button" className="link-button" onClick={run} disabled={busy}>
           {busy ? 'Restoring…' : 'Restore'}
         </button>

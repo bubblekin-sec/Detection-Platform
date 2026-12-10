@@ -56,6 +56,9 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
 - **Proposed change on the canvas** (`ui/src/workflows/AssistantPanel.tsx`, `.proposal`): a model's change states its own
   status ("Not applied", "On the canvas, not saved"), summarises by step, warns first when it would start runs, and
   previews read-only with a word on each step and a bar saying it isn't applied. Apply is one undoable edit.
+- **Schema as fields** (`ui/src/workflows/SchemaEditor.tsx`, `.schema-field`): a JSON Schema object as one fieldset per field
+  (name, type, required, what it is), nested objects beneath, two levels deep; deeper ones are read-only with "edit as
+  JSON". Names apply on blur or Enter, so a half-typed name never collides.
 - **What changed** (`ui/src/workflows/DocumentChanges.tsx`, `diff.ts`): two versions of a library document as lines
   with + and −, as `ins` and `del` and with colour as a second cue; unchanged runs fold to a count. In an editor it is
   a `<details>` whose summary carries the counts, open when the edit is an assistant draft. In History each version

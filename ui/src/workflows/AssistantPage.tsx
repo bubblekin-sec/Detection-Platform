@@ -34,7 +34,7 @@ export function AssistantPage({ onNavigate, pollMs }: { onNavigate: (href: strin
         </div>
         {entries.length > 0 && (
           <div className="library-actions">
-            <button type="button" className="secondary" onClick={startOver}>
+            <button type="button" className="secondary" onClick={() => startOver()}>
               New conversation
             </button>
           </div>

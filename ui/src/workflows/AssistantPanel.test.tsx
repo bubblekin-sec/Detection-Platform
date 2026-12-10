@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -156,11 +156,108 @@ describe('The assistant beside the canvas', () => {
     reply()
 
     const card = await screen.findByRole('region', { name: 'Proposed change' })
-    expect(card).toHaveTextContent('Save its skill first: judge-it')
-    expect(card).toHaveTextContent('Adds judge')
+    expect(card).toHaveTextContent('Save its new skill first: judge-it')
+    expect(card).toHaveTextContent('Adds judge (judge-it)') // what the step runs, not only the id the model gave it
+    expect(card).toHaveTextContent('Its note: “Tells the team at 07:00.”')
     const drafts = screen.getByRole('region', { name: 'Drafts' })
     expect(within(drafts).getByText('another')).toBeInTheDocument()
     expect(within(drafts).queryByText('brief')).not.toBeInTheDocument()
+  })
+
+  it('opens a drafted skill in the form to read and save, and then says it is saved', async () => {
+    let saved = false
+    const document = { slug: 'judge-it', name: 'Judge it', instructions: 'Judge.', input_schema: { type: 'object', properties: {} }, output_schema: { type: 'object', properties: {} } }
+    const skill = () => draft(undefined, { id: 11, kind: 'skill', slug: 'judge-it', name: 'Judge it', note: 'Judges.', document, base_version: null, latest_version: saved ? 1 : null })
+    const { reply, api } = open([], 'brief', {
+      'GET /api/drafts?run_id=42': () => ({ status: 200, body: [skill()] }),
+      'GET /api/skills/judge-it': () => ({ status: 404, body: { detail: { errors: ['not here'] } } }),
+      'PUT /api/skills/judge-it': (body) => {
+        saved = true
+        return { status: 201, body: { slug: 'judge-it', name: 'Judge it', version: 1, author: 'local', created_at: '', document: body } }
+      },
+    })
+    const user = userEvent.setup()
+    await ask(user, 'Draft a judge')
+    reply()
+
+    const drafts = await screen.findByRole('region', { name: 'Skill drafts' })
+    expect(drafts).toHaveTextContent('judge-it · new, not saved')
+    await user.click(within(drafts).getByRole('button', { name: 'Review' }))
+    const form = screen.getByRole('region', { name: 'New skill' })
+    expect(form).toHaveTextContent('The assistant wrote this: read the instructions before saving')
+    expect(within(form).getByLabelText('Instructions')).toHaveValue('Judge.')
+    await user.click(within(form).getByRole('button', { name: 'Save skill v1' }))
+
+    expect(await screen.findByText('Saved the skill judge-it, version 1.')).toBeInTheDocument()
+    expect(api.calls.find((call) => call.route === 'PUT /api/skills/judge-it')?.body).toEqual(document)
+    expect(await shownText(user)).toEqual(SAVED)
+    await user.click(screen.getByRole('button', { name: 'Assistant' }))
+    expect(await screen.findByText('· version 1 saved since')).toBeInTheDocument()
+  })
+
+  it('never offers a saved workflow as a change to a new one', async () => {
+    const { reply } = open([draft()], null) // its draft is of `brief`, which is saved
+    const user = userEvent.setup()
+    await ask(user, 'Make brief run every morning')
+    reply()
+
+    expect(await screen.findByRole('region', { name: 'Drafts' })).toHaveTextContent('brief')
+    expect(screen.queryByRole('region', { name: 'Proposed change' })).not.toBeInTheDocument()
+  })
+
+  it('stops showing a proposal on the canvas once another message is sent', async () => {
+    const { reply } = open()
+    const user = userEvent.setup()
+    await ask(user, 'Tell the team')
+    reply()
+    await user.click(within(await screen.findByRole('region', { name: 'Proposed change' })).getByRole('button', { name: 'Preview on canvas' }))
+    expect(screen.getByText('Showing the proposed change. Not applied.')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Message'), 'At eight instead')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(screen.queryByText('Showing the proposed change. Not applied.')).not.toBeInTheDocument()
+  })
+
+  it('offers an undone change again even when it replaced an edit made meanwhile', async () => {
+    const { reply } = open()
+    const user = userEvent.setup()
+    await ask(user, 'Tell the team')
+    ;(await step(/read/)).focus()
+    await user.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    const mine = await shownText(user)
+    reply()
+    await user.click(await screen.findByRole('button', { name: 'Apply anyway' }))
+    expect(await shownText(user)).toEqual(PROPOSED)
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+
+    expect(await shownText(user)).toEqual(mine)
+    expect(screen.getByRole('button', { name: 'Apply anyway' })).toBeInTheDocument()
+  })
+
+  it('knows after a save that a change was applied, and does not offer to put it back over later edits', async () => {
+    const { reply } = open([draft()], 'brief', {
+      'PUT /api/workflows/brief': (body) => ({ status: 201, body: { slug: 'brief', name: 'Brief', version: 4, author: 'local', created_at: '', document: body } }),
+    })
+    const user = userEvent.setup()
+    await ask(user, 'Tell the team')
+    reply()
+    await user.click(within(await screen.findByRole('region', { name: 'Proposed change' })).getByRole('button', { name: 'Apply' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    cleanup()
+
+    open([draft()], 'brief', {
+      'GET /api/workflows/brief': () => ({
+        status: 200, body: { slug: 'brief', name: 'Brief', version: 4, author: 'local', created_at: '2026-12-10T09:00:00Z', document: PROPOSED } }),
+    })
+    ;(await step(/read/)).focus()
+    await user.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    await user.click(screen.getByRole('button', { name: 'Assistant' }))
+
+    const card = await screen.findByRole('region', { name: 'Proposed change' })
+    expect(card).toHaveTextContent('Applied and saved')
+    expect(within(card).queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('starts a new workflow from a description, without asking to keep the template', async () => {

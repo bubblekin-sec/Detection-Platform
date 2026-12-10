@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from workflow_engine.definitions import SkillDefinition, WorkflowDefinition
 from workflow_engine.registry import ToolRegistry
-from workflow_engine.store import DefinitionVersion, definition_versions, is_archived, latest_skill, save_definition
+from workflow_engine.store import DefinitionVersion, definition_versions, is_archived, latest_skill, latest_version, save_definition
 from workflow_engine.validation import Caps, Invalid, validate_skill, validate_workflow
 
 NEW, UPDATE, UNCHANGED, BEHIND, ARCHIVED, REFUSED = "new", "update", "unchanged", "behind", "archived", "refused"
@@ -59,6 +59,10 @@ def plan_import(
     items = []
     for folder, path in files:
         relative = f"{folder}/{path.name}"
+        kind = "skill" if folder == "skills" else "workflow"
+        if is_archived(session, kind, path.stem):  # before any check: it may need a skill that is archived too
+            items.append(ImportItem(relative, ARCHIVED, latest_version(session, kind, path.stem)))
+            continue
         try:
             document = _read(path)
             definition = (validate_skill(document, caps, registry) if folder == "skills"
@@ -94,8 +98,6 @@ def _compared(session: Session, relative: str, definition: SkillDefinition | Wor
     document = definition.document()
     if not versions:
         return ImportItem(relative, NEW, definition=definition)
-    if is_archived(session, definition.kind, definition.slug):
-        return ImportItem(relative, ARCHIVED, versions[0], definition=definition)
     equal = next((version.version for version in versions if version.document == document), None)
     if equal is None:
         return ImportItem(relative, UPDATE, versions[0], definition=definition)
