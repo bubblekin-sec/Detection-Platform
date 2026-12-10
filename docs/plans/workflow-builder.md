@@ -580,7 +580,7 @@ The original goal (coverage from an article, with suggested rules) is complete a
   `WORKFLOWS_DIR` (default `../workflows`): the canonical document of each latest version, a manifest of hashes and
   versions, hand edits reported as conflicts (exit 1), a missing folder or bad manifest refused (exit 2). The manifest
   and conflict code is copied from `sync-rules` rather than shared: the engine can't import the app, and the rules
-  sync shouldn't depend on the engine. Nothing is removed and import is not built.
+  sync shouldn't depend on the engine. Nothing is removed. (Import came later: "After the slices".)
 - **UI.** A Trigger fieldset in the canvas's workflow settings (three choices; for a new article, which integer input
   receives the id, adding `article_id` when there is none; for a schedule, the time and the run input as JSON), the
   trigger sentence on the definition page, and "Queued by new article #N" (linked) or "Queued by the daily schedule"
@@ -591,7 +591,7 @@ The original goal (coverage from an article, with suggested rules) is complete a
   databases and fails without the lock; `cli fetch` fetches with triggers off when the registry can't be built; the
   fetch summary counts runs queued before a trigger failure; the coverage evaluation queues through
   `queue_checked_run` (re-runs keep their run's pinned versions by design); `"trigger": {}` is still manual.
-- **Deferred:** retrying deferred fires, a trigger per profile and import from files.
+- **Deferred:** retrying deferred fires and a trigger per profile.
 - **Weekdays and several times a day** (2026-12-09, owner's request; UTC only by the owner's choice). `daily_at` takes
   one time or a list of up to 24, and an optional `days` list (`mon` … `sun`) limits the days; one time and no days is
   stored and fired exactly as before. Several times fire once each (`schedule:<date>T<HH:MM>`), the latest passed only
@@ -622,6 +622,13 @@ The original goal (coverage from an article, with suggested rules) is complete a
   and inputs matched by id or name, and long text (instructions, a query) by line under its own name. Moving a step
   reads as a removal and an addition. A draft made from an older version is compared with the latest one, which is
   what saving replaces.
+
+- **Import from files** (2026-12-10). `cli import-workflows [SLUG ...] [--dir] [--save]` over `workflow_engine/importing.py`
+  (`plan_import`, `apply_import`). It previews unless given `--save`, because an imported workflow's trigger goes live; a
+  refused file stops everything; a file equal to an earlier version here is `behind` and left alone, so an old checkout
+  can't undo library edits. A changed file replaces the latest version whoever saved it (the preview names them, and
+  earlier versions stay). Checked by loading this repository's folder into an empty database: 19 definitions saved, and
+  a second import changed nothing.
 
 ## Keeping the handoff current
 
@@ -655,7 +662,8 @@ None of these blocks work here. Each is answered by looking at the enterprise co
 
 - Parallel `for_each`.
 - Pausing a run for human approval.
-- Importing definitions from exported files, and schedules in a time zone other than UTC.
+- Schedules in a time zone other than UTC.
+- Exporting and importing saved data queries and hunting queries with the library.
 - Permissions on definitions.
 - Re-expressing the existing pipeline as a workflow and merging profiles with skills.
 - Backfilling ATT&CK tags onto this repository's existing rules.

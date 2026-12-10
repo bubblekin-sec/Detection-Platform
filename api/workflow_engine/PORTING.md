@@ -74,6 +74,7 @@ fails if any other import appears, including one from the host application.
 | `assistant_tools.py` | The assistant tool set: `ASSISTANT_TOOLS`, `AssistantContext`, `assistant_tool_specs`, `register_assistant_tools` |
 | `triggers.py` | `queue_checked_run` (every new run; re-runs keep their run's pinned versions), `fire_trigger`, `fire_due_schedules`, `triggered_workflows`, `run_trigger`, `recent_fires` |
 | `export.py` | `export_definitions`: the library's latest versions as JSON files with a manifest, for git |
+| `importing.py` | `plan_import`, `apply_import`: load such a folder into a library, previewed first |
 | `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
 | `tests/` | The engine's own tests, on PostgreSQL and SQL Server |
@@ -245,8 +246,15 @@ refuses more times than `Caps.max_triggered_runs_per_day`; fires past the cap ar
 saved back unchanged through the save route. A file edited by hand since the last export, or one the export didn't
 write in a definition's place, is a conflict (`ExportResult.conflicts`) and left alone; a missing folder or a manifest
 that isn't valid JSON (a merge conflict, say) raises `ExportRefused` before anything is written. Nothing is removed
-(definitions can't be deleted) and nothing is committed. Importing from files is not built: to load a file, save it
-through the host's save route.
+(definitions can't be deleted) and nothing is committed.
+
+**Import.** `importing.plan_import(session, folder, registry, caps, only=None)` reads a folder in that layout and returns
+what importing each file would do, saving nothing: `new`, `update`, `unchanged`, `behind` (equal to an earlier version
+here, so the folder is out of date) or `refused` with the errors saving would give. Workflows are checked against the
+skills in the folder first. `importing.apply_import(session, items, author, now)` saves the new and changed ones as
+their next versions, skills first, and refuses (`ImportRefused`) a plan that holds a refused file. It makes triggers
+live, as any save does, so show the plan to a person first. The manifest isn't read. Saved data and hunting queries are
+not exported: a workflow that calls one is refused (an unknown tool) until the query is saved in that library.
 
 ## Skills and prompt safety
 
@@ -504,5 +512,5 @@ no system driver.
 
 ## What is not here yet
 
-Every planned slice is built. Deferred in the design (`docs/plans/workflow-builder.md`, "Deferred"): parallel `for_each`, pausing a run for approval, permissions on definitions, importing definitions from files,
+Every planned slice is built. Deferred in the design (`docs/plans/workflow-builder.md`, "Deferred"): parallel `for_each`, pausing a run for approval, permissions on definitions,
 schedules in a time zone other than UTC, and intervals other than a list of times.

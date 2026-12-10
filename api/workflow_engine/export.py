@@ -9,7 +9,7 @@ newline, so the same library always gives the same bytes and a file can be sent 
 endpoint. Modelled on the host's rules sync: a file written by the export and since edited by hand, or a file the
 export didn't write in a definition's place, is a conflict and left alone; a missing folder or a manifest that can't be
 trusted stops the export before anything is written. Definitions can't be deleted, so nothing is ever removed.
-Nothing is committed: that is a person's (or a pipeline's) step. Importing from files is not built.
+Nothing is committed: that is a person's (or a pipeline's) step. importing.py loads such a folder into a library.
 """
 
 import hashlib

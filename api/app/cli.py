@@ -28,6 +28,8 @@ from app.sources.fetch import build_fetcher
 from app.sources.ingest import SourceFetchFailed, ingest_source
 from app.sources.seed import seed_sources
 from workflow_engine.export import ExportRefused, export_definitions
+from workflow_engine.importing import BEHIND, NEW, REFUSED, UNCHANGED, UPDATE, ImportRefused, apply_import, plan_import
+from workflow_engine.store import VersionConflict
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
                                  "JSON. Never commits.")
     export.add_argument("--dir", type=Path, help="Workflows folder (default WORKFLOWS_DIR, ../workflows from api/). "
                                                  "Must exist.")
+    importing = commands.add_parser(
+        "import-workflows", help="Say what loading the workflows folder into this library would change; --save does it, "
+                                 "as new versions. Saves nothing if any file is refused.")
+    importing.add_argument("slugs", nargs="*", metavar="SLUG", help="Only these skills and workflows (default: all).")
+    importing.add_argument("--dir", type=Path, help="Workflows folder (default WORKFLOWS_DIR, ../workflows from api/).")
+    importing.add_argument("--save", action="store_true", help="Save the new and changed ones. Their triggers go live.")
     crossref = commands.add_parser(
         "crossref-rules", help="Report the closest reference-ruleset rule for each platform rule. Writes nothing."
     )
@@ -127,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                                         include_notes=not args.without_notes)
             elif args.command == "export-workflows":
                 exit_code = _export_workflows(session, args.dir or settings.workflows_dir)
+            elif args.command == "import-workflows":
+                exit_code = _import_workflows(session, args.dir or settings.workflows_dir, set(args.slugs) or None, args.save,
+                                              build_registry(make_session_factory(engine), settings), workflow_caps(settings))
             elif args.command == "crossref-rules":
                 exit_code = _crossref_rules(session, args.dir or settings.reference_folders, args.status, args.json)
             elif args.command == "eval-coverage":
@@ -297,6 +308,45 @@ def _export_workflows(session, root: Path) -> int:
     for conflict in result.conflicts:
         print(f"  CONFLICT {conflict}", file=sys.stderr)
     return 1 if result.conflicts else 0
+
+
+def _import_workflows(session, root: Path, only: set[str] | None, save: bool, registry, caps) -> int:
+    """Exit 1 when a file was refused or someone saved the same definition meanwhile, 2 when nothing could be read."""
+    try:
+        items = plan_import(session, root, registry, caps, only)
+    except ImportRefused as error:
+        print(error, file=sys.stderr)
+        return 2
+    for item in items:
+        latest = item.current.version if item.current else None
+        if item.status == REFUSED:
+            print(f"  REFUSED {item.path}", file=sys.stderr)
+            for error in item.errors:
+                print(f"    {error}", file=sys.stderr)
+        elif item.status == BEHIND:
+            print(f"  behind  {item.path}: the same as v{item.same_as}; the library is at v{latest}, left alone")
+        elif item.status in (NEW, UPDATE):
+            change = "new, v1" if item.current is None else (
+                f"v{latest} (saved {item.current.created_at:%Y-%m-%d} by {item.current.author}) -> v{latest + 1}")
+            trigger = getattr(item.definition, "trigger", None)
+            live = f"; starts by itself ({trigger.type})" if trigger is not None and trigger.type != "manual" else ""
+            print(f"  {item.status:<7} {item.path}: {change}{live}")
+    counts = {status: sum(item.status == status for item in items) for status in (NEW, UPDATE, UNCHANGED, BEHIND, REFUSED)}
+    print(f"Workflows folder {root.resolve()}: " + ", ".join(f"{count} {status}" for status, count in counts.items()) + ".")
+    if counts[REFUSED]:
+        print("Nothing was saved." if save else "Nothing would be saved until the refused files are corrected.", file=sys.stderr)
+        return 1
+    if not save:
+        if counts[NEW] or counts[UPDATE]:
+            print("Nothing was saved. Run again with --save to save the new and changed ones.")
+        return 0
+    try:
+        saved = apply_import(session, items, LOCAL_IDENTITY, datetime.now(UTC))
+    except VersionConflict as conflict:
+        print(f"{conflict} Those before it were saved; run the import again for the rest.", file=sys.stderr)
+        return 1
+    print(f"Saved {len(saved)} version(s).")
+    return 0
 
 
 def _score_articles(session, args) -> int:

@@ -1,6 +1,7 @@
 """Workflow triggers on this platform: fetch fires new-article triggers for articles the priority gate lets through, and
 the worker fires schedules."""
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -219,3 +220,26 @@ def test_fires_that_started_no_run_are_listed_with_the_reason(db_client, article
     assert (held["key"], held["article_title"]) == (f"article:{article.id}", article.title)
     assert held["detail"] == "This workflow's 1 triggered runs for today are used up."
     assert db_client.get("/api/workflows/nobody/trigger-fires").status_code == 404
+
+
+def test_import_workflows_previews_then_saves_and_says_what_starts_by_itself(
+        db_client, tmp_path, monkeypatch, test_settings, capsys):
+    from app import cli
+
+    monkeypatch.setenv("DATABASE_URL", test_settings.database_url)
+    (tmp_path / "workflows").mkdir()
+    file = tmp_path / "workflows" / "on-arrival.json"
+    file.write_text(json.dumps({**ON_ARTICLE, "slug": "on-arrival"}), encoding="utf-8")
+    command = ["import-workflows", "--dir", str(tmp_path)]
+
+    assert cli.main(command) == 0
+    assert "new     workflows/on-arrival.json: new, v1; starts by itself (new_article)" in capsys.readouterr().out
+    assert db_client.get("/api/workflows/on-arrival").status_code == 404
+
+    assert cli.main([*command, "--save"]) == 0
+    assert db_client.get("/api/workflows/on-arrival").json()["version"] == 1
+
+    file.write_text(json.dumps({**ON_ARTICLE, "slug": "on-arrival", "steps": []}), encoding="utf-8")
+    assert cli.main([*command, "--save"]) == 1
+    assert "Nothing was saved." in capsys.readouterr().err
+    assert cli.main([*command, "nobody"]) == 2

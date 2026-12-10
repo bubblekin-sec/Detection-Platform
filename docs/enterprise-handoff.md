@@ -235,6 +235,10 @@ exactly as before, with the same fire key; one with several times fires once per
 No table changes. `Caps.max_triggered_runs_per_day` (new, optional) refuses a schedule with more times than the
 per-workflow daily cap. Times are UTC only: a `timezone` field can be added later without breaking documents.
 
+Import (2026-12-10): `cli import-workflows` loads an exported folder into a library (`workflow_engine/importing.py`), so
+the definitions in `workflows/` can be carried to the enterprise database: preview, then `--save`. Leave out the
+workflows whose triggers shouldn't start there by naming the slugs to take.
+
 Validation change (2026-12-10): saving a workflow compares each step's input with what feeds it down to the fields of
 objects in lists, not only its outer type (`_misfits` in `validation.py`). The format is unchanged, but a saved workflow
 whose nested fields never fitted is now refused when it is saved again or a run of it is queued; triggered runs are
