@@ -2641,6 +2641,72 @@ button.add-step-entry:hover {
   font-size: 1.2rem;
 }
 
+/* A decision a run asked for, in the Result's place: the status in words, the question as the focus, the evidence,
+   and while it waits the form. The accent border is a second cue to "Decision waiting". */
+.run-decision {
+  margin: 16px 0;
+}
+
+.run-decision.is-waiting {
+  border-color: var(--accent);
+}
+
+.run-decision h2 {
+  margin: 4px 0 8px;
+  font-size: 1.2rem;
+  text-wrap: balance;
+}
+
+.run-decision-status {
+  margin: 0;
+}
+
+.run-decision-status:focus {
+  outline: none;
+}
+
+.run-decision-status:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.decision-waiting {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.run-decision-question {
+  font-weight: 500;
+  max-width: 70ch;
+  white-space: pre-wrap;
+}
+
+.run-decision-evidence {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.run-decision .pre-wrap,
+.run-decision .form-error .pre-wrap {
+  white-space: pre-wrap;
+}
+
+.plain-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plain-fieldset legend {
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 4px;
+}
+
 /* A result's sections sit under its "Result" heading, so they read a step smaller. */
 .output-heading h3 {
   font-size: 1rem;

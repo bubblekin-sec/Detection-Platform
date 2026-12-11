@@ -158,10 +158,10 @@ describe('Workflow runs', () => {
 
 describe('Runs filters in the address', () => {
   it('round-trips, and drops what it does not understand', () => {
-    const query = { workflow: 'soc-briefing-iocs', status: 'finished' as const, article: 72 }
+    const query = { workflow: 'soc-briefing-iocs', status: 'finished' as const, decision: 'waiting' as const, article: 72 }
     expect(parseRunsQuery(runsHref(query).split('?')[1])).toEqual(query)
-    expect(runsHref({ workflow: null, status: null, article: null })).toBe('/workflow-runs')
-    expect(parseRunsQuery('?status=bogus&article=abc')).toEqual({ workflow: null, status: null, article: null })
+    expect(runsHref({ workflow: null, status: null, decision: null, article: null })).toBe('/workflow-runs')
+    expect(parseRunsQuery('?status=bogus&decision=maybe&article=abc')).toEqual({ workflow: null, status: null, decision: null, article: null })
     expect(parseRunsQuery('?article=0').article).toBeNull()
     expect(parseRunsQuery('?article=1.5').article).toBeNull()
   })

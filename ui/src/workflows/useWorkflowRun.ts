@@ -22,6 +22,7 @@ export interface WorkflowRunState {
   cancel: () => void
   rerun: () => Promise<WorkflowRun | null> // the new run, or null when it was refused (see `error`)
   start: (workflow: string, input: Record<string, unknown>, version?: number) => Promise<WorkflowRun | null> // the latest unless `version`
+  reload: () => void // read the run again (a finished run isn't polled): after a decision, say
 }
 
 /**
@@ -41,6 +42,7 @@ export function useWorkflowRun(runId: number | null | undefined, pollMs = 2000):
     setError(null)
   }
 
+  const [reloads, setReloads] = useState(0)
   useEffect(() => {
     if (runId === null || runId === undefined) return
     let current = true
@@ -54,7 +56,7 @@ export function useWorkflowRun(runId: number | null | undefined, pollMs = 2000):
     return () => {
       current = false
     }
-  }, [runId])
+  }, [runId, reloads])
 
   const active = isRunActive(run)
   const loadedId = run?.id
@@ -104,5 +106,6 @@ export function useWorkflowRun(runId: number | null | undefined, pollMs = 2000):
     cancel: () => void cancel(),
     rerun: () => (run ? request('run the failed steps again', () => rerunWorkflowRun(run.id)) : Promise.resolve(null)),
     start: (workflow, input, version) => request('start the run', () => startWorkflowRun(workflow, input, version)),
+    reload: () => setReloads((count) => count + 1),
   }
 }

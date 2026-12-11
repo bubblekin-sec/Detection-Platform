@@ -340,6 +340,48 @@ class LookupCall(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
 
 
+REVIEW_REQUEST_STATUSES = ("waiting", "approved", "rejected")
+
+
+class ReviewRequest(Base):
+    """A decision a workflow asks a person for (app/workflows/reviews.py): filed by a `request_review` step, the last
+    of its run, which finishes; the request waits until someone approves or rejects it, once. One per re-run chain,
+    step and subject: a re-run that reaches the step finds the request already filed. Host-side, not a `wf_` table."""
+
+    __tablename__ = "review_requests"
+    __table_args__ = (
+        CheckConstraint(f"status IN {REVIEW_REQUEST_STATUSES}", name="ck_review_requests_status"),
+        UniqueConstraint("origin_run_id", "step_id", "subject", name="uq_review_requests_origin_step_subject"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The run that filed it, and the first run of its re-run chain (the key). No cascade: decisions are records.
+    run_id: Mapped[int] = mapped_column(ForeignKey(WorkflowRun.id, name="fk_review_requests_run_id"), index=True)
+    origin_run_id: Mapped[int] = mapped_column(ForeignKey(WorkflowRun.id, name="fk_review_requests_origin_run_id"))
+    step_id: Mapped[str] = mapped_column(String(200))
+    subject: Mapped[str] = mapped_column(String(200), default="")  # what is decided, when one step asks about several
+    title: Mapped[str] = mapped_column(String(200))
+    question: Mapped[str] = mapped_column(Text)
+    # Wired from earlier steps: tenant rows, a model's findings. Untrusted; shown as data.
+    evidence: Mapped[Any] = mapped_column(JSONType, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="waiting", index=True)
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReviewRequestRun(Base):
+    """Each run whose step asked for a review request: the one that filed it and every re-run that found it."""
+
+    __tablename__ = "review_request_runs"
+
+    review_request_id: Mapped[int] = mapped_column(
+        ForeignKey("review_requests.id", name="fk_review_request_runs_review_request_id"), primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey(WorkflowRun.id, name="fk_review_request_runs_run_id"), primary_key=True, index=True)
+
+
 class DataQueryVersion(Base):
     """A saved data query (app/workflows/saved_queries.py), served as a tool under its name. Versions never change;
     the latest one is the tool. Host-side on purpose (assistant authoring decision 13): not an engine definition."""

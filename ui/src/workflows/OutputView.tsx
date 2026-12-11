@@ -278,3 +278,22 @@ export function OutputView({ value }: { value: unknown }) {
     </div>
   )
 }
+
+/** Formatted or JSON: how a result or a decision's evidence is shown. */
+export function ShowAs({ json, onChange, label }: { json: boolean; onChange: (json: boolean) => void; label: string }) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {([false, true] as const).map((candidate) => (
+        <button
+          key={String(candidate)}
+          type="button"
+          aria-pressed={candidate === json}
+          className={candidate === json ? 'is-selected' : undefined}
+          onClick={() => onChange(candidate)}
+        >
+          {candidate ? 'JSON' : 'Formatted'}
+        </button>
+      ))}
+    </div>
+  )
+}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 
-import { getRuleCounts } from './api'
+import { getReviewRequestCounts, getRuleCounts } from './api'
 import { ArticleReader } from './ArticleReader'
 import { ArticlesPage } from './ArticlesPage'
 import { DashboardPage } from './DashboardPage'
@@ -88,6 +88,8 @@ export function App() {
   const page = route(location.path)
   const [pending, setPending] = useState<number | null>(null)
   const [rulesChanged, setRulesChanged] = useState(0)
+  const [decisions, setDecisions] = useState<number | null>(null) // review requests waiting: the Runs tab's count
+  const [decided, setDecided] = useState(0)
   // Where an article page's back link goes: the article list view (sort, filters, page) or the review queue the
   // user came from. Opening an article from the dashboard goes back to the article list.
   const [returnTo, setReturnTo] = useState({ label: 'All articles', href: '/articles' })
@@ -123,6 +125,16 @@ export function App() {
       current = false
     }
   }, [location.path, rulesChanged])
+  // The same for decisions workflows asked for, refreshed when one is made.
+  useEffect(() => {
+    let current = true
+    getReviewRequestCounts()
+      .then((counts) => current && setDecisions(counts.waiting))
+      .catch(() => current && setDecisions(null))
+    return () => {
+      current = false
+    }
+  }, [location.path, decided])
 
   function follow(event: MouseEvent<HTMLAnchorElement>, href: string) {
     followLink(event, () => navigate(href))
@@ -137,18 +149,21 @@ export function App() {
         <nav aria-label="Main">
           {NAV.map((item) => {
             const isReview = item.label === 'Review' && pending !== null && pending > 0
+            const isRuns = item.label === 'Runs' && decisions !== null && decisions > 0
+            const runsLabel = isRuns ? `Runs, ${decisions === 1 ? '1 decision' : `${decisions} decisions`} waiting` : undefined
             return (
               <a
                 key={item.href}
                 href={item.href}
                 aria-current={item.pages.includes(page.page) ? 'page' : undefined}
-                aria-label={isReview ? `Review, ${pending} pending` : undefined}
+                aria-label={isReview ? `Review, ${pending} pending` : runsLabel}
+                title={runsLabel}
                 onClick={(event) => follow(event, item.href)}
               >
                 <span>{item.label}</span>
-                {isReview && (
+                {(isReview || isRuns) && (
                   <span className="nav-count" aria-hidden="true">
-                    {pending}
+                    {isReview ? pending : decisions}
                   </span>
                 )}
               </a>
@@ -185,7 +200,7 @@ export function App() {
           />
         )}
         {/* key: a different run remounts the page, so the previous run never shows under the new URL */}
-        {page.page === 'workflow-runs' && <RunsPage search={location.search} onNavigate={navigate} />}
+        {page.page === 'workflow-runs' && <RunsPage search={location.search} onNavigate={navigate} waiting={decisions} />}
         {page.page === 'workflow-run' && (
           <CoverageRunPage
             key={page.id}
@@ -198,6 +213,7 @@ export function App() {
             onOpenArticle={(articleId, view) => navigate(`/articles/${articleId}${view ? `?view=${view}` : ''}`)}
             onOpenRun={(runId) => navigate(`/workflow-runs/${runId}`)}
             onNavigate={navigate}
+            onDecided={() => setDecided((count) => count + 1)}
           />
         )}
         {page.page === 'review' && (

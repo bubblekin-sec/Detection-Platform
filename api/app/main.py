@@ -22,6 +22,7 @@ from app.workflows import build_registry
 from app.workflows.assistant import router as assistant_router
 from app.workflows.query_router import router as data_queries_router
 from app.hunting.router import router as hunting_queries_router
+from app.workflows.review_router import router as review_requests_router
 from app.workflows.router import router as workflows_router
 
 log = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None, *, fetcher: Fetcher | None = No
     app.include_router(assistant_router)
     app.include_router(data_queries_router)
     app.include_router(hunting_queries_router)
+    app.include_router(review_requests_router)
     return app
 
 

@@ -7,6 +7,7 @@ import {
   listDefinitions,
   searchWorkflowRuns,
   type DefinitionSummary,
+  type ReviewStatus,
   type RunStatusFilter,
   type WorkflowRunSummary,
 } from '../api'
@@ -14,6 +15,7 @@ import { formatDate } from '../format'
 import { followLink } from '../routes'
 import { NoWorker } from '../RunSections'
 import { duration, isRunActive, RUN_STATUS_TEXT } from './coverage'
+import { decisionLabel } from './decisions'
 import { queuedBy } from './definitions'
 import { parseRunsQuery, runsHref, type RunsQuery } from './runs'
 
@@ -23,6 +25,8 @@ const STATUS_TEXT: Record<RunStatusFilter, string> = {
   attention: 'Needs attention',
   finished: 'Finished',
 }
+
+const DECISION_TEXT: Record<ReviewStatus, string> = { waiting: 'Waiting', approved: 'Approved', rejected: 'Rejected' }
 
 const SUBJECT_VALUE = 80 // characters of one input value shown in the Subject column
 
@@ -61,10 +65,12 @@ export function RunsPage({
   search,
   onNavigate,
   pollMs = 3000,
+  waiting = null,
 }: {
   search: string
   onNavigate: (href: string) => void
   pollMs?: number
+  waiting?: number | null // decisions waiting across every run (the Runs tab's count)
 }) {
   const query = parseRunsQuery(search)
   const [runs, setRuns] = useState<WorkflowRunSummary[] | null>(null)
@@ -95,13 +101,19 @@ export function RunsPage({
 
   // Load the list, and while any run on it is queued or running load it again `pollMs` after each answer (never on a
   // clock, so a slow answer is never thrown away by the next request).
-  const { workflow, status, article } = query
+  const { workflow, status, decision, article } = query
   useEffect(() => {
     let current = true
     let timer: number | undefined
     let polling = false
     const load = () => {
-      searchWorkflowRuns({ workflow: workflow ?? undefined, status: status ?? undefined, articleId: article ?? undefined, limit: LIMIT })
+      searchWorkflowRuns({
+        workflow: workflow ?? undefined,
+        status: status ?? undefined,
+        decision: decision ?? undefined,
+        articleId: article ?? undefined,
+        limit: LIMIT,
+      })
         .then((list) => {
           if (!current) return
           setRuns(list)
@@ -123,14 +135,14 @@ export function RunsPage({
       current = false
       window.clearTimeout(timer)
     }
-  }, [workflow, status, article, pollMs])
+  }, [workflow, status, decision, article, pollMs])
 
   const queued = runs?.filter((run) => run.status === 'queued').length ?? 0
   const names = new Map(workflows.map((definition) => [definition.slug, definition.name]))
   const choices = workflows.filter((definition) => definition.slug !== ASSISTANT_WORKFLOW)
   // A filter naming a workflow that isn't offered (deleted, or the list not loaded yet) still shows as chosen.
   const unlisted = workflow !== null && workflow !== ASSISTANT_WORKFLOW && !choices.some((definition) => definition.slug === workflow)
-  const filtered = workflow !== null || status !== null || article !== null
+  const filtered = workflow !== null || status !== null || decision !== null || article !== null
 
   return (
     <section className="page runs-page">
@@ -171,6 +183,21 @@ export function RunsPage({
             ))}
           </select>
         </div>
+        <div className="field">
+          <label htmlFor="runs-decision">Decision</label>
+          <select
+            id="runs-decision"
+            value={decision ?? ''}
+            onChange={(event) => change({ decision: (event.target.value || null) as ReviewStatus | null })}
+          >
+            <option value="">Any</option>
+            {(Object.keys(DECISION_TEXT) as ReviewStatus[]).map((value) => (
+              <option key={value} value={value}>
+                {DECISION_TEXT[value]}
+              </option>
+            ))}
+          </select>
+        </div>
         {article !== null && (
           <button type="button" className="secondary" onClick={() => change({ article: null })} aria-label={`Stop filtering by article #${article}`}>
             Article #{article} ×
@@ -178,6 +205,14 @@ export function RunsPage({
         )}
       </div>
 
+      {waiting !== null && waiting > 0 && !filtered && (
+        <p className="banner banner-info">
+          {waiting === 1 ? '1 decision is waiting.' : `${waiting} decisions are waiting.`}{' '}
+          <button type="button" className="link-button" onClick={() => change({ decision: 'waiting' })}>
+            Show those runs
+          </button>
+        </p>
+      )}
       {queued > 0 && workerAlive === false && (
         <NoWorker>
           {queued === 1 ? '1 run is' : `${queued} runs are`} waiting: no worker is running. Start one to run them:
@@ -190,7 +225,9 @@ export function RunsPage({
       )}
       {runs === null && !error && <p className="muted">Loading runs…</p>}
       {runs !== null && runs.length === 0 &&
-        (filtered ? (
+        (decision === 'waiting' && workflow === null && status === null && article === null ? (
+          <p className="panel">No decisions are waiting.</p>
+        ) : filtered ? (
           <div className="panel">
             <p>No runs match these filters.</p>
             <button type="button" className="secondary" onClick={() => onNavigate('/workflow-runs')}>
@@ -237,6 +274,9 @@ export function RunsPage({
                       </td>
                       <td>
                         <span className={`run-step-status status-${run.status}`}>{statusText(run, workerAlive)}</span>
+                        {run.decision && (
+                          <div className={run.decision.waiting > 0 ? 'decision-waiting small' : 'muted small'}>{decisionLabel(run.decision)}</div>
+                        )}
                       </td>
                       <td className="small">
                         <span title={run.queued_at}>{formatDate(run.queued_at)}</span>

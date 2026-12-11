@@ -1,7 +1,7 @@
 # Plan: Agentic workbench
 
 Status: agreed by the owner on 2026-12-11, who accepted every recommendation in "Decisions" (Q1 to Q8). Increment 1 is
-built (2026-12-11; see its notes), and so is increment 2 (2026-12-11); increment 3 is next. **A session picking this up starts at "Handoff".** The plan reviews
+built (2026-12-11; see its notes), and so are increments 2 and 3 (2026-12-11); increment 4 is next. **A session picking this up starts at "Handoff".** The plan reviews
 the workflow builder against the owner's workbench target, sets the MVP and orders the work; it replaces the order of
 the remaining increments in [workflow-builder.md](workflow-builder.md) "Building with the assistant". Update this line
 when an increment lands.
@@ -549,6 +549,24 @@ page with a note; the run and the Runs list say who decided.
 - **Tests:** one item per run, step and subject across a re-run; a second decision answers 409; an agent skill that
   lists the tool is refused.
 - Consult `ui-designer` first: where waiting decisions live is a navigation choice.
+
+**Built 2026-12-11.**
+
+- `review_requests` and `review_request_runs` (migration 0026). The request is keyed on the re-run chain's first run,
+  the step and `subject`; every run that asked is linked, and a re-run is linked to its source's requests when it is
+  queued (the runner copies a succeeded step without calling its tool), so a run and its re-run both show them.
+  `evidence` is one reference (references resolve only as a whole input value, never inside an object), at most
+  1,000,000 characters; a NUL or half a surrogate fails the step with the path, and the note loses control characters.
+- A run's `decision` summary is `waiting` while any request waits, else its latest decision; the Decision filter uses
+  the same rule. Nothing enforces that `request_review` is the last step: the panel shows for any run that asked
+  (above the result when a later step made one), and takes the result's place when the result is the request.
+- Decisions live on the run page, in the Result's place, with a Decision filter on the Runs list and a count on the
+  Runs nav item (the designer's choice: not the Review tab, whose count means Sigma rules). Who decided is the fixed
+  `local` until sign-in exists. The editor's Runs view only links to the run page to decide.
+- Several requests in one run (a `request_review` inside a for_each, each item with its own subject) show one panel
+  each and "N decisions waiting". After a decision the run is read again, so its header says who decided.
+- Tests: `api/tests/test_workflow_reviews.py`; `ui/src/workflows/Decision.test.tsx`. Rendered in headless Chrome on a
+  real run of a two-step workflow (a re-run of a failed run) against the test database.
 - If Q1 goes the other way, this increment becomes the pause, with the work listed under Q1 and these
   defaults to confirm: Reject ends the run in its own status; a re-run asks again unless nothing before the approval
   ran again; approval steps at top level only.

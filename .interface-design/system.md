@@ -63,6 +63,13 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   results from another version stay muted with "· vN" under a stale banner. The Runs choice beside the canvas shows
   the run line, the selected node's step row with input and output open, and the run input. The run page stays the
   record.
+- **Decision on a run** (`ui/src/workflows/DecisionPanel.tsx`, `decisions.ts`, `.run-decision`): a review request filed
+  by a workflow's last step takes the Result's place: a status line in words ("Decision waiting" in accent with "Decide ↓",
+  or "Approved by local · date", focused after deciding), the title as `h2`, the question as the focus, the note under it
+  once decided, the evidence through `OutputView` under its untrusted caption, and while it waits the form last (Note
+  (optional), Approve, Reject, a sentence saying the decision is final). The run keeps its status word ("Finished") and
+  appends the decision; the Runs list shows it as a second line in the Status cell and filters by Decision; the Runs nav
+  item counts waiting decisions. Nothing says the run is paused.
 - **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`): beside the canvas, one column with
   pressed-button choices (Details, Runs, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
   · replying"). Choosing an insertion slot goes back to Details.

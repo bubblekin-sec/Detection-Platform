@@ -39,8 +39,10 @@ import {
   type CoverageView,
   type DraftState,
 } from './coverage'
+import { DecisionPanel } from './DecisionPanel'
+import { decisionWords } from './decisions'
 import { queuedBy, storedSteps, type StepDoc } from './definitions'
-import { OutputView } from './OutputView'
+import { OutputView, ShowAs } from './OutputView'
 import { RunSteps } from './RunSteps'
 import { useWorkflowRun } from './useWorkflowRun'
 import { VerdictBadge } from './VerdictBadge'
@@ -69,6 +71,7 @@ export function CoverageRunPage({
   onNavigate,
   back,
   pollMs,
+  onDecided,
 }: {
   id: number
   view: CoverageView
@@ -78,6 +81,7 @@ export function CoverageRunPage({
   onNavigate?: (href: string) => void // to the workflow version in the library
   back?: { label: string; href: string } // the Runs list it was opened from, with its filters
   pollMs?: number
+  onDecided?: () => void // a decision was made here: the Runs tab's count changes
 }) {
   const state = useWorkflowRun(id, pollMs)
   const { run, active } = state
@@ -187,6 +191,7 @@ export function CoverageRunPage({
   const meta = [
     `run #${run.id}`,
     RUN_STATUS_TEXT[run.status],
+    decisionWords(run.decision),
     duration(run.started_at, run.finished_at),
     `${number(run.tokens_used)} of ${number(run.token_budget)} tokens`,
   ].filter(Boolean)
@@ -350,7 +355,17 @@ export function CoverageRunPage({
       )}
 
       {!isCoverage && <OtherInputs input={run.input} />}
-      {!isCoverage && <FinalOutput run={run} steps={steps} />}
+      {!isCoverage && run.decision && (
+        <DecisionPanel
+          run={run}
+          onDecided={() => {
+            state.reload() // the header and the summary say who decided
+            onDecided?.()
+          }}
+          onOpenRun={onOpenRun}
+        />
+      )}
+      {!isCoverage && !asksForDecision(run, steps) && <FinalOutput run={run} steps={steps} />}
       <RunSteps run={run} open={!report && !(isCoverage === false && resultOf(run, steps))} coverage={isCoverage} steps={steps} />
     </article>
   )
@@ -375,6 +390,16 @@ function resultOf(run: WorkflowRun, steps: StepDoc[] | null): { step: WorkflowSt
     return step && (step.status === 'succeeded' || step.status === 'partially_succeeded') ? { step, skipped } : undefined
   }
   return undefined
+}
+
+/**
+ * Whether the run's result is the decision it asked for: its result step is `request_review`, or a loop of them. Its
+ * output only names the requests, so the decision panel takes the result's place.
+ */
+function asksForDecision(run: WorkflowRun, steps: StepDoc[] | null): boolean {
+  const result = resultOf(run, steps)
+  const step = result && steps?.find((found) => found.id === result.step.step_id)
+  return step !== undefined && (step.tool === 'request_review' || (step.steps ?? []).some((inner) => inner.tool === 'request_review'))
 }
 
 /** The run's inputs other than the article, which the subject line shows. */
@@ -409,19 +434,7 @@ function FinalOutput({ run, steps }: { run: WorkflowRun; steps: StepDoc[] | null
     <section className="panel run-result" aria-labelledby="final-output">
       <div className="run-result-header">
         <h2 id="final-output">Result</h2>
-        <div className="segmented" role="group" aria-label="Show the result">
-          {([false, true] as const).map((candidate) => (
-            <button
-              key={String(candidate)}
-              type="button"
-              aria-pressed={candidate === json}
-              className={candidate === json ? 'is-selected' : undefined}
-              onClick={() => setJson(candidate)}
-            >
-              {candidate ? 'JSON' : 'Formatted'}
-            </button>
-          ))}
-        </div>
+        <ShowAs json={json} onChange={setJson} label="Show the result" />
       </div>
       <p className="muted small">
         From step <code>{last.step_id}</code>

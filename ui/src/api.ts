@@ -367,7 +367,42 @@ export interface WorkflowRunSummary {
   trigger?: RunTrigger | null // what queued it, when no person did
   workflow_name?: string // the run's version's name
   article_title?: string | null // when the input names an article that exists (fetched text: render as text)
+  decision?: DecisionSummary | null // the review requests its steps asked for
 }
+
+export type ReviewStatus = 'waiting' | 'approved' | 'rejected'
+
+/** A run's review requests in brief: `waiting` while any waits, else the latest decision's status. */
+export interface DecisionSummary {
+  status: ReviewStatus
+  count: number
+  waiting: number
+  decided_by: string | null
+  decided_at: string | null
+}
+
+/** A decision a workflow's `request_review` step asked a person for (api/app/workflows/reviews.py). */
+export interface ReviewRequest {
+  id: number
+  run_id: number // the run that filed it; a re-run that found it lists it too
+  step_id: string
+  subject: string
+  title: string // these four may hold model-written or tenant text: render as text
+  question: string
+  evidence: unknown
+  status: ReviewStatus
+  note: string | null
+  decided_by: string | null
+  decided_at: string | null
+  created_at: string
+}
+
+export const listRunReviewRequests = (runId: number) => request<ReviewRequest[]>('GET', `/api/review-requests?run_id=${runId}`)
+export const getReviewRequest = (id: number) => request<ReviewRequest>('GET', `/api/review-requests/${id}`)
+export const getReviewRequestCounts = () => request<{ waiting: number }>('GET', '/api/review-requests/counts')
+/** Approve or reject, once. 409: decided already, and nothing was changed. */
+export const decideReviewRequest = (id: number, decision: 'approved' | 'rejected', note: string) =>
+  request<ReviewRequest>('POST', `/api/review-requests/${id}/decision`, { decision, note: note.trim() || null })
 
 /** The trigger fire that queued a run: key "article:<id>" or "schedule:<YYYY-MM-DD>[T<HH:MM>]". */
 export interface RunTrigger {
@@ -436,6 +471,7 @@ export type RunStatusFilter = 'active' | 'attention' | 'finished'
 export interface RunFilters {
   workflow?: string
   status?: RunStatusFilter
+  decision?: ReviewStatus
   articleId?: number
   limit?: number
 }
@@ -443,6 +479,7 @@ export const searchWorkflowRuns = (filters: RunFilters) => {
   const query = new URLSearchParams()
   if (filters.workflow) query.set('workflow', filters.workflow)
   if (filters.status) query.set('status', filters.status)
+  if (filters.decision) query.set('decision', filters.decision)
   if (filters.articleId !== undefined) query.set('article_id', String(filters.articleId))
   query.set('limit', String(filters.limit ?? 50))
   return request<WorkflowRunSummary[]>('GET', `/api/workflow-runs?${query}`)

@@ -2,7 +2,7 @@
 workflow_engine."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
@@ -14,6 +14,7 @@ from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from app.models import Article
 from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
 from app.hunting.saved import latest_hunting_queries
+from app.workflows.reviews import DecisionSummary, carry_requests, runs_with_decision, summaries
 from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
     Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_skill, validate_workflow,
@@ -154,6 +155,7 @@ class WorkflowRunSummary(BaseModel):
     trigger: TriggerOut | None = None
     workflow_name: str = ""  # the run's version's name
     article_title: str | None = None  # when the input names an article that exists (untrusted, fetched text)
+    decision: DecisionSummary | None = None  # the review requests its steps asked for (app/workflows/reviews.py)
 
 
 class WorkflowRunOut(BaseModel):
@@ -177,6 +179,7 @@ class WorkflowRunOut(BaseModel):
     steps: list[StepOut]
     workflow_name: str = ""  # the run's version's name
     article_title: str | None = None  # when the input names an article that exists (untrusted, fetched text)
+    decision: DecisionSummary | None = None  # the review requests its steps asked for (app/workflows/reviews.py)
 
 
 def _invalid(errors: list[str]) -> HTTPException:
@@ -208,6 +211,7 @@ def _run_out(session: Session, run: Run) -> WorkflowRunOut:
         error=run.error, rerun_of=run.rerun_of, trigger=_triggers(session, [run.id]).get(run.id), steps=steps,
         workflow_name=str((version.document or {}).get("name") or definition.slug),
         article_title=_article_titles(session, [(run.input or {}).get("article_id")]).get((run.input or {}).get("article_id")),
+        decision=summaries(session, [run.id]).get(run.id),
     )
 
 
@@ -562,11 +566,13 @@ RUN_SCAN = 1000
 
 @router.get("/api/workflow-runs")
 def list_runs(session: SessionDep, workflow: str | None = None, article_id: int | None = None,
-              status: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[WorkflowRunSummary]:
+              status: str | None = None, decision: Literal["waiting", "approved", "rejected"] | None = None,
+              limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[WorkflowRunSummary]:
     """Runs, newest first: one workflow's, or without `workflow` every workflow's but the library assistant's own
     (its replies are read on the assistant page); with `article_id`, only runs whose input names that article; with
     `status`, only runs in that status, or in a group of them: `active` (queued or running), `attention` (failed,
-    finished with errors or cancelled) or `finished` (succeeded, with or without errors)."""
+    finished with errors or cancelled) or `finished` (succeeded, with or without errors); with `decision`, only runs
+    whose steps asked for a review request in that state (`waiting`, `approved`, `rejected`)."""
     query = (
         select(Run, DefinitionVersion.version, Definition.slug)
         .join(DefinitionVersion, DefinitionVersion.id == Run.workflow_version_id)
@@ -577,6 +583,8 @@ def list_runs(session: SessionDep, workflow: str | None = None, article_id: int 
         Definition.slug != ASSISTANT_WORKFLOW)
     if status is not None:
         query = query.where(Run.status.in_(STATUS_GROUPS.get(status, (status,))))
+    if decision is not None:
+        query = query.where(Run.id.in_(runs_with_decision(decision)))
     # Only an article filter reads the input in Python; otherwise the database stops at `limit`.
     rows = session.execute(query.order_by(Run.id.desc()).limit(RUN_SCAN if article_id is not None else limit)).all()
     found, version_ids = [], {}
@@ -596,9 +604,11 @@ def list_runs(session: SessionDep, workflow: str | None = None, article_id: int 
         run.workflow_name = names.get(version_ids[run.id]) or run.workflow
     triggers = _triggers(session, [run.id for run in found])
     titles = _article_titles(session, [run.input.get("article_id") for run in found])
+    decisions = summaries(session, [run.id for run in found])
     for run in found:
         run.trigger = triggers.get(run.id)
         run.article_title = titles.get(run.input.get("article_id"))
+        run.decision = decisions.get(run.id)
     return found
 
 
@@ -664,6 +674,7 @@ def rerun(run_id: int, request: Request, session: SessionDep) -> WorkflowRunOut:
         run = queue_rerun(session, run_id, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
     except NotRerunnable as refused:
         raise HTTPException(status_code=409, detail={"errors": [f"{str(refused)[0].upper()}{str(refused)[1:]}."]}) from None
+    carry_requests(session, run_id, run.id)  # a copied request_review step asks nothing; its requests carry over
     return _run_out(session, run)
 
 

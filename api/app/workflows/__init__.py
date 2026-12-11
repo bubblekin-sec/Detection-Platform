@@ -22,6 +22,7 @@ from app.workflows.query_drafts import register_query_draft_tools
 from app.workflows.run_proposals import tenant_refusal
 from app.workflows.saved_queries import SavedQueryRegistry
 from app.workflows.drafts import DraftSink, ReviewQueueSink, register_draft_tools
+from app.workflows.reviews import register_review_tools
 from app.workflows.tools import register_tools
 from workflow_engine import Caps, RunnerSettings, load_json_catalog, register_builtin_tools
 from workflow_engine.assistant_tools import register_assistant_tools
@@ -49,6 +50,7 @@ def build_registry(
                               LookupLog(session_factory, settings), lookup_limits(settings))
     attack = default_catalog()
     register_draft_tools(registry, session_factory, sink or ReviewQueueSink(session_factory), attack)
+    register_review_tools(registry, session_factory)  # a person's decision, filed by a workflow's last step
     register_builtin_tools(registry, catalog=load_json_catalog(settings.workflow_catalog_path, attack=attack), attack=attack)
     # read, check and draft definitions, and propose runs a person starts; never run
     register_assistant_tools(registry, session_factory, caps(settings), run_refusal=tenant_refusal(session_factory))

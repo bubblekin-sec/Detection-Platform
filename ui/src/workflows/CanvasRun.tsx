@@ -6,6 +6,7 @@ import { formatNumber } from '../format'
 import { followLink } from '../routes'
 import { NoWorker, WorkerBanners } from '../RunSections'
 import { duration, RUN_STATUS_TEXT } from './coverage'
+import { decisionWords } from './decisions'
 import { allSteps, type StepDoc, type WorkflowInputDoc } from './definitions'
 import { OutputView } from './OutputView'
 import type { RunValues } from './runInput'
@@ -118,6 +119,7 @@ export function CanvasRun({
     `v${run.workflow_version}`,
     run.status === 'running' && run.current_step ? `Running step ${run.current_step}…` : RUN_STATUS_TEXT[run.status],
     run.status === 'failed' && (stoppedAt ? `at ${stoppedAt}${run.error ? `: ${run.error}` : ''}` : run.error),
+    decisionWords(run.decision),
     duration(run.started_at, run.finished_at),
     run.tokens_used > 0 && `${formatNumber(run.tokens_used)} tokens`,
   ]
@@ -162,7 +164,7 @@ export function CanvasRun({
           <p role="status">{line?.filter(Boolean).join(' · ')}</p>
           <p className="small">
             <a href={runHref!} onClick={(event) => followLink(event, () => onNavigate(runHref!))}>
-              Open run page →
+              {run.decision && run.decision.waiting > 0 ? 'Decide on the run page →' : 'Open run page →'}
             </a>
             {run.status === 'running' && !state.workerGone && !run.cancel_requested && (
               <>
