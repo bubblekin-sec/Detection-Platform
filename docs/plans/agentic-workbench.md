@@ -1,7 +1,7 @@
 # Plan: Agentic workbench
 
 Status: agreed by the owner on 2026-12-11, who accepted every recommendation in "Decisions" (Q1 to Q8). Increment 1 is
-built (2026-12-11; see its notes), and so are increments 2, 3 and 4 (2026-12-11); increment 5 is next. **A session picking this up starts at "Handoff".** The plan reviews
+built (2026-12-11; see its notes), and so are increments 2, 3 and 4 (2026-12-11). Increment 5's API test is built; its person's save and paid trial wait for the owner (see its notes). **A session picking this up starts at "Handoff".** The plan reviews
 the workflow builder against the owner's workbench target, sets the MVP and orders the work; it replaces the order of
 the remaining increments in [workflow-builder.md](workflow-builder.md) "Building with the assistant". Update this line
 when an increment lands.
@@ -614,6 +614,22 @@ touches.
 - A person saves the hunting query once in its editor. It is not seeded, which keeps AA 17 literal.
 - The paid trial builds it by asking.
 - Optional and last: the two-lane condition group, when two adjacent steps test the same value with disjoint lists.
+
+**API test built 2026-12-11** (`api/tests/test_scenario_c.py`): a saved Defender query `host_processes` with a
+`device` input, an agent skill that may call `catalog_candidates`, a write-up skill and `request_review`, run through
+the worker with `ScriptedLLM` and `FakeHuntingClient`. Elevated: the write-up is skipped with the compared value, a
+decision waits and is approved with a note. Low: the write-up is the result and nothing is asked. No hunting client:
+`collect` fails with "Hunting is not configured" and no model is called. Found while building it: a skill takes
+closed objects only, so the agent's `rows` schema has to name the columns the query projects; a model building it by
+asking needs to know that.
+
+**Waiting for the owner:**
+
+1. Start the stack with the hunting stand-ins and a worker with a model key (CLAUDE.md, "Hunting stand-ins in
+   compose" and "Worker").
+2. Save the hunting query once in its editor (`/library/new/hunting-query`, or an assistant's draft). It is not
+   seeded, which keeps AA 17 literal.
+3. Then the paid trial: about six assistant messages and two runs (one host each way if the model's judgement allows).
 
 ### After the MVP
 
