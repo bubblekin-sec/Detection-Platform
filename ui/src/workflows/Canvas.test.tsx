@@ -109,7 +109,8 @@ describe('Workflow canvas', () => {
       "Renamed candidates to catalog_hits; 1 reference updated. report reads assess's output, where each item's outputs are named by step id: check it doesn't expect candidates.")
 
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(window.location.pathname).toBe('/library/workflows/article-coverage')
+    expect(await screen.findByText(/^Saved as version/)).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage/edit') // saving stays on the canvas
     const saved = sentDocument(api, 'PUT /api/workflows/article-coverage')
     const loop = saved.steps!.find((step) => step.id === 'assess')!
     expect(ids(loop.steps)).toEqual(['catalog_hits', 'lookup_technique', 'judge'])

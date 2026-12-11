@@ -6,6 +6,7 @@ import { AgentCalls } from './AgentCalls'
 import { corrections, duration, stepLabel, stepSummary } from './coverage'
 import { comparedText, conditionText, skippedText, type StepDoc } from './definitions'
 import { OutputView } from './OutputView'
+import { groupSteps, itemsOf } from './stepGroups'
 
 const STEP_STATUS: Record<WorkflowStep['status'], string> = {
   running: 'Running',
@@ -13,29 +14,6 @@ const STEP_STATUS: Record<WorkflowStep['status'], string> = {
   partially_succeeded: 'Done with errors',
   failed: 'Failed',
   skipped: 'Skipped',
-}
-
-/** A top-level step's result with, for a for_each, its items' steps. */
-interface StepGroup {
-  step: WorkflowStep
-  inside: WorkflowStep[]
-}
-
-/** The run lists a for_each's item steps right after it, whichever step ids they have. */
-function groupSteps(steps: WorkflowStep[]): StepGroup[] {
-  const groups: StepGroup[] = []
-  for (const step of steps) {
-    if (step.item_key === '') groups.push({ step, inside: [] })
-    else groups.at(-1)?.inside.push(step)
-  }
-  return groups
-}
-
-/** A for_each's items in order, each with the steps that started for it. */
-function itemsOf(inside: WorkflowStep[]): [string, WorkflowStep[]][] {
-  const items = new Map<string, WorkflowStep[]>()
-  for (const step of inside) items.set(step.item_key, [...(items.get(step.item_key) ?? []), step])
-  return [...items].sort(([a], [b]) => Number(a) - Number(b))
 }
 
 /** A step's summary from its output's shape: a for_each's item counts, else the sizes of its lists ("6 iocs"). */
@@ -69,10 +47,10 @@ function useStepInput(runId: number, stepId: string, itemKey: string) {
 }
 
 /** Details whose content is rendered, and so fetched, only while open. `of` names the step for a screen reader. */
-function Disclosure({ label, of, children }: { label: ReactNode; of?: string; children: () => ReactNode }) {
-  const [open, setOpen] = useState(false)
+function Disclosure({ label, of, open: initially = false, children }: { label: ReactNode; of?: string; open?: boolean; children: () => ReactNode }) {
+  const [open, setOpen] = useState(initially)
   return (
-    <details className="run-step-output" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="run-step-output" open={initially || undefined} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="small">
         {label}
         {of && <span className="visually-hidden"> of {of}</span>}
@@ -161,19 +139,21 @@ function LoopItems({ run, loop, name, inside, defined, coverage }: StepProps & {
   )
 }
 
-interface StepProps {
+export interface StepProps {
   run: WorkflowRun
   defined: StepDoc | undefined // the step in the run's workflow version, once loaded
   coverage: boolean
 }
 
-/** One step: what it ran, how it ended and, on request, what it was given, called and returned. */
-function StepRow({ run, step, inside, defined, coverage }: StepProps & { step: WorkflowStep; inside: WorkflowStep[] }) {
+/** One step: what it ran, how it ended and, on request, what it was given, called and returned. `label` names it in
+ * place of its id (an item of a loop); `open` starts with its input and output shown. */
+export function StepRow({ run, step, inside, defined, coverage, label, open = false }: StepProps & { step: WorkflowStep; inside: WorkflowStep[]; label?: string; open?: boolean }) {
   const loop = defined?.type === 'for_each' || inside.length > 0
   const used = defined?.skill ?? defined?.tool
   const version = used ? run.skill_versions[used] : undefined
-  const name = coverage ? stepLabel(step.step_id) : step.step_id
-  const of = step.item_key === '' ? name : `${name}, item ${Number(step.item_key) + 1}`
+  const name = label ?? (coverage ? stepLabel(step.step_id) : step.step_id)
+  // An item's row labelled "Item 3" is still named by its step for a screen reader: "lookup, item 3".
+  const of = step.item_key === '' ? name : `${label ? step.step_id : name}, item ${Number(step.item_key) + 1}`
   const tokens = inside.reduce((sum, sub) => sum + sub.tokens_used, step.tokens_used)
   const facts = [
     coverage ? stepSummary(step) : genericSummary(step, loop),
@@ -185,8 +165,8 @@ function StepRow({ run, step, inside, defined, coverage }: StepProps & { step: W
   return (
     <li>
       <span className="run-step-name">
-        {coverage ? name : <code>{name}</code>}
-        {!coverage && used && (
+        {coverage || label ? name : <code>{name}</code>}
+        {!coverage && !label && used && (
           <span className="muted small">
             {' '}
             {defined?.type} {used}
@@ -200,7 +180,7 @@ function StepRow({ run, step, inside, defined, coverage }: StepProps & { step: W
       {step.status === 'skipped' ? (
         <SkippedReason runId={run.id} step={step} when={defined?.when} />
       ) : (
-        <Disclosure label="Show input" of={of}>
+        <Disclosure label="Show input" of={of} open={open}>
           {() => <StepInputView runId={run.id} step={step} loop={loop} />}
         </Disclosure>
       )}
@@ -215,7 +195,7 @@ function StepRow({ run, step, inside, defined, coverage }: StepProps & { step: W
         </Disclosure>
       )}
       {step.output !== null && step.output !== undefined && (
-        <Disclosure label="Show output" of={of}>
+        <Disclosure label="Show output" of={of} open={open}>
           {() => <OutputView value={step.output} />}
         </Disclosure>
       )}

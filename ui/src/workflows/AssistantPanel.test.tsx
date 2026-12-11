@@ -247,6 +247,9 @@ describe('The assistant beside the canvas', () => {
     reply()
     await user.click(within(await screen.findByRole('region', { name: 'Proposed change' })).getByRole('button', { name: 'Apply' }))
     await user.click(screen.getByRole('button', { name: 'Save' }))
+    // The proposal adds a schedule: saving asks first.
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Save as v4' }))
+    expect(await screen.findByText('Saved as version 4.')).toBeInTheDocument()
     cleanup()
 
     open([draft()], 'brief', {

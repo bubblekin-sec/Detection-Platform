@@ -74,10 +74,12 @@ const NAV = [
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
 
-/** The query without `?view=`: switching the editor's view keeps the editor (and its unsaved edit) mounted. */
+/** The query without `?view=` and `?run=`: switching the editor's view, or following a run started in it, keeps the
+ * editor (and its unsaved edit) mounted. */
 function withoutView(search: string): string {
   const query = new URLSearchParams(search)
   query.delete('view')
+  query.delete('run')
   return query.toString()
 }
 
@@ -108,7 +110,7 @@ export function App() {
   const runsHere = page.page === 'workflow-runs' ? `/workflow-runs${location.search}` : page.page === 'workflow-run' ? runsBack : null
   if (runsHere !== runsBack) setRunsBack(runsHere)
   // A saved definition's "Saved as version N" note, shown once on the page the editor goes to.
-  const [notice, setNotice] = useState<{ path: string; notice: Notice } | null>(null)
+  const [notice, setNotice] = useState<{ path: string; notice: Notice; carried?: string } | null>(null)
   if (notice && notice.path !== location.path) setNotice(null)
 
   // Refresh the review badge when the page changes or a rule is reviewed (cheap: one count query).
@@ -243,6 +245,18 @@ export function App() {
               setNotice({ path: href, notice: saved })
               navigate(href)
             }}
+            onReplace={(href, saved, carried) => {
+              setNotice({ path: href.split('?')[0], notice: saved, carried })
+              navigate(href, { replace: true })
+            }}
+            run={Number(new URLSearchParams(location.search).get('run')) || null}
+            onRunChange={(run) => {
+              const query = new URLSearchParams(window.location.search) // as it is now, not when Run was pressed
+              query.set('run', String(run))
+              navigate(`${location.path}?${query}`, { replace: true, keepScroll: true, stays: true })
+            }}
+            notice={notice?.notice ?? null}
+            carried={notice?.carried ?? null}
             onCancel={navigate}
             onRedirect={(href) => navigate(href, { replace: true })}
           />

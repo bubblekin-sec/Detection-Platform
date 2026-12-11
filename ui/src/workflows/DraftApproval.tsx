@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react'
 import { listTools, type DefinitionKind, type ToolInfo } from '../api'
 import { formatNumber } from '../format'
 import { dataQueryHref } from '../routes'
-import { scheduleDays, scheduleTimes, TIER_TEXT, triggerText, type SkillDoc, type TriggerDoc, type WorkflowDoc } from './definitions'
+import { TIER_TEXT, triggerText, type SkillDoc, type WorkflowDoc } from './definitions'
+import { selfStarting, sameTrigger } from './triggers'
 import { GraphBoundary } from './GraphBoundary'
 import { SchemaFields } from './SchemaList'
 
@@ -54,32 +55,21 @@ export function DraftApproval({
   )
 }
 
-/** The trigger when it starts runs without a person, else null (manual, missing, or not a trigger the engine knows). */
-function selfStarting(document: WorkflowDoc | null): TriggerDoc | null {
-  const trigger: unknown = document?.trigger
-  return isObject(trigger) && (trigger.type === 'schedule' || trigger.type === 'new_article') ? (trigger as TriggerDoc) : null
-}
-
-/** The same trigger, however its fields are ordered or written ("07:00" or ["07:00"]; all seven days or none). */
-function sameTrigger(a: TriggerDoc, b: TriggerDoc): boolean {
-  const canonical = (trigger: TriggerDoc) =>
-    trigger.type === 'schedule'
-      ? JSON.stringify([trigger.type, scheduleTimes(trigger), scheduleDays(trigger) ?? null, sortedKeys(trigger.input ?? {})])
-      : JSON.stringify(sortedKeys(trigger))
-  return canonical(a) === canonical(b)
-}
-
-function sortedKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedKeys)
-  if (!isObject(value)) return value
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]))
-}
-
 /**
  * Only the latest version's trigger is live, so saving a draft can switch a workflow on, change what starts it, or
  * switch it off. Says which; nothing when it is run by hand before and after.
  */
-export function TriggerChange({ document, base, latest }: { document: WorkflowDoc; base: WorkflowDoc | null; latest: number | null }) {
+export function TriggerChange({
+  document,
+  base,
+  latest,
+  subject = 'Saving this draft',
+}: {
+  document: WorkflowDoc
+  base: WorkflowDoc | null
+  latest: number | null
+  subject?: string // what does the saving: "Saving this draft", or "Saving" in the editor's own question
+}) {
   const next = selfStarting(document)
   const before = selfStarting(base)
   if (!next && !before) return null
@@ -87,7 +77,7 @@ export function TriggerChange({ document, base, latest }: { document: WorkflowDo
     return (
       <div className="banner banner-info">
         <p className="warning">
-          <strong>Saving this draft switches the workflow off.</strong> Version {latest} starts by itself (
+          <strong>{subject} switches the workflow off.</strong> Version {latest} starts by itself (
           {triggerText(before ?? undefined)}) The draft runs only when someone starts it.
         </p>
       </div>
@@ -105,7 +95,7 @@ export function TriggerChange({ document, base, latest }: { document: WorkflowDo
   return (
     <div className="banner banner-info">
       <p className="warning">
-        <strong>{before ? 'Saving this draft changes what starts the workflow.' : 'Saving this draft switches it on.'}</strong>{' '}
+        <strong>{before ? `${subject} changes what starts the workflow.` : `${subject} switches it on.`}</strong>{' '}
         {triggerText(next)}
         {next.type === 'schedule' && ' If it runs today and a time has already passed, the run for the latest one starts as soon as a worker picks it up, unless it already ran for that time today.'}{' '}
         No one starts those runs. Each has a budget of {formatNumber(budget)} tokens, and the platform caps triggered runs

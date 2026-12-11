@@ -430,7 +430,9 @@ describe('Editing an assistant draft', () => {
     expect(window.location.pathname).toBe('/library/workflows/title-list/edit')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(api.calls.find((call) => call.route.startsWith('PUT'))?.body).toEqual(DOCUMENT)
-    expect(window.location.pathname).toBe('/library/workflows/title-list')
+    // Saved: the editor goes on over the new version, at its own URL, in place of the draft's.
+    expect(window.location.pathname + window.location.search).toBe('/library/workflows/title-list/edit?view=json') // in the view it was opened in
+    expect(await screen.findByText(/^Saved as version/)).toBeInTheDocument()
   })
 
   it('opens a draft of a new definition over the version saved since', async () => {

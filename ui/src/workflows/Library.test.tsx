@@ -450,8 +450,10 @@ describe('Definition editor', () => {
     expect(screen.getByText('limits.nope').closest('li')).toHaveTextContent('(missing)')
 
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(window.location.pathname).toBe('/library/workflows/article-coverage')
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved as version 5.')
+    expect(await screen.findByText('Saved as version 5.')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage/edit') // saving stays in the editor
+    expect(screen.getByText(/^From version 5\. Saving makes version 6/)).toBeInTheDocument()
+    expect(screen.getByText('No changes yet.')).toBeInTheDocument()
     expect(api.calls.filter((call) => call.route.startsWith('PUT'))).toHaveLength(2)
   })
 
@@ -503,7 +505,8 @@ describe('Definition editor', () => {
     expect(await screen.findByText(/You're editing version 1; the latest is version 4/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved as version 5.')
+    expect(await screen.findByText('Saved as version 5.')).toBeInTheDocument()
+    expect(window.location.pathname + window.location.search).toBe('/library/workflows/article-coverage/edit?view=json') // no longer ?from=1
     expect(api.calls.filter((call) => call.route.startsWith('PUT'))).toHaveLength(1)
   })
 

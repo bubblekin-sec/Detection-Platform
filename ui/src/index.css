@@ -2860,6 +2860,76 @@ button.add-step-entry:hover {
   white-space: nowrap;
 }
 
+/* A run's status on each node (src/workflows/runMarks.ts): the word is the mark, the tone a second cue. */
+.step-node.run-running {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.step-node.run-done .step-node-mark {
+  color: var(--tag-user-text);
+}
+
+.step-node.run-partial .step-node-mark {
+  color: var(--partial);
+}
+
+.step-node.run-failed {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+
+.step-node.run-failed .step-node-mark {
+  color: var(--danger);
+}
+
+.step-node.run-skipped {
+  border-style: dashed;
+}
+
+.step-node.run-skipped .step-node-mark,
+.step-node.run-not-run .step-node-mark,
+.step-node.is-stale .step-node-mark {
+  color: var(--muted);
+}
+
+/* The Runs view beside the canvas: a step row in one column. */
+.canvas-run .run-steps > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.canvas-run .run-steps > li > .muted,
+.canvas-run .run-steps .warning,
+.canvas-run .run-step-why {
+  grid-column: 1 / -1;
+}
+
+.canvas-run h3 {
+  margin: 16px 0 4px;
+  font-size: 0.95rem;
+}
+
+.canvas-run-line p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.canvas-run-input {
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+/* A save that would start runs by itself asks first, under the buttons it gates. */
+.save-confirm {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.save-confirm .banner {
+  margin: 0;
+}
+
 /* A skill as a form, on its page and beside the canvas. */
 .skill-form,
 .schema-editor,

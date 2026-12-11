@@ -1,7 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 
 import {
-  ApiError,
   ASSISTANT_WORKFLOW,
   describeError,
   getDefinition,
@@ -18,12 +17,12 @@ import {
 import { formatDate } from '../format'
 import { definitionHref, followLink } from '../routes'
 import { RUN_STATUS_TEXT } from './coverage'
+import { runErrors, runInput, type RunValues } from './runInput'
+import { RunInputs } from './RunInputs'
 import {
   agentLimitsText,
   allSteps,
   conditionText,
-  describePath,
-  splitError,
   KIND_TEXT,
   parseReference,
   queuedBy,
@@ -36,7 +35,6 @@ import {
   type Notice,
   type SkillDoc,
   type WorkflowDoc,
-  type WorkflowInputDoc,
 } from './definitions'
 
 import { DocumentChanges } from './DocumentChanges'
@@ -685,37 +683,15 @@ function RunPanel({
   onOpenEditor: () => void
 }) {
   const inputs = document.inputs ?? []
-  const [values, setValues] = useState<Record<string, string | boolean>>({})
+  const [values, setValues] = useState<RunValues>({})
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formErrors, setFormErrors] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const skillSlugs = [...new Set(allSteps(document).flatMap((s) => skillOf(s) ?? []))]
 
-  function convert(input: WorkflowInputDoc, raw: string | boolean | undefined): { value?: unknown; error?: string } {
-    if (input.type === 'boolean') return { value: raw === true }
-    const text = typeof raw === 'string' ? raw.trim() : ''
-    if (text === '') return input.required === false ? {} : { error: 'Required.' }
-    if (input.type === 'integer') return /^-?\d+$/.test(text) ? { value: Number(text) } : { error: 'Enter a whole number.' }
-    if (input.type === 'number') return Number.isFinite(Number(text)) ? { value: Number(text) } : { error: 'Enter a number.' }
-    if (input.type === 'array' || input.type === 'object') {
-      try {
-        return { value: JSON.parse(text) }
-      } catch {
-        return { error: `Enter JSON (${input.type === 'array' ? 'a list in [ ]' : 'an object in { }'}).` }
-      }
-    }
-    return { value: text }
-  }
-
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const body: Record<string, unknown> = {}
-    const errors: Record<string, string> = {}
-    for (const input of inputs) {
-      const { value, error } = convert(input, values[input.name])
-      if (error) errors[input.name] = error
-      else if (value !== undefined) body[input.name] = value
-    }
+    const { body, errors } = runInput(inputs, values)
     setFieldErrors(errors)
     setFormErrors([])
     if (Object.keys(errors).length > 0) return
@@ -723,29 +699,9 @@ function RunPanel({
     try {
       onQueued((await startWorkflowRun(slug, body, version)).id)
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 422) {
-        const names = new Set(inputs.map((input) => input.name))
-        const onFields: Record<string, string> = {}
-        const rest: string[] = []
-        for (const error of failure.errors) {
-          const { path, message } = splitError(error)
-          const name = path?.startsWith('input.') ? path.slice('input.'.length) : null
-          if (name !== null && names.has(name)) onFields[name] ??= message
-          else rest.push(error)
-        }
-        setFieldErrors(onFields)
-        setFormErrors(rest)
-      } else if (failure instanceof ApiError && failure.errors.length > 0) {
-        // 409: the version no longer fits its skills; name the steps rather than their positions
-        setFormErrors(
-          failure.errors.map((error) => {
-            const { path, message } = splitError(error)
-            return path ? `${describePath(document, path)}: ${message}` : message
-          }),
-        )
-      } else {
-        setFormErrors([`Could not queue the run: ${describeError(failure)}`])
-      }
+      const refused = runErrors(failure, inputs, document)
+      setFieldErrors(refused.fields)
+      setFormErrors(refused.form)
     } finally {
       setBusy(false)
     }
@@ -753,61 +709,7 @@ function RunPanel({
 
   return (
     <form className="panel run-panel" onSubmit={submit} aria-label="Run this workflow" noValidate>
-      {inputs.length === 0 && <p className="muted">This workflow takes no input.</p>}
-      <div className="run-fields">
-        {inputs.map((input) => {
-          const id = `run-input-${input.name}`
-          const error = fieldErrors[input.name]
-          const hint = [input.type, input.required === false ? 'optional' : 'required', input.description].filter(Boolean).join(' · ')
-          return (
-            <div className="field" key={input.name}>
-              {input.type === 'boolean' ? (
-                <label>
-                  <input
-                    id={id}
-                    type="checkbox"
-                    checked={values[input.name] === true}
-                    onChange={(event) => setValues({ ...values, [input.name]: event.target.checked })}
-                  />{' '}
-                  {input.name}
-                </label>
-              ) : (
-                <>
-                  <label htmlFor={id}>{input.name}</label>
-                  {input.type === 'array' || input.type === 'object' ? (
-                    <textarea
-                      id={id}
-                      className="code-input"
-                      rows={3}
-                      value={String(values[input.name] ?? '')}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={`${id}-hint${error ? ` ${id}-error` : ''}`}
-                      onChange={(event) => setValues({ ...values, [input.name]: event.target.value })}
-                    />
-                  ) : (
-                    <input
-                      id={id}
-                      inputMode={input.type === 'integer' || input.type === 'number' ? 'numeric' : undefined}
-                      value={String(values[input.name] ?? '')}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={`${id}-hint${error ? ` ${id}-error` : ''}`}
-                      onChange={(event) => setValues({ ...values, [input.name]: event.target.value })}
-                    />
-                  )}
-                </>
-              )}
-              <span className="muted small" id={`${id}-hint`}>
-                {hint}
-              </span>
-              {error && (
-                <p className="field-error" id={`${id}-error`}>
-                  {error}
-                </p>
-              )}
-            </div>
-          )
-        })}
-      </div>
+      <RunInputs inputs={inputs} values={values} errors={fieldErrors} onChange={setValues} />
       {skillSlugs.length > 0 && (
         <p className="muted small">Uses {skillSlugs.map(skillLabel).join('; ')}.</p>
       )}

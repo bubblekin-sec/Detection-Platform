@@ -16,7 +16,7 @@ import type { Place } from './canvasEdit'
 import type { WorkflowDoc } from './definitions'
 import { graphOf, nearestSlot, type GraphNode, type GraphSlot } from './graph'
 
-type StepNodeType = Node<{ node: GraphNode; mark?: string }, 'step'>
+type StepNodeType = Node<{ node: GraphNode; mark?: string; tone?: string }, 'step'>
 type SlotNodeType = Node<{ slot: GraphSlot; active: boolean; onAdd: (place: Place) => void }, 'slot'>
 type CanvasNode = StepNodeType | SlotNodeType
 
@@ -32,9 +32,10 @@ export interface Editing {
 const KIND_LABEL: Record<GraphNode['kind'], string> = { input: 'Input', tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' }
 
 function StepNode({ data }: NodeProps<StepNodeType>) {
-  const { node, mark } = data
+  const { node, mark, tone } = data
   const classes = ['step-node', `step-node-${node.kind}`]
-  if (mark) classes.push('is-marked')
+  if (tone) classes.push(tone) // a run's status: its word is the mark, the tone a second cue
+  else if (mark) classes.push('is-marked')
   if (node.when) classes.push('is-conditional')
   if (node.problems > 0) classes.push('has-problems')
   return (
@@ -97,6 +98,7 @@ export default function WorkflowGraph({
   skillLabel,
   editing,
   marks,
+  markTones,
 }: {
   document: WorkflowDoc
   selected: string | null
@@ -104,7 +106,8 @@ export default function WorkflowGraph({
   problems?: Record<string, number>
   skillLabel?: (slug: string) => string
   editing?: Editing
-  marks?: Record<string, string> // a word on each step a preview points out ("Added")
+  marks?: Record<string, string> // a word on each step a preview points out ("Added"), or its status in a run
+  markTones?: Record<string, string> // classes for a run's marks (`run-failed is-stale`), in place of `is-marked`
 }) {
   const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null)
   const refocus = useRef<string | null>(null) // a step moved from the keyboard: focus it again where it lands
@@ -129,7 +132,7 @@ export default function WorkflowGraph({
     width: node.width,
     height: node.height,
     style: { width: node.width, height: node.height },
-    data: { node, mark: markOf(node.id) },
+    data: { node, mark: markOf(node.id), tone: markTones && Object.hasOwn(markTones, node.id) ? markTones[node.id] : undefined },
     selected: node.id === selected,
     selectable: node.kind !== 'input',
     draggable: editing !== undefined && node.kind !== 'input',

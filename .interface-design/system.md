@@ -55,8 +55,16 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   fetched only while open. A skipped step has no input and says why in a sentence instead, fetched with its row.
   The panel is one `<details>` headed Steps: open at first while there is no result, then as the person leaves it. A loop's items are one line
   each (number, the item compactly, status) and open to the same rows.
+- **Run on the canvas** (`ui/src/workflows/DefinitionEditor.tsx`, `CanvasRun.tsx`, `runMarks.ts`, `.canvas-run`): Run
+  beside Save, labelled with the version it runs ("Run v3", "Save as v4 and run"); the run input is checked before
+  anything is saved. A save that switches a trigger on or changes it asks inline first (`.save-confirm`,
+  `role="alertdialog"`, the words from `TriggerChange`; Not now returns focus). Node marks say each step's status in
+  words (Running, Done, Done with errors, Failed, Skipped, Not run; loops with item counts), the tone a second cue;
+  results from another version stay muted with "· vN" under a stale banner. The Runs choice beside the canvas shows
+  the run line, the selected node's step row with input and output open, and the run input. The run page stays the
+  record.
 - **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`): beside the canvas, one column with
-  pressed-button choices (Details, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
+  pressed-button choices (Details, Runs, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
   · replying"). Choosing an insertion slot goes back to Details.
 - **Proposed change on the canvas** (`ui/src/workflows/AssistantPanel.tsx`, `.proposal`): a model's change states its own
   status ("Not applied", "On the canvas, not saved"), summarises by step, warns first when it would start runs, and

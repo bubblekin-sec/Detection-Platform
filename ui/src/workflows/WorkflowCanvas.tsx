@@ -40,7 +40,9 @@ export interface CanvasProblem {
 }
 
 /** What the column beside the canvas shows: the selected step (or the workflow's settings), or the assistant. */
-export type CanvasSide = 'details' | 'assistant'
+export type CanvasSide = 'details' | 'runs' | 'assistant'
+
+const SIDE_LABEL: Record<CanvasSide, string> = { details: 'Details', runs: 'Runs', assistant: 'Assistant' }
 
 /** The skill form's state, which the editor holds: the canvas mounts afresh on a view switch. */
 export interface SkillEditing {
@@ -163,6 +165,9 @@ export function WorkflowCanvas({
   onSide,
   assistant,
   assistantNote,
+  runs,
+  runNote,
+  runMarks,
   preview,
   onEndPreview,
   catalogVersion,
@@ -185,6 +190,9 @@ export function WorkflowCanvas({
   onSide: (side: CanvasSide) => void
   assistant: ReactNode // the assistant's panel
   assistantNote: string | null // what it is doing while its panel is hidden
+  runs: ReactNode // the followed run and the selected step's part in it
+  runNote: string | null // how that run stands, while its panel is hidden
+  runMarks: { marks: Record<string, string>; tones: Record<string, string> } | null // each step's status in that run
   preview: { document: WorkflowDoc; marks: Record<string, string> } | null // a proposed change, drawn instead and not editable
   onEndPreview: () => void
   catalogVersion: number // raised when a skill is saved here: the tools and skills are read again
@@ -302,6 +310,8 @@ export function WorkflowCanvas({
               }}
               problems={stepProblems}
               skillLabel={(slug) => slug}
+              marks={runMarks?.marks}
+              markTones={runMarks?.tones}
               editing={{
                 adding,
                 onAdd: (place) => {
@@ -324,11 +334,15 @@ export function WorkflowCanvas({
       </div>
       <div className="canvas-side">
         <div className="side-switch" role="group" aria-label="Beside the canvas">
-          {(['details', 'assistant'] as const).map((choice) => (
-            <button key={choice} type="button" className="secondary" aria-pressed={side === choice} onClick={() => onSide(choice)}>
-              {choice === 'details' ? 'Details' : `Assistant${side === 'details' && assistantNote ? ` · ${assistantNote}` : ''}`}
-            </button>
-          ))}
+          {(['details', 'runs', 'assistant'] as const).map((choice) => {
+            const note = choice === 'assistant' ? assistantNote : choice === 'runs' ? runNote : null
+            return (
+              <button key={choice} type="button" className="secondary" aria-pressed={side === choice} onClick={() => onSide(choice)}>
+                {SIDE_LABEL[choice]}
+                {side !== choice && note ? ` · ${note}` : ''}
+              </button>
+            )
+          })}
         </div>
         {side === 'details' && skill && !skill.shown && (
           <p className="banner banner-info">
@@ -340,6 +354,8 @@ export function WorkflowCanvas({
         )}
         {side === 'assistant' ? (
           assistant
+        ) : side === 'runs' ? (
+          runs
         ) : skill?.shown ? (
           <SkillPanel
             edit={skill.edit}

@@ -11,6 +11,7 @@ import {
   listRunDrafts,
   listTools,
   saveDefinition,
+  startWorkflowRun,
   type DefinitionKind,
   type Draft,
   type ToolInfo,
@@ -24,6 +25,13 @@ import { GraphBoundary } from './GraphBoundary'
 import { allSteps, canvasCanEdit, describePath, splitError, splitStepPath, stepPath, type Notice, type SkillDoc, type WorkflowDoc } from './definitions'
 import { lineColumn, locate, scanJson, selectLine } from './jsonLocate'
 import { AssistantPanel } from './AssistantPanel'
+import { CanvasRun } from './CanvasRun'
+import { TriggerChange } from './DraftApproval'
+import { runMarks, runNote } from './runMarks'
+import { runErrors, runInput, runValues as typedValues, type RunValues } from './runInput'
+import { armsTrigger } from './triggers'
+import { useRunVersion } from './useRunVersion'
+import { useWorkflowRun } from './useWorkflowRun'
 import { changesTo, marksOf, parseWorkflow } from './proposal'
 import { uniqueId, insertStep } from './canvasEdit'
 import { BLANK_SKILL, isSkillDirty, slugFrom, type SkillEdit, type SkillProblem } from './skillEdit'
@@ -34,14 +42,8 @@ import { WorkflowCanvas, type CanvasProblem, type CanvasSide } from './WorkflowC
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
 
 const TEMPLATES: Record<DefinitionKind, Record<string, unknown>> = {
-  workflow: {
-    slug: 'new-workflow',
-    name: 'New workflow',
-    description: '',
-    inputs: [{ name: 'article_id', type: 'integer', description: 'The article to read.' }],
-    limits: { token_budget: 100000 },
-    steps: [{ id: 'article', type: 'tool', tool: 'get_article', input: { article_id: '$input.article_id' } }],
-  },
+  // A blank canvas: built by hand from its one + slot, or by asking the assistant, which a new workflow opens on.
+  workflow: { slug: '', name: '', description: '', inputs: [], limits: { token_budget: 100000 }, steps: [] },
   skill: {
     slug: 'new-skill',
     name: 'New skill',
@@ -92,6 +94,16 @@ function isInstructions(kind: DefinitionKind, path: string | null): boolean {
 }
 
 /** The graph preview takes any object; a document whose fields have the wrong types is caught by GraphBoundary. */
+/** A carried edit's preview, if it parses. */
+function previewOf(text: string | null): WorkflowDoc | null {
+  if (text === null) return null
+  try {
+    return asPreview(text)
+  } catch {
+    return null
+  }
+}
+
 function asPreview(text: string): WorkflowDoc | null {
   const parsed: unknown = JSON.parse(text)
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as WorkflowDoc) : null
@@ -171,6 +183,11 @@ export function DefinitionEditor({
   onSaved,
   onCancel,
   onRedirect = onCancel,
+  onReplace = onSaved,
+  run = null,
+  onRunChange = () => {},
+  notice = null,
+  carried = null,
   pollMs,
 }: {
   kind: DefinitionKind
@@ -182,6 +199,13 @@ export function DefinitionEditor({
   onSaved: (href: string, notice: Notice) => void
   onCancel: (href: string) => void
   onRedirect?: (href: string) => void // replaces this page in the history (a draft that belongs in another editor)
+  // Workflows stay in the editor when saved. A first save (new, a draft, `?from=`) moves to the plain editor URL instead,
+  // replacing this page, with the notice to show there and any edit made while it saved, kept unsaved over it.
+  onReplace?: (href: string, notice: Notice, carried?: string) => void
+  run?: number | null // `?run=`: the run started here, followed beside the canvas
+  onRunChange?: (run: number) => void
+  notice?: Notice | null // what the save that brought the editor here said
+  carried?: string | null // the text edited while that save was sent: shown, unsaved, over the version it made
   pollMs?: number
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -200,7 +224,23 @@ export function DefinitionEditor({
   const [focusInspector, setFocusInspector] = useState(0)
   const pendingLine = useRef<number | null>(null) // a line to select once the JSON view is showing
   const [checking, setChecking] = useState(false)
-  const [side, setSide] = useState<CanvasSide>('details')
+  const [side, setSide] = useState<CanvasSide>(
+    kind !== 'workflow' ? 'details' : slug === null && draft === null ? 'assistant' : run !== null ? 'runs' : 'details', // a followed run opens on Runs
+  )
+  // Running from the editor: the followed run, the run input typed beside the canvas, and a save that asks first.
+  const followed = useWorkflowRun(kind === 'workflow' ? run : null, pollMs)
+  const [runInputValues, setRunInputValues] = useState<RunValues>({})
+  const [runFieldErrors, setRunFieldErrors] = useState<Record<string, string>>({})
+  const [runFormErrors, setRunFormErrors] = useState<string[]>([])
+  const [phase, setPhase] = useState<'saving' | 'starting' | null>(null)
+  const [confirming, setConfirming] = useState<'save' | 'run' | null>(null)
+  const [saveNotice, setSaveNotice] = useState<Notice | null>(notice)
+  const [focusRuns, setFocusRuns] = useState<string | null>(null) // after Run: the Runs heading, or a field to correct
+  const runsHeading = useRef<HTMLHeadingElement>(null)
+  const runButton = useRef<HTMLButtonElement>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  const askedFrom = useRef<HTMLElement | null>(null) // the button whose press asked the trigger question
+  const confirmButton = useRef<HTMLButtonElement>(null)
   const [previewed, setPreviewed] = useState<Draft | null>(null) // a proposed change shown on the canvas, not applied
   // The assistant's drafts applied here: the text each one made, which is in the undo history until it is undone; and
   // those whose place in that history typing in the JSON cleared.
@@ -247,6 +287,8 @@ export function DefinitionEditor({
     },
   })
 
+  const carriedText = useRef(carried) // read once, when the version loads
+
   // The latest callback, without reloading the definition when the parent re-renders.
   const redirect = useRef(onRedirect)
   useEffect(() => {
@@ -266,8 +308,8 @@ export function DefinitionEditor({
         }
         setLoaded(result)
         const shown = result.draft ? split(kind, result.draft.document) : result
-        setText(shown.text)
-        if (kind === 'workflow') setPreview(asPreview(shown.text)) // a saved document or draft always parses
+        setText(carriedText.current ?? shown.text)
+        if (kind === 'workflow') setPreview(previewOf(carriedText.current) ?? asPreview(shown.text)) // a saved document or draft always parses
         setInstructions(shown.instructions)
       })
       .catch((error) => current && setLoadError(error instanceof Error && !(error instanceof ApiError) ? error.message : describeError(error)))
@@ -277,6 +319,34 @@ export function DefinitionEditor({
   }, [kind, slug, from, draft])
 
   const dirty = loaded !== null && (text !== loaded.text || instructions !== loaded.instructions)
+  const fromOlder = loaded !== null && loaded.from !== null && loaded.latest !== null && loaded.from !== loaded.latest
+  // Run saves first unless the canvas is exactly a saved version, the latest one.
+  const needsSave = loaded !== null && (slug === null || draft !== null || dirty || fromOlder)
+  const runVersion = useRunVersion(kind === 'workflow' ? slug : null, followed.run)
+
+  // After Run, focus goes to what needs the person: the Runs heading, or the first run input to correct.
+  useEffect(() => {
+    if (side !== 'runs' || focusRuns === null) return
+    if (focusRuns === 'heading') runsHeading.current?.focus()
+    else globalThis.document.getElementById(focusRuns)?.focus()
+    setFocusRuns(null)
+  }, [side, focusRuns])
+  useEffect(() => {
+    if (confirming) confirmButton.current?.focus()
+  }, [confirming])
+  // The followed run's input fills the run input once, so another run changes only what differs.
+  const followedId = followed.run?.id
+  const prefilled = useRef<number | null>(null)
+  const hasLoaded = loaded !== null
+  useEffect(() => {
+    if (!followed.run || followedId === undefined || !hasLoaded || prefilled.current === followedId) return
+    prefilled.current = followedId
+    const inputs = parseWorkflow(text)?.inputs
+    const input = followed.run.input
+    if (Array.isArray(inputs)) setRunInputValues((typed) => (Object.keys(typed).length > 0 ? typed : typedValues(inputs, input)))
+    // once per followed run, as soon as the definition has loaded
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followedId, hasLoaded])
 
   // The skill form on a skill's own page lists the tools it may allow.
   useEffect(() => {
@@ -318,6 +388,8 @@ export function DefinitionEditor({
     setPast([])
     setFuture([])
     setCanvasNotice(null)
+    setSaveNotice(null)
+    setConfirming(null)
     show(next)
   }
 
@@ -340,6 +412,8 @@ export function DefinitionEditor({
       setFuture([])
       setText(nextText)
       show(nextText)
+      setSaveNotice(null)
+      setConfirming(null)
     }
     setCanvasNotice(message)
     if (renamed) setProblems((shown) => shown && shown.map((problem) => (problem.step === renamed.from ? { ...problem, step: renamed.to } : problem)))
@@ -483,6 +557,7 @@ export function DefinitionEditor({
     setText(previous)
     show(previous)
     setPreviewed(null)
+    setConfirming(null)
     setCanvasNotice('Undone.')
   }
 
@@ -494,6 +569,7 @@ export function DefinitionEditor({
     setText(next)
     show(next)
     setPreviewed(null)
+    setConfirming(null)
     setCanvasNotice('Redone.')
   }
 
@@ -574,6 +650,7 @@ export function DefinitionEditor({
     const target = slug ?? (typeof document.slug === 'string' ? document.slug : '')
     if (!target) {
       setProblems([{ path: 'slug', message: 'Give the new definition a slug.', ...(kind === 'workflow' ? { step: null, rest: 'slug' } : {}) }])
+      setSide('details') // the workflow's settings, where the slug is set
       return null
     }
     if (!slug) {
@@ -589,21 +666,28 @@ export function DefinitionEditor({
     return { document, target }
   }
 
-  async function save() {
-    setFailure(null)
-    setSaving(true)
-    let sent: Record<string, unknown> | null = null
+  // A workflow saved over its own editor URL stays here; a first save moves to that URL, in the same view.
+  const inPlace = kind === 'workflow' && slug !== null && draft === null && from === null
+  const editorHref = (target: string, runId?: number) => {
+    const query = new URLSearchParams()
+    if (runId !== undefined) query.set('run', String(runId)) // the run is followed on the canvas
+    else if (view === 'json') query.set('view', 'json')
+    return `${definitionHref('workflow', target)}/edit${query.size > 0 ? `?${query}` : ''}`
+  }
+
+  /** Save the text as it is now as the next version. Null when it was refused (the problems are shown) or failed. */
+  async function saveVersion(): Promise<{ target: string; version: number; notice: Notice; source: string } | null> {
+    const source = text
+    const sourceInstructions = instructions
+    const prepared = await prepare(source)
+    if (!prepared) return null
+    const { document, target } = prepared
     try {
-      const prepared = await prepare()
-      if (!prepared) return
-      const { document, target } = prepared
-      sent = document
       const { saved, created } = await saveDefinition(kind, target, document)
       const intervening =
         created && loaded?.latest != null && saved.version > loaded.latest + 1
           ? ` Version ${loaded.latest + 1} was saved by someone else after you opened version ${loaded.from}; yours is the newest.`
           : ''
-      setLeaveGuard(null)
       // The conversation goes on over the saved version: under its name, now it has one, and knowing what was applied.
       if (kind === 'workflow' && assistant.entries.length > 0) {
         storeEntries(
@@ -614,21 +698,154 @@ export function DefinitionEditor({
           }),
         )
       }
-      onSaved(
-        definitionHref(kind, target),
-        created
+      setProblems(null)
+      if (inPlace) {
+        // The text that was sent is the new base: an edit made while it was saving stays unsaved.
+        setLoaded((before) =>
+          before && {
+            ...before,
+            text: source,
+            instructions: sourceInstructions,
+            from: saved.version,
+            latest: Math.max(before.latest ?? 0, saved.version),
+            latestDocument: document,
+          },
+        )
+      }
+      return {
+        target,
+        version: saved.version,
+        source,
+        notice: created
           ? { tone: 'ok', text: `Saved as version ${saved.version}.${intervening}` }
           : { tone: 'info', text: `No changes: identical to version ${saved.version}, so nothing was saved.` },
-      )
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 422 && sent) {
-        setProblems(keyed(sent, error.errors))
-      } else {
-        setFailure(`Could not save: ${describeError(error)} Your edit is still here.`)
       }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422) setProblems(keyed(document, error.errors))
+      else setFailure(`Could not save: ${describeError(error)} Your edit is still here.`)
+      return null
+    }
+  }
+
+  /**
+   * Move to the saved workflow's own URL after a first save. An edit made while it was saving is not in that version:
+   * it comes along, unsaved, over the version it made.
+   */
+  function replaceAfterSave(saved: { source: string }, href: string, notice: Notice) {
+    const now = live.current.text
+    setLeaveGuard(null)
+    if (now === saved.source) return onReplace(href, notice)
+    onReplace(href, { tone: 'info', text: `${notice.text} What you changed while it saved is kept below, not saved yet.` }, now)
+  }
+
+  /** Whether saving the text now would switch a trigger on or change it, so Save asks first. */
+  function wouldArm(): boolean {
+    const document = parseWorkflow(text)
+    return kind === 'workflow' && document !== null && armsTrigger(document, loaded?.latestDocument as WorkflowDoc | null)
+  }
+
+  async function save(confirmed = false) {
+    setFailure(null)
+    if (!confirmed && wouldArm()) return ask('save')
+    setConfirming(null)
+    setSaving(true)
+    try {
+      const saved = await saveVersion()
+      if (!saved) return
+      if (kind !== 'workflow') {
+        setLeaveGuard(null)
+        onSaved(definitionHref(kind, saved.target), saved.notice)
+      } else if (inPlace) {
+        setSaveNotice(saved.notice)
+      } else {
+        replaceAfterSave(saved, editorHref(saved.target), saved.notice)
+      }
+    } catch (error) {
+      setFailure(`Could not save: ${describeError(error)} Your edit is still here.`)
     } finally {
       setSaving(false)
     }
+  }
+
+  /** Run: the typed input checked first, then a save if the canvas isn't a saved version, then a run of that version. */
+  async function runIt(confirmed = false) {
+    setFailure(null)
+    const document = parseWorkflow(text)
+    if (!document || !loaded || !canvasCanEdit(document)) {
+      await check(text, 'Checked: no problems, but the canvas can’t show this document, so it can’t run from here.') // says what is wrong
+      return
+    }
+    const inputs = document.inputs ?? []
+    const { body, errors } = runInput(inputs, runInputValues)
+    setRunFieldErrors(errors)
+    setRunFormErrors([])
+    const wrong = inputs.find((input) => errors[input.name])
+    if (wrong) {
+      showRuns(`run-input-${wrong.name}`)
+      return // nothing is saved for a blank field
+    }
+    if (needsSave && !confirmed && wouldArm()) return ask('run')
+    setConfirming(null)
+    let target = slug
+    let version = loaded.from
+    let saved: Awaited<ReturnType<typeof saveVersion>> = null
+    try {
+      if (needsSave) {
+        setPhase('saving')
+        saved = await saveVersion()
+        if (!saved) return
+        target = saved.target
+        version = saved.version
+      }
+      setPhase('starting')
+      try {
+        const started = await startWorkflowRun(target!, body, version!)
+        if (saved && !inPlace) {
+          replaceAfterSave(saved, editorHref(target!, started.id), saved.notice)
+          return
+        }
+        setSaveNotice(saved?.notice ?? null)
+        onRunChange(started.id)
+        showRuns('heading')
+      } catch (failure) {
+        const refused = runErrors(failure, inputs, document)
+        if (saved && !inPlace) {
+          // Saved, but the editor moves to its new URL: say why the run didn't start there.
+          replaceAfterSave(saved, editorHref(target!), {
+            tone: 'info',
+            text: `${saved.notice.text} The run was not started: ${[...Object.entries(refused.fields).map(([name, message]) => `${name}: ${message}`), ...refused.form].join(' ')}`,
+          })
+          return
+        }
+        if (saved) setSaveNotice(saved.notice)
+        setRunFieldErrors(refused.fields)
+        setRunFormErrors(refused.form)
+        const field = inputs.find((input) => refused.fields[input.name])
+        showRuns(field ? `run-input-${field.name}` : 'heading')
+      }
+    } catch (error) {
+      setFailure(`Could not save: ${describeError(error)} Your edit is still here.`)
+    } finally {
+      setPhase(null)
+    }
+  }
+
+  /** The Runs view, on the canvas (the JSON view has none), with focus where the person is needed. */
+  function showRuns(focus: string) {
+    if (view !== 'canvas') switchView('canvas')
+    setSide('runs')
+    setFocusRuns(focus)
+  }
+
+  function ask(what: 'save' | 'run') {
+    askedFrom.current = globalThis.document.activeElement instanceof HTMLElement ? globalThis.document.activeElement : null
+    setConfirming(what)
+  }
+
+  function notNow() {
+    const fallback = confirming === 'run' ? runButton : saveButton
+    setConfirming(null)
+    ;(askedFrom.current?.isConnected ? askedFrom.current : fallback.current)?.focus()
   }
 
   /** The API's "path: message" errors, each workflow problem keyed to its step in the document that was sent. */
@@ -718,9 +935,25 @@ export function DefinitionEditor({
   const isWorkflow = kind === 'workflow'
   const shownView: EditorView = view // a skill's `canvas` view is its form
   const skillDocument = !isWorkflow && scan.error === null && isObject(current) ? (current as SkillDoc) : null
-  const fromOlder = loaded.from !== null && loaded.latest !== null && loaded.from !== loaded.latest
   // What saving replaces: the version whose trigger is live, whichever one the edit started from.
   const latestDocument = loaded.latestDocument as WorkflowDoc | null
+  const followedRun = followed.run ?? null
+  const nextVersion = (loaded.latest ?? 0) + 1
+  const stale = followedRun !== null && (followedRun.workflow_version !== loaded.from || dirty)
+  const staleText = !followedRun
+    ? ''
+    : dirty
+      ? `These results are from version ${followedRun.workflow_version}. The canvas has changed since; Run saves it as version ${nextVersion} and runs that.`
+      : fromOlder
+        ? `These results are from version ${followedRun.workflow_version}; you're editing version ${loaded.from}. Run saves it as version ${nextVersion} and runs that.`
+        : `These results are from version ${followedRun.workflow_version}; the canvas is version ${loaded.from}.`
+  const runLabel =
+    phase === 'saving' ? 'Saving…' : phase === 'starting' ? 'Starting…' : needsSave ? `Save as v${nextVersion} and run` : `Run v${loaded.from}`
+  const runDisabled = phase !== null || saving || followed.active
+  const marks =
+    followedRun && parsedWorkflow
+      ? runMarks(followedRun, current as WorkflowDoc, runVersion ? new Set(allSteps({ steps: runVersion }).map((step) => step.id)) : null, stale)
+      : null
 
   return (
     <article className={`page definition-editor${kind === 'workflow' ? ' has-preview' : ''}`}>
@@ -734,19 +967,55 @@ export function DefinitionEditor({
           </p>
         </div>
         <div className="coverage-actions">
-          <button type="button" onClick={() => void save()} disabled={saving || (slug !== null && !dirty && !fromOlder)}>
+          <button
+            type="button"
+            ref={saveButton}
+            className={isWorkflow ? 'secondary' : undefined}
+            onClick={() => void save()}
+            disabled={saving || phase !== null || (slug !== null && !dirty && !fromOlder && draft === null)}
+          >
             {saving ? 'Saving…' : 'Save'}
           </button>
+          {isWorkflow && (
+            <button type="button" ref={runButton} onClick={() => void runIt()} disabled={runDisabled}>
+              {runLabel}
+            </button>
+          )}
           {isWorkflow && (
             <button type="button" className="secondary" onClick={() => void check()} disabled={checking || saving}>
               {checking ? 'Checking…' : 'Check'}
             </button>
           )}
           <button type="button" className="secondary" onClick={() => onCancel(backHref)}>
-            Cancel
+            {isWorkflow ? 'Close' : 'Cancel'}
           </button>
         </div>
       </header>
+      {saveNotice && (
+        <p className={`banner banner-${saveNotice.tone}`} role="status">
+          {saveNotice.text}
+        </p>
+      )}
+      {confirming && isObject(current) && (
+        <div
+          className="save-confirm"
+          role="alertdialog"
+          aria-labelledby="save-confirm-question"
+          onKeyDown={(event) => event.key === 'Escape' && notNow()}
+        >
+          <div id="save-confirm-question">
+            <TriggerChange document={current as WorkflowDoc} base={latestDocument} latest={loaded.latest} subject="Saving" />
+          </div>
+          <div className="form-actions">
+            <button type="button" ref={confirmButton} onClick={() => void (confirming === 'run' ? runIt(true) : save(true))}>
+              {confirming === 'run' ? `Save as v${nextVersion} and run` : `Save as v${nextVersion}`}
+            </button>
+            <button type="button" className="secondary" onClick={notNow}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
       {slug !== null && !dirty && !fromOlder && <p className="muted small">No changes yet.</p>}
       {loaded.draft && (
         <DraftBanner noun={kind} draft={loaded.draft} latest={loaded.latest} versionHref={(version) => definitionHref(kind, loaded.draft!.slug, { version })} />
@@ -895,6 +1164,29 @@ export function DefinitionEditor({
               side={side}
               onSide={setSide}
               assistantNote={assistant.waiting ? 'replying' : assistant.awaiting ? 'has a question' : null}
+              runNote={runNote(followedRun)}
+              runMarks={previewed ? null : marks}
+              runs={
+                <CanvasRun
+                  slug={slug}
+                  state={followed}
+                  version={runVersion}
+                  selected={selected !== null && allSteps(current as WorkflowDoc).some((step) => step.id === selected) ? selected : null}
+                  stale={stale}
+                  staleText={staleText}
+                  unsaved={slug === null}
+                  inputs={(current as WorkflowDoc).inputs ?? []}
+                  values={runInputValues}
+                  errors={runFieldErrors}
+                  formErrors={runFormErrors}
+                  onValues={setRunInputValues}
+                  onRun={() => void runIt()}
+                  runLabel={runLabel}
+                  runDisabled={runDisabled}
+                  headingRef={runsHeading}
+                  onNavigate={onCancel}
+                />
+              }
               preview={
                 previewed && {
                   document: previewed.document as WorkflowDoc,

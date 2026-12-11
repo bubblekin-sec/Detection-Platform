@@ -1,7 +1,7 @@
 # Plan: Agentic workbench
 
 Status: agreed by the owner on 2026-12-11, who accepted every recommendation in "Decisions" (Q1 to Q8). Increment 1 is
-built (2026-12-11; see its notes); increment 2 is next. **A session picking this up starts at "Handoff".** The plan reviews
+built (2026-12-11; see its notes), and so is increment 2 (2026-12-11); increment 3 is next. **A session picking this up starts at "Handoff".** The plan reviews
 the workflow builder against the owner's workbench target, sets the MVP and orders the work; it replaces the order of
 the remaining increments in [workflow-builder.md](workflow-builder.md) "Building with the assistant". Update this line
 when an increment lands.
@@ -520,6 +520,24 @@ in a Runs view of the side column. A new workflow opens blank, on the assistant.
 - No engine or API change.
 - **Test:** `Canvas.test.tsx`: saves in place, runs, marks each node, shows the selected node's input and output, says
   when no worker is running, asks before a save that arms a trigger.
+
+**Built 2026-12-11**, from a `ui-designer` brief. What was settled in the build:
+
+- "Arms a trigger" means the save switches a trigger on or changes it (`armsTrigger`, `ui/src/workflows/triggers.ts`).
+  Keeping the live trigger, or switching it off, doesn't ask. The question is inline under the header
+  (`role="alertdialog"`), in `TriggerChange`'s words, and its button repeats the action.
+- The run input is checked before anything is saved, so a blank field never makes a version.
+- The followed run is in the URL (`?run=ID`, outside the editor's remount key), so a reload keeps it. A first save (a
+  new workflow, a draft, `?from=`) moves once to the plain editor URL, replacing the page; that loses the undo history,
+  accepted. A run refused after such a save is reported in the notice there, and an edit made while it saved comes
+  along unsaved. Run from the JSON view switches to the canvas, where the run input and the run are; an editor opened
+  at `?run=` starts on Runs.
+- Node words: Running, Done, Done with errors, Failed, Skipped, and Not run once the run has ended; a loop "Done with
+  errors · 20 items, 2 failed" (counted from its items when it was cut short); a step inside it "Failed · 2 of 20". Stale results keep the word with "· v3" and lose the tone.
+  The step detail is read from the run's own version.
+- Cancel is now Close in a workflow's editor. Skills still leave the editor on Save.
+- Tests: `ui/src/workflows/RunOnCanvas.test.tsx` (six cases), with the earlier save tests changed to stay in the
+  editor. Rendered in headless Chrome on a stored `daily-article-stats` run.
 
 ### 3. A person's decision (depends on Q1)
 
