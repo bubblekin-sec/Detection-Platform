@@ -1,7 +1,7 @@
 # Plan: Agentic workbench
 
 Status: agreed by the owner on 2026-12-11, who accepted every recommendation in "Decisions" (Q1 to Q8). Increment 1 is
-built (2026-12-11; see its notes), and so are increments 2, 3 and 4 (2026-12-11). Increment 5's API test is built; its person's save and paid trial wait for the owner (see its notes). **A session picking this up starts at "Handoff".** The plan reviews
+built (2026-12-11; see its notes), and so are increments 2 to 5 (2026-12-11): the MVP is done, with one gap noted under increment 5. Next is "After the MVP". **A session picking this up starts at "Handoff".** The plan reviews
 the workflow builder against the owner's workbench target, sets the MVP and orders the work; it replaces the order of
 the remaining increments in [workflow-builder.md](workflow-builder.md) "Building with the assistant". Update this line
 when an increment lands.
@@ -623,13 +623,25 @@ decision waits and is approved with a note. Low: the write-up is the result and 
 closed objects only, so the agent's `rows` schema has to name the columns the query projects; a model building it by
 asking needs to know that.
 
-**Waiting for the owner:**
+**Accepted 2026-12-11** on the compose stack with the hunting stand-ins (Kusto emulator and fake security API) and
+a worker on the Anthropic API:
 
-1. Start the stack with the hunting stand-ins and a worker with a model key (CLAUDE.md, "Hunting stand-ins in
-   compose" and "Worker").
-2. Save the hunting query once in its editor (`/library/new/hunting-query`, or an assistant's draft). It is not
-   seeded, which keeps AA 17 literal.
-3. Then the paid trial: about six assistant messages and two runs (one host each way if the model's judgement allows).
+- The owner saved `find_process_events_for_host` (Defender, a required `host` string, 24 hours, projecting
+  `Timestamp`, `DeviceName`, `FileName`, `ProcessCommandLine`) in the hunting query editor.
+- **Built by asking in one message** (Q8 expected two): a new workflow opened on the assistant, and one request
+  that named the steps, the conditions and the agent's `rows` fields gave `endpoint-investigation` and two skill
+  drafts (`assess-endpoint-alert`, strong, may call `catalog_candidates` and `check_techniques`;
+  `summarize-endpoint-findings`, fast), which the owner saved. The assistant added the device as the review's
+  `subject` unasked. That message cost 190,748 tokens over 10 turns (about 45 s), above the 10,000 to 90,000 of
+  earlier build messages: it read the tool list twice and the definition schema twice before saving four drafts.
+- **Two runs, both on `ws-fin-07`**, about 10,300 tokens each, all in the agent step. It called `check_techniques`,
+  then `catalog_candidates`, and answered `elevated` at 0.93, naming T1003.001 and T1218.011 and the catalog rule
+  DET-0011 for the comsvcs.dll MiniDump of LSASS. The write-up was skipped and a decision filed; the owner approved
+  run 34 on its run page, which then said who decided and when.
+- **Gap:** the low path has not run on a real model; both approved runs took the elevated host. It is pinned by
+  `test_scenario_c.py` with a scripted model. A run on `ws-dev-03` (a build script and an echo) is the one to try
+  when a real run is next affordable.
+- 1 of the 60 assistant messages a day and 2 of the approved runs were used.
 
 ### After the MVP
 
