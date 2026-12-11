@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 // A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
 import seed from './fixtures/article-coverage.workflow.json?raw'
 import { conditionText, describePath, parseReference, skippedText, splitError, type WorkflowDoc } from './definitions'
-import { graphOf, INPUT_NODE, nearestSlot } from './graph'
+import { graphOf, nearestSlot, TRIGGER_NODE } from './graph'
 import { lineColumn, locate, scanJson } from './jsonLocate'
 
 const coverage = JSON.parse(seed) as WorkflowDoc
@@ -82,13 +82,13 @@ describe('the workflow graph', () => {
   const node = (id: string) => graph.nodes.find((candidate) => candidate.id === id)!
   const edge = (source: string, target: string) => graph.edges.find((e) => e.source === source && e.target === target)
 
-  it('has the input, the top-level steps in order and each loop holding its sub-steps', () => {
+  it('has the trigger, the top-level steps in order and each loop holding its sub-steps', () => {
     expect(graph.nodes.filter((n) => n.parent === null).map((n) => n.id)).toEqual([
-      INPUT_NODE, 'article', 'extract', 'quotes', 'techniques', 'assess', 'report', 'drafts',
+      TRIGGER_NODE, 'article', 'extract', 'quotes', 'techniques', 'assess', 'report', 'drafts',
     ])
     expect(graph.nodes.filter((n) => n.parent === 'assess').map((n) => n.id)).toEqual(['candidates', 'judge'])
     expect(graph.nodes.filter((n) => n.parent === 'drafts').map((n) => n.id)).toEqual(['existing', 'write', 'check', 'fix', 'save'])
-    expect(node('assess').subtitle).toBe('item in techniques.output.items · up to 40')
+    expect(node('assess').subtitle).toBe('for each item in techniques.output.items · up to 40')
     expect(node('write').when).toBe('Only when existing.output.needed is true')
     expect(node('judge').kind).toBe('skill')
     // parents come before their children, as @xyflow/react requires
@@ -102,14 +102,43 @@ describe('the workflow graph', () => {
     expect(edge('existing', 'write')).toMatchObject({ adjacent: true, when: true })
     expect(edge('check', 'fix')).toMatchObject({ adjacent: true, when: false }) // its condition and its errors input
     expect(edge('existing', 'save')).toMatchObject({ adjacent: false, when: true })
-    expect(graph.edges.some((e) => e.source === INPUT_NODE)).toBe(false) // $input and $item are not edges
+    expect(graph.edges.some((e) => e.source === TRIGGER_NODE)).toBe(false) // $input and $item are not edges
     expect(graph.edges.filter((e) => e.source === 'write' && e.target === 'fix')).toHaveLength(1)
   })
 
   it('marks steps with problems and survives a half-written document', () => {
     expect(graphOf(coverage, { problems: { judge: 2 } }).nodes.find((n) => n.id === 'judge')!.problems).toBe(2)
     expect(graphOf({ steps: [{ id: 'a', type: 'tool', input: { x: '$steps.missing.output' } }] }).edges).toEqual([])
-    expect(graphOf({}).nodes).toEqual([])
+    expect(graphOf({}).nodes.map((n) => n.id)).toEqual([TRIGGER_NODE])
+  })
+
+  it('starts with the trigger and its run input, and names each step by kind with what its tool touches', () => {
+    const access = { request_review: 'asks_person', hunt_host: 'reads_tenant', get_article: 'reads_platform' } as const
+    const doc: WorkflowDoc = {
+      trigger: { type: 'new_article', input: 'article_id' },
+      inputs: [{ name: 'article_id', type: 'integer' }, { name: 'note', type: 'string', required: false }],
+      steps: [
+        { id: 'read', type: 'tool', tool: 'get_article', input: {} },
+        { id: 'hunt', type: 'tool', tool: 'hunt_host', input: {}, when: { value: '$steps.read.output.priority', in: ['high'] } },
+        { id: 'ask', type: 'tool', tool: 'request_review', input: {} },
+      ],
+    }
+    const drawn = graphOf(doc, { toolAccess: (name) => access[name as keyof typeof access] })
+    const byId = (id: string) => drawn.nodes.find((n) => n.id === id)!
+    expect(byId(TRIGGER_NODE)).toMatchObject({
+      kind: 'trigger', title: 'New article', subtitle: 'Each one past the priority gate',
+      rows: ['article_id: integer · from the article', 'note: string (optional)'],
+      ariaLabel: 'Trigger: new article, each one past the priority gate. Run input: article_id, integer; note, string, optional.',
+    })
+    expect(byId('read')).toMatchObject({ kind: 'tool', note: null }) // reading the platform isn't noted on the card
+    expect(byId('hunt')).toMatchObject({ kind: 'tool', note: 'Reads the tenant', when: 'Only when read.output.priority is high' })
+    expect(byId('hunt').height).toBeGreaterThan(byId('read').height) // room for the note and the condition's pill
+    expect(byId('ask')).toMatchObject({ kind: 'approval', note: null })
+    expect(byId('ask').ariaLabel).toBe('Step 3 of 3, Approval step ask')
+
+    const scheduled = graphOf({ trigger: { type: 'schedule', daily_at: ['17:00', '09:00'], days: ['mon', 'tue', 'wed', 'thu', 'fri'] } })
+    expect(scheduled.nodes[0]).toMatchObject({ title: 'Schedule', subtitle: 'On weekdays at 09:00 and 17:00 UTC', rows: ['No run input'] })
+    expect(graphOf({}).nodes[0]).toMatchObject({ title: 'Manual', subtitle: 'Someone starts it' })
   })
 
   it('leaves a slot between steps on the canvas, none overlapping a step, and finds the slot a drop lands in', () => {

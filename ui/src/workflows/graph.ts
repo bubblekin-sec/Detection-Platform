@@ -1,30 +1,48 @@
 /**
- * A workflow document as a read-only graph: one top-to-bottom column in execution order, at a fixed scale. Each
- * for_each is a container holding its sub-steps. Only `$steps` references become edges (`$input` and `$item` are
- * listed in the step panel instead, so they don't tangle the column); edges between neighbours run straight down and
- * longer ones loop round in lanes to the right. Pure: WorkflowGraph.tsx draws it with @xyflow/react.
+ * A workflow document as a read-only graph: one top-to-bottom column in execution order, at a fixed scale, starting
+ * with the trigger (what starts a run and the run input it gives). Each for_each is a container holding its sub-steps.
+ * Only `$steps` references become edges (`$input` and `$item` are listed in the step panel instead, so they don't
+ * tangle the column); edges between neighbours run straight down and longer ones loop round in lanes to the right.
+ * Pure: WorkflowGraph.tsx draws it with @xyflow/react.
  */
 
+import type { ToolAccess } from '../api'
+import { ACCESS, NOTED_ACCESS } from './access'
 import { places, type Place } from './canvasEdit'
-import { allSteps, conditionText, KIND_TEXT, skillOf, stepReferences, type StepDoc, type WorkflowDoc } from './definitions'
+import {
+  allSteps, conditionText, daysText, listed, scheduleDays, scheduleTimes, skillOf, stepReferences,
+  type StepDoc, type TriggerDoc, type WorkflowDoc,
+} from './definitions'
 
 export const NODE_WIDTH = 240
 const LOOP_PAD = 14
 const LOOP_HEADER = 52
 const GAP = 28
 const STEP_HEIGHT = 70
-const WHEN_HEIGHT = 20
+const PROBLEMS_HEIGHT = 18 // the editor's "N problems" line
+const NOTE_HEIGHT = 18 // a tool's access line, when it reaches a person's review, the tenant or outside
+export const WHEN_HEIGHT = 24 // the condition, a pill above the card
+const TRIGGER_HEAD = 60
 const INPUT_ROW = 20
 const LANE = 12
 const SLOT_GAP = 44 // the canvas: room between steps for an insertion slot at least 40 px high
 
-export const INPUT_NODE = '$input'
+/** The trigger's node id: never a step id, which can't start with `$`. */
+export const TRIGGER_NODE = '$trigger'
+
+export type NodeKind = 'trigger' | 'tool' | 'approval' | 'skill' | 'agent' | 'for_each'
+
+export const KIND_LABEL: Record<NodeKind, string> = {
+  trigger: 'Trigger', tool: 'Tool', approval: 'Approval', skill: 'Skill', agent: 'Agent', for_each: 'Loop',
+}
 
 export interface GraphNode {
-  id: string // the step id, or INPUT_NODE
-  kind: 'input' | 'tool' | 'skill' | 'agent' | 'for_each'
+  id: string // the step id, or TRIGGER_NODE
+  kind: NodeKind
   title: string
   subtitle: string
+  rows: string[] // the trigger's run inputs, one a line
+  note: string | null // what a tool touches, when it reaches a person's review, the tenant or outside
   when: string | null // the condition in words
   parent: string | null // the for_each that holds it
   x: number // relative to the parent, when there is one
@@ -39,7 +57,7 @@ export interface GraphEdge {
   id: string
   source: string
   target: string
-  when: boolean // every reference behind it is a `when` condition: drawn dashed
+  when: boolean // every reference behind it is a `when` condition
   adjacent: boolean // the target comes straight after the source: drawn straight down
   lane: number // for the others, which lane to the right
 }
@@ -63,12 +81,20 @@ export interface Graph {
   height: number
 }
 
-function nodeKind(step: StepDoc): 'tool' | 'skill' | 'agent' {
-  return step.type === 'skill' || step.type === 'agent' ? step.type : 'tool'
+type AccessOf = (tool: string) => ToolAccess | null | undefined
+
+function nodeKind(step: StepDoc, accessOf: AccessOf): Exclude<NodeKind, 'trigger' | 'for_each'> {
+  if (step.type === 'skill' || step.type === 'agent') return step.type
+  return step.tool && accessOf(step.tool) === 'asks_person' ? 'approval' : 'tool'
 }
 
-function stepHeight(step: StepDoc): number {
-  return STEP_HEIGHT + (step.when ? WHEN_HEIGHT : 0)
+function noteOf(step: StepDoc, accessOf: AccessOf): string | null {
+  const access = step.type === 'tool' && step.tool ? accessOf(step.tool) : null
+  return access && NOTED_ACCESS.has(access) ? ACCESS[access].label : null
+}
+
+function stepHeight(step: StepDoc, note: string | null, problems: number): number {
+  return STEP_HEIGHT + (note ? NOTE_HEIGHT : 0) + (problems > 0 ? PROBLEMS_HEIGHT : 0) + (step.when ? WHEN_HEIGHT : 0)
 }
 
 function subtitle(step: StepDoc, skillLabel: (slug: string) => string): string {
@@ -78,16 +104,45 @@ function subtitle(step: StepDoc, skillLabel: (slug: string) => string): string {
     return skill ? skillLabel(skill) : 'no skill named'
   }
   const items = step.items?.startsWith('$') ? step.items.slice(1).replace(/^steps\./, '') : step.items
-  return `item in ${items ?? '?'} · up to ${step.max_items ?? 50}`
+  return `for each item in ${items ?? '?'} · up to ${step.max_items ?? 50}`
+}
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+/** The trigger in a few words: its title and what starts a run. */
+export function triggerWords(trigger: TriggerDoc | undefined): { title: string; subtitle: string } {
+  if (trigger?.type === 'new_article') return { title: 'New article', subtitle: 'Each one past the priority gate' }
+  if (trigger?.type === 'schedule') {
+    return { title: 'Schedule', subtitle: capital(`${daysText(scheduleDays(trigger))} at ${listed(scheduleTimes(trigger))} UTC`) }
+  }
+  return { title: 'Manual', subtitle: 'Someone starts it' }
+}
+
+function triggerNode(document: WorkflowDoc): GraphNode {
+  const trigger = document.trigger
+  const { title, subtitle } = triggerWords(trigger)
+  const inputs = (Array.isArray(document.inputs) ? document.inputs : []).filter((input) => input && typeof input.name === 'string')
+  const fromArticle = trigger?.type === 'new_article' ? trigger.input : null
+  const rows = inputs.map(
+    (input) => `${input.name}: ${input.type}${input.required === false ? ' (optional)' : ''}${input.name === fromArticle ? ' · from the article' : ''}`,
+  )
+  const inputsText = inputs.length
+    ? `Run input: ${inputs.map((input) => `${input.name}, ${input.type}${input.required === false ? ', optional' : ''}`).join('; ')}.`
+    : 'No run input.'
+  return {
+    id: TRIGGER_NODE, kind: 'trigger', title, subtitle, rows: rows.length ? rows : ['No run input'], note: null, when: null,
+    parent: null, x: 0, y: 0, width: NODE_WIDTH + 2 * LOOP_PAD, height: TRIGGER_HEAD + INPUT_ROW * Math.max(rows.length, 1),
+    problems: 0, ariaLabel: `Trigger: ${title.toLowerCase()}, ${subtitle.charAt(0).toLowerCase()}${subtitle.slice(1)}. ${inputsText}`,
+  }
 }
 
 /**
  * `problems`: error counts per step id (the editor's preview); `skillLabel`: how to name a skill ("judge-coverage v2 ·
- * strong model").
+ * strong model"); `toolAccess`: what a tool touches, which makes a step an Approval or notes it on the card.
  */
 export function graphOf(
   document: WorkflowDoc,
-  options: { problems?: Record<string, number>; skillLabel?: (slug: string) => string; slots?: boolean } = {},
+  options: { problems?: Record<string, number>; skillLabel?: (slug: string) => string; toolAccess?: AccessOf; slots?: boolean } = {},
 ): Graph {
   const problems = options.problems ?? {}
   const withSlots = options.slots ?? false
@@ -99,6 +154,7 @@ export function graphOf(
     if (withSlots) slots.push({ id: `slot:${key}`, place: { parent, index }, label: labels.get(key) ?? '', x, y, width, height: SLOT_GAP })
   }
   const skillLabel = options.skillLabel ?? ((slug: string) => slug)
+  const accessOf: AccessOf = options.toolAccess ?? (() => null)
   const steps = (document.steps ?? []).filter((step) => step && typeof step.id === 'string')
   const nodes: GraphNode[] = []
   // Display order per container ('' is the top level), for telling neighbours apart.
@@ -107,19 +163,10 @@ export function graphOf(
   const total = steps.length
   let y = 0
 
-  const inputs = document.inputs ?? []
-  if (inputs.length > 0) {
-    const height = 30 + INPUT_ROW * inputs.length
-    nodes.push({
-      id: INPUT_NODE, kind: 'input', title: 'Run input', parent: null, x: 0, y, width: NODE_WIDTH + 2 * LOOP_PAD, height,
-      subtitle: inputs.map((input) => `${input.name}: ${input.type}`).join('\n'), when: null, problems: 0,
-      ariaLabel: `Run input: ${inputs.map((input) => `${input.name}, ${input.type}`).join('; ')}`,
-    })
-    order.get('')!.push(INPUT_NODE)
-    y += height + gap
-  } else if (withSlots) {
-    y += gap
-  }
+  const trigger = triggerNode(document)
+  nodes.push(trigger)
+  order.get('')!.push(TRIGGER_NODE)
+  y += trigger.height + gap
   slot(null, 0, 0, y - gap, NODE_WIDTH + 2 * LOOP_PAD)
 
   steps.forEach((step, position) => {
@@ -135,11 +182,13 @@ export function graphOf(
       }
       const childNodes = children.map((sub, position) => {
         parentOf.set(sub.id, step.id)
+        const kind = nodeKind(sub, accessOf)
+        const note = noteOf(sub, accessOf)
         const node: GraphNode = {
-          id: sub.id, kind: nodeKind(sub), title: sub.id, subtitle: subtitle(sub, skillLabel),
+          id: sub.id, kind, title: sub.id, subtitle: subtitle(sub, skillLabel), rows: [], note,
           when: sub.when ? conditionText(sub.when) : null, parent: step.id, x: LOOP_PAD, y: inner, width: NODE_WIDTH,
-          height: stepHeight(sub), problems: problems[sub.id] ?? 0,
-          ariaLabel: `${KIND_TEXT[sub.type] ?? sub.type} step ${sub.id} in ${step.id}${sub.when ? `, ${conditionText(sub.when).toLowerCase()}` : ''}`,
+          height: stepHeight(sub, note, problems[sub.id] ?? 0), problems: problems[sub.id] ?? 0,
+          ariaLabel: `${KIND_LABEL[kind]} step ${sub.id} in ${step.id}${note ? `, ${note.toLowerCase()}` : ''}${sub.when ? `, ${conditionText(sub.when).toLowerCase()}` : ''}`,
         }
         inner += node.height + gap
         slot(step.id, position + 1, LOOP_PAD, y + inner - gap, NODE_WIDTH)
@@ -147,27 +196,29 @@ export function graphOf(
       })
       const height = withSlots ? inner + LOOP_PAD / 2 : inner - GAP + LOOP_PAD + (children.length === 0 ? GAP : 0)
       nodes.push({
-        id: step.id, kind: 'for_each', title: step.id, subtitle: subtitle(step, skillLabel), when: null, parent: null,
+        id: step.id, kind: 'for_each', title: step.id, subtitle: subtitle(step, skillLabel), rows: [], note: null, when: null, parent: null,
         x: 0, y, width: NODE_WIDTH + 2 * LOOP_PAD, height, problems: problems[step.id] ?? 0,
-        ariaLabel: `${number}, for each ${step.id} over ${subtitle(step, skillLabel)}, ${children.length} sub-step${children.length === 1 ? '' : 's'}`,
+        ariaLabel: `${number}, loop ${step.id}, ${subtitle(step, skillLabel)}, ${children.length} sub-step${children.length === 1 ? '' : 's'}`,
       })
       nodes.push(...childNodes)
       order.set(step.id, children.map((sub) => sub.id))
       y += height + gap
     } else {
-      const height = stepHeight(step)
+      const kind = nodeKind(step, accessOf)
+      const note = noteOf(step, accessOf)
+      const height = stepHeight(step, note, problems[step.id] ?? 0)
       nodes.push({
-        id: step.id, kind: nodeKind(step), title: step.id, subtitle: subtitle(step, skillLabel),
+        id: step.id, kind, title: step.id, subtitle: subtitle(step, skillLabel), rows: [], note,
         when: step.when ? conditionText(step.when) : null, parent: null, x: 0, y, width: NODE_WIDTH + 2 * LOOP_PAD,
         height, problems: problems[step.id] ?? 0,
-        ariaLabel: `${number}, ${KIND_TEXT[step.type] ?? step.type} step ${step.id}${step.when ? `, ${conditionText(step.when).toLowerCase()}` : ''}`,
+        ariaLabel: `${number}, ${KIND_LABEL[kind]} step ${step.id}${note ? `, ${note.toLowerCase()}` : ''}${step.when ? `, ${conditionText(step.when).toLowerCase()}` : ''}`,
       })
       y += height + gap
     }
     slot(null, position + 1, 0, y - gap, NODE_WIDTH + 2 * LOOP_PAD)
   })
 
-  // One edge per source and target; dashed only when every reference behind it is a `when`.
+  // One edge per source and target; `when` only when every reference behind it is a condition.
   const pairs = new Map<string, GraphEdge>()
   for (const step of allSteps({ steps })) {
     for (const { field, reference } of stepReferences(step)) {

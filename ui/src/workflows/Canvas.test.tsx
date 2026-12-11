@@ -19,17 +19,20 @@ const version = (number: number): DefinitionVersion => ({
   slug: 'article-coverage', name: 'Article coverage', version: number, author: 'local', created_at: '2026-12-02T14:02:00Z', document: coverage,
 })
 
-const tool = (name: string, input: ToolInfo['input_schema'], output: Record<string, unknown> = { type: 'object', properties: {} }): ToolInfo => ({
+const tool = (name: string, input: ToolInfo['input_schema'], output: Record<string, unknown> = { type: 'object', properties: {} }, access: ToolInfo['access'] = 'computes'): ToolInfo => ({
   name, description: `The ${name} tool.`, for_agents: false, input_schema: input, output_schema: output, data_query_version: null,
+  kind: 'code', access, assistant: false,
 })
 const TOOLS: ToolInfo[] = [
   tool('catalog_candidates', { properties: { techniques: { type: 'array' }, text: { type: 'string' } }, required: ['techniques'] },
-    { type: 'object', properties: { candidates: { type: 'array', items: { $ref: '#/$defs/Hit' } } }, $defs: { Hit: { type: 'object', properties: { id: { type: 'string' } } } } }),
+    { type: 'object', properties: { candidates: { type: 'array', items: { $ref: '#/$defs/Hit' } } }, $defs: { Hit: { type: 'object', properties: { id: { type: 'string' } } } } }, 'reads_platform'),
   tool('check_techniques', { properties: { items: { type: 'array' } }, required: ['items'] },
     { type: 'object', properties: { items: { type: 'array', items: { $ref: '#/$defs/Behaviour' } } },
       $defs: { Behaviour: { type: 'object', properties: { summary: { type: 'string' }, techniques: { type: 'array' } } } } }),
   tool('get_article', { properties: { article_id: { type: 'integer' } }, required: ['article_id'] }),
   tool('lookup_technique', { properties: { technique: { type: 'string', description: 'An ATT&CK id.' } }, required: ['technique'] }),
+  tool('request_review', { properties: { title: { type: 'string' } }, required: ['title'] }, undefined, 'asks_person'),
+  { ...tool('list_library', { properties: {} }, undefined, 'reads_platform'), assistant: true },
 ]
 const summary = (slug: string, tools: string[] | null = null): DefinitionSummary => ({
   slug, name: slug, description: `The ${slug} skill.`, latest_version: 1, updated_at: '2026-12-01T09:00:00Z', author: 'local',
@@ -83,10 +86,16 @@ describe('Workflow canvas', () => {
     expect(await screen.findByRole('heading', { name: 'Workflow settings' })).toBeInTheDocument()
 
     await user.click(within(graph).getByRole('button', { name: 'Add a step inside assess, after candidates' }))
-    expect(screen.getByRole('heading', { name: 'Add a step inside assess, after candidates' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Components' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Components' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/^Adds inside assess, after candidates\./)).toBeInTheDocument()
     expect(screen.getByLabelText('Filter')).toHaveFocus()
-    expect(within(screen.getByRole('group', { name: 'Tools' })).getAllByRole('button')).toHaveLength(4)
-    expect(screen.queryByRole('group', { name: 'For each' })).not.toBeInTheDocument() // no loop inside a loop
+    // Tools by what they touch; the approval on its own; the assistant's tools put away.
+    expect(within(screen.getByRole('group', { name: 'Works on its input' })).getAllByRole('button').map((b) => b.querySelector('code')?.textContent)).toEqual(['check_techniques', 'get_article', 'lookup_technique'])
+    expect(within(screen.getByRole('group', { name: 'Reads this platform' })).getAllByRole('button')).toHaveLength(1)
+    expect(within(screen.getByRole('group', { name: 'Approval' })).getByRole('button')).toHaveTextContent('request_review')
+    expect(screen.getByText("The library assistant's tools (1)").closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('group', { name: 'Loop' })).not.toBeInTheDocument() // no loop inside a loop
     await user.type(screen.getByLabelText('Filter'), 'lookup')
     await user.click(screen.getByRole('button', { name: /lookup_technique/ }))
 
@@ -342,5 +351,91 @@ describe('Workflow canvas', () => {
     expect(document.trigger).toEqual({
       type: 'schedule', daily_at: ['07:30', '17:00'], days: ['mon', 'wed', 'fri'], input: { article_id: 12 },
     })
+  })
+
+  it('selects the trigger, adds from Components where the selection is, and says what a tool and an agent touch', async () => {
+    routes({
+      'GET /api/skills/hunt': () => ({ status: 200, body: { slug: 'hunt', name: 'Hunt', version: 1, author: 'local', created_at: '2026-12-01T09:00:00Z',
+        document: { slug: 'hunt', instructions: 'Read the article, then decide.', allowed_tools: ['get_article', 'gone_tool'],
+          limits: { max_turns: 6, max_step_tokens: 120000 }, input_schema: { type: 'object', properties: {} }, output_schema: { type: 'object', properties: {} } } } }),
+    })
+    const user = userEvent.setup()
+    const graph = await openCanvas()
+
+    // The trigger is a node: choosing it shows its settings.
+    const trigger = graph.querySelector<HTMLElement>('.react-flow__node[data-id="$trigger"]')!
+    expect(trigger).toHaveTextContent('TriggerManualSomeone starts it')
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('heading', { name: 'Trigger' })).toHaveFocus()
+    expect(graph.querySelectorAll('.step-edge.is-dimmed')).toHaveLength(0) // no edge meets it: nothing fades
+
+    await user.click(screen.getByRole('button', { name: 'Components' }))
+    expect(screen.getByText(/^Adds before article\./)).toBeInTheDocument() // the trigger: first
+    await selectStep(user, graph, 'article')
+    expect(screen.getByText(/^Adds after article\./)).toBeInTheDocument()
+    await user.click(within(graph).getByRole('button', { name: 'Add a step after extract' }))
+    expect(screen.getByText(/^Adds after extract\./)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Use the selected step' }))
+    expect(screen.getByText(/^Adds after article\./)).toBeInTheDocument()
+    expect(screen.getByLabelText('Filter')).toHaveFocus()
+
+    await user.type(screen.getByLabelText('Filter'), 'library')
+    expect(screen.getByText("The library assistant's tools (1)").closest('details')).toHaveAttribute('open') // a filter that matches opens it
+    await user.clear(screen.getByLabelText('Filter'))
+
+    await user.click(within(screen.getByRole('group', { name: 'Reads this platform' })).getByRole('button', { name: /catalog_candidates/ }))
+    expect(screen.getByRole('heading', { name: 'Tool step catalog_candidates' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Details' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/^Reads this platform\. Reads this platform's articles/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'About this tool' })).toHaveAttribute('href', '/library/tools/catalog_candidates')
+
+    await user.click(screen.getByRole('button', { name: 'Components' }))
+    await user.click(within(screen.getByRole('group', { name: 'Agents' })).getByRole('button', { name: /hunt/ }))
+    expect(await screen.findByText('Tools it may call (2)')).toBeInTheDocument()
+    const tools = screen.getByText('Tools it may call (2)').closest('div')!
+    expect(within(tools).getByRole('link', { name: 'get_article' })).toHaveAttribute('href', '/library/tools/get_article')
+    expect(tools).toHaveTextContent('get_article · Works on its input')
+    expect(tools).toHaveTextContent('gone_tool Not a tool here: saving the skill is refused.')
+    expect(tools).toHaveTextContent('Up to 6 turns and 120,000 tokens.')
+    expect(screen.getByText('Instructions · 5 words')).toBeInTheDocument()
+
+    // Unselecting the trigger leaves focus alone, as for any step.
+    await user.click(screen.getByRole('button', { name: 'Details' }))
+    graph.querySelector<HTMLElement>('.react-flow__node[data-id="$trigger"]')!.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('heading', { name: 'Trigger' })).toHaveFocus()
+    graph.querySelector<HTMLElement>('.react-flow__node[data-id="$trigger"]')!.focus()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('heading', { name: 'Workflow settings' })).not.toHaveFocus()
+  })
+
+  it('keeps quoted condition values as text when more are added to an untyped field', async () => {
+    routes()
+    const user = userEvent.setup()
+    const graph = await openCanvas()
+    await selectStep(user, graph, 'write')
+    const values = await screen.findByLabelText('Values (comma-separated)')
+    expect(values).toHaveValue('true')
+    await user.clear(values)
+    await user.type(values, '"true", "5"{Enter}')
+    expect(screen.getByText('["true","5"]')).toBeInTheDocument()
+    expect(screen.getByLabelText('Values (comma-separated)')).toHaveValue('"true", "5"')
+    await user.type(screen.getByLabelText('Values (comma-separated)'), ', 7{Enter}')
+    expect(screen.getByText('["true","5",7]')).toBeInTheDocument()
+  })
+
+  it('forgets a chosen + that the document no longer has', async () => {
+    routes()
+    const user = userEvent.setup()
+    const graph = await openCanvas()
+    await user.click(within(graph).getByRole('button', { name: 'Add a step inside assess, first' }))
+    expect(screen.getByText(/^Adds inside assess, first\./)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Details' }))
+    await selectStep(user, graph, 'assess')
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Components' }))
+    expect(screen.getByText(/^Adds after drafts\./)).toBeInTheDocument() // nothing selected: at the end
+    expect(screen.queryByRole('button', { name: 'Use the selected step' })).not.toBeInTheDocument()
   })
 })

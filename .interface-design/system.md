@@ -70,9 +70,22 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   (optional), Approve, Reject, a sentence saying the decision is final). The run keeps its status word ("Finished") and
   appends the decision; the Runs list shows it as a second line in the Status cell and filters by Decision; the Runs nav
   item counts waiting decisions. Nothing says the run is paused.
-- **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`): beside the canvas, one column with
-  pressed-button choices (Details, Runs, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
-  · replying"). Choosing an insertion slot goes back to Details.
+- **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`, wraps): beside the canvas, one column with
+  pressed-button choices (Details, Components, Assistant, Runs) rather than a third column; a hidden choice says what it is
+  doing ("Assistant · replying"). Choosing an insertion slot opens Components on that slot.
+- **Node kinds** (`ui/src/workflows/graph.ts`, `WorkflowGraph.tsx`, `.step-frame`, `.step-node-*`): each card says its kind
+  as a word (Trigger, Tool, Skill, Agent, Loop, Approval) and has one of three tones: tools, the trigger and loops plain,
+  skills and agents blue (`--tag-seed-*`), an approval amber (`--partial*`); never a hue per kind. A tool that reads the
+  tenant, sends outside or writes a draft repeats that under its name. The trigger is always the first node (title,
+  what starts a run, the run input one a line) and selecting it shows its settings. A `when` is a pill above its card
+  (`.step-gate`) where the edge lands; dashed borders mean Skipped only.
+- **Components** (`WorkflowCanvas.tsx` `Components`): what a step can run, filtered: New skill, then tools grouped by
+  what they touch (an `h4` per group), Agents, Skills, Approval, Loop (top level only), and the library assistant's own
+  tools in a closed `<details>` that a matching filter opens. It adds at a chosen +, else after the selected step (the
+  trigger: first), else at the end, and says where ("Adds after extract."); a chosen + offers "Use the selected step".
+- **What a tool touches** (`ui/src/workflows/access.ts`): one label and one sentence per access kind, used by the cards,
+  Components, the inspector ("{label}. {sentence}" with About this tool, opening in a new tab from the editor), the
+  library's Agents (widest reach) and Tools tables, and the tool page (`ToolPage.tsx`, `.tool-facts`).
 - **Proposed change on the canvas** (`ui/src/workflows/AssistantPanel.tsx`, `.proposal`): a model's change states its own
   status ("Not applied", "On the canvas, not saved"), summarises by step, warns first when it would start runs, and
   previews read-only with a word on each step and a bar saying it isn't applied. Apply is one undoable edit.

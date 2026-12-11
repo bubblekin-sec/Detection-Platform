@@ -20,8 +20,10 @@ import {
   type Place,
 } from './canvasEdit'
 import {
-  agentLimitsText, allSteps, DAY_NAMES, DAYS, parseReference, scheduleDays, scheduleTimes, triggerText, WEEKDAYS, type Day, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
+  allSteps, DAY_NAMES, DAYS, parseReference, scheduleDays, scheduleTimes, triggerText, TIER_TEXT, WEEKDAYS, type Day, type SkillDoc, type StepDoc, type TriggerDoc, type WorkflowDoc, type WorkflowInputDoc,
 } from './definitions'
+import { ACCESS, ACCESS_ORDER } from './access'
+import { TRIGGER_NODE } from './graph'
 import { GraphBoundary } from './GraphBoundary'
 import { sourceFields } from './schemaEdit'
 import { forEachOutput, inlined, inputSchemaOf, resolve, schemaAt, type Catalog, type JsonSchema } from './schemaFields'
@@ -39,10 +41,12 @@ export interface CanvasProblem {
   message: string
 }
 
-/** What the column beside the canvas shows: the selected step (or the workflow's settings), or the assistant. */
-export type CanvasSide = 'details' | 'runs' | 'assistant'
+/** What the column beside the canvas shows: the selected step (or the workflow's settings), what can be added, the
+ * assistant, or the followed run. */
+export type CanvasSide = 'details' | 'components' | 'assistant' | 'runs'
 
-const SIDE_LABEL: Record<CanvasSide, string> = { details: 'Details', runs: 'Runs', assistant: 'Assistant' }
+const SIDE_LABEL: Record<CanvasSide, string> = { details: 'Details', components: 'Components', assistant: 'Assistant', runs: 'Runs' }
+const SIDES: CanvasSide[] = ['details', 'components', 'assistant', 'runs']
 
 /** The skill form's state, which the editor holds: the canvas mounts afresh on a view switch. */
 export interface SkillEditing {
@@ -227,8 +231,14 @@ export function WorkflowCanvas({
     setAdding(null)
   }
   const ready = catalog !== null
+  const triggerHeading = useRef<HTMLHeadingElement>(null)
+  // Read when focus is asked for, not a reason to move it: unselecting the trigger leaves focus where it is.
+  const onTrigger = useRef(false)
   useEffect(() => {
-    if (focusRequest > 0 && ready) headingRef.current?.focus()
+    onTrigger.current = selected === TRIGGER_NODE
+  })
+  useEffect(() => {
+    if (focusRequest > 0 && ready) (onTrigger.current ? triggerHeading : headingRef).current?.focus()
   }, [focusRequest, ready, headingRef])
 
   const stepProblems: Record<string, number> = {}
@@ -266,12 +276,34 @@ export function WorkflowCanvas({
     }
   }
 
-  function add(step: StepDoc) {
-    if (!adding) return
-    const place = adding
+  // Where Components adds: the + chosen on the canvas, else after the selected step (a loop: after the loop; the
+  // trigger: first), else at the end.
+  const selectedPlace = exists ? placeOf(document, selected) : null
+  // A chosen + counts only while Components shows it and the document still has it (an undo or a delete may not).
+  const slot = side === 'components' && adding && places(document).some((found) => found.place.parent === adding.parent && found.place.index === adding.index)
+    ? adding
+    : null
+  const target: Place =
+    slot ??
+    (selected === TRIGGER_NODE
+      ? { parent: null, index: 0 }
+      : selectedPlace
+        ? { parent: selectedPlace.parent, index: selectedPlace.index + 1 }
+        : { parent: null, index: (document.steps ?? []).filter((step) => step && typeof step.id === 'string').length })
+
+  function add(step: StepDoc, place: Place) {
     setAdding(null)
+    onSide('details')
     attempt(() => insertStep(document, step, place), `Added ${step.id}.`, step.id)
   }
+
+  // What a skill or agent step runs, on its card: an agent says how many tools it may call.
+  const skillLabel = (slug: string) => {
+    const found = skills?.find((skill) => skill.slug === slug)
+    const count = found?.allowed_tools?.length ?? 0
+    return count ? `${slug} · may call ${count} tool${count === 1 ? '' : 's'}` : slug
+  }
+  const toolAccess = (name: string) => tools?.get(name)?.access
 
   return (
     <div className="canvas-layout">
@@ -299,24 +331,24 @@ export function WorkflowCanvas({
         <GraphBoundary resetKey={preview?.document ?? document} fallback="The canvas can't draw this document. Edit it in the JSON view; Save lists what to fix.">
           <Suspense fallback={<p className="muted">Loading canvas…</p>}>
             {preview ? (
-              <WorkflowGraph document={preview.document} selected={null} onSelect={() => {}} skillLabel={(slug) => slug} marks={preview.marks} />
+              <WorkflowGraph document={preview.document} selected={null} onSelect={() => {}} skillLabel={skillLabel} toolAccess={toolAccess} marks={preview.marks} />
             ) : (
             <WorkflowGraph
               document={document}
-              selected={exists ? selected : null}
+              selected={exists || selected === TRIGGER_NODE ? selected : null}
               onSelect={(id) => {
                 setAdding(null)
                 onSelect(id)
               }}
               problems={stepProblems}
-              skillLabel={(slug) => slug}
+              skillLabel={skillLabel}
+              toolAccess={toolAccess}
               marks={runMarks?.marks}
               markTones={runMarks?.tones}
               editing={{
-                adding,
+                adding: slot,
                 onAdd: (place) => {
-                  onSelect(null)
-                  onSide('details')
+                  onSide('components')
                   setAdding(place)
                 },
                 onMove: moveTo,
@@ -334,7 +366,7 @@ export function WorkflowCanvas({
       </div>
       <div className="canvas-side">
         <div className="side-switch" role="group" aria-label="Beside the canvas">
-          {(['details', 'runs', 'assistant'] as const).map((choice) => {
+          {SIDES.map((choice) => {
             const note = choice === 'assistant' ? assistantNote : choice === 'runs' ? runNote : null
             return (
               <button key={choice} type="button" className="secondary" aria-pressed={side === choice} onClick={() => onSide(choice)}>
@@ -356,6 +388,29 @@ export function WorkflowCanvas({
           assistant
         ) : side === 'runs' ? (
           runs
+        ) : side === 'components' ? (
+          !catalog ? (
+            <p className="muted">Loading tools and skills…</p>
+          ) : (
+            <Components
+              document={document}
+              place={target}
+              fromSlot={slot !== null}
+              catalog={catalog}
+              filterRef={filterRef}
+              onChoose={add}
+              onNewSkill={(name, place) => {
+                setAdding(null)
+                onSide('details')
+                onNewSkill(place, name)
+              }}
+              onUseSelected={() => {
+                setAdding(null)
+                filterRef.current?.focus() // the link goes with the +
+              }}
+              onCancel={cancelAdding}
+            />
+          )
         ) : skill?.shown ? (
           <SkillPanel
             edit={skill.edit}
@@ -371,19 +426,6 @@ export function WorkflowCanvas({
           />
         ) : !catalog ? (
           <p className="muted">Loading tools and skills…</p>
-        ) : adding ? (
-          <AddStep
-            document={document}
-            place={adding}
-            catalog={catalog}
-            filterRef={filterRef}
-            onChoose={add}
-            onNewSkill={(name) => {
-              setAdding(null)
-              onNewSkill(adding, name)
-            }}
-            onCancel={cancelAdding}
-          />
         ) : exists ? (
           <GraphBoundary resetKey={document} fallback="This step can't be shown here. Edit it in the JSON view.">
             <StepInspector
@@ -437,6 +479,7 @@ export function WorkflowCanvas({
             isNew={isNew}
             problems={problems.filter((problem) => problem.step === null)}
             headingRef={headingRef}
+            triggerRef={triggerHeading}
             onChange={onChange}
           />
         )}
@@ -445,64 +488,93 @@ export function WorkflowCanvas({
   )
 }
 
-/** The steps that can go in a slot, by kind, with a filter. Choosing one adds it there, unwired, and selects it. */
-function AddStep({
+type Entry = { key: string; name: string; text: string; meta?: string; step: () => StepDoc }
+
+/**
+ * Everything a step can run, by kind, with a filter: tools by what they touch, agents, skills, the approval and the
+ * loop. Choosing one adds it at `place` (a + on the canvas, else after the selected step, else at the end), unwired,
+ * and selects it.
+ */
+function Components({
   document,
   place,
+  fromSlot,
   catalog,
   filterRef,
   onChoose,
   onNewSkill,
+  onUseSelected,
   onCancel,
 }: {
   document: WorkflowDoc
   place: Place
+  fromSlot: boolean // the place is a + chosen on the canvas
   catalog: Catalog
   filterRef: RefObject<HTMLInputElement | null>
-  onChoose: (step: StepDoc) => void
-  onNewSkill: (name: string) => void // the filter's text, which nothing may have matched
-  onCancel: () => void
+  onChoose: (step: StepDoc, place: Place) => void
+  onNewSkill: (name: string, place: Place) => void // the filter's text, which nothing may have matched
+  onUseSelected: () => void // forget the +: add after the selected step again
+  onCancel: () => void // Escape: forget the + and go back to it
 }) {
   const [filter, setFilter] = useState('')
   const filterId = useId()
-  const label = places(document).find((slot) => slot.place.parent === place.parent && slot.place.index === place.index)?.label ?? ''
-  const matches = (...texts: (string | undefined)[]) => texts.some((text) => text?.toLowerCase().includes(filter.trim().toLowerCase()))
+  const wanted = filter.trim().toLowerCase()
+  const label = places(document).find((slot) => slot.place.parent === place.parent && slot.place.index === place.index)?.label ?? 'at the end'
+  const matches = (...texts: (string | null | undefined)[]) => texts.some((text) => text?.toLowerCase().includes(wanted))
   const required = (schema: JsonSchema | undefined) => (schema ? (resolve(schema, schema).required ?? []) : [])
-  const tools = [...catalog.tools.values()].filter((tool) => matches(tool.name, tool.description))
-  const plain = catalog.skills.filter((skill) => !skill.allowed_tools?.length && matches(skill.slug, skill.description))
-  const agents = catalog.skills.filter((skill) => skill.allowed_tools?.length && matches(skill.slug, skill.description))
-  const groups: { title: string; entries: { key: string; name: string; text: string; step: () => StepDoc }[] }[] = [
+  const toolEntry = (tool: ToolInfo, text?: string): Entry => {
+    const takes = required(tool.input_schema as JsonSchema)
+    return {
+      key: `tool:${tool.name}`,
+      name: tool.name,
+      text: text ?? `${tool.description}${takes.length ? ` Takes ${takes.join(', ')}.` : ''}`,
+      meta: tool.kind === 'data_query' ? 'Saved data query' : tool.kind === 'hunting_query' ? 'Saved hunting query' : undefined,
+      step: () => ({ id: uniqueId(document, tool.name), type: 'tool', tool: tool.name, input: {} }),
+    }
+  }
+  const allTools = [...catalog.tools.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const tools = allTools.filter((tool) => !tool.assistant && tool.access !== 'asks_person' && matches(tool.name, tool.description))
+  const known = (tool: ToolInfo) => (tool.access && ACCESS_ORDER.includes(tool.access) ? tool.access : null)
+  const toolGroups = [...ACCESS_ORDER.filter((access) => access !== 'asks_person'), null].map((access) => ({
+    title: access ? ACCESS[access].label : 'Other tools',
+    entries: tools.filter((tool) => known(tool) === access).map((tool) => toolEntry(tool)),
+  }))
+  const tier = (skill: DefinitionSummary) => (skill.model_tier ? TIER_TEXT[skill.model_tier] : '')
+  const groups: { title: string; entries: Entry[] }[] = [
     {
-      title: 'Tools',
-      entries: tools.map((tool) => ({
-        key: `tool:${tool.name}`,
-        name: tool.name,
-        text: `${tool.description}${required(tool.input_schema as JsonSchema).length ? ` Takes ${required(tool.input_schema as JsonSchema).join(', ')}.` : ''}`,
-        step: () => ({ id: uniqueId(document, tool.name), type: 'tool', tool: tool.name, input: {} }),
-      })),
+      title: 'Agents',
+      entries: catalog.skills
+        .filter((skill) => skill.allowed_tools?.length && matches(skill.slug, skill.description))
+        .map((skill) => ({
+          key: `agent:${skill.slug}`,
+          name: skill.slug,
+          text: skill.description,
+          meta: `${tier(skill)} · may call ${skill.allowed_tools!.length} tool${skill.allowed_tools!.length === 1 ? '' : 's'}`,
+          step: () => ({ id: uniqueId(document, skill.slug), type: 'agent', skill: skill.slug, input: {} }),
+        })),
     },
     {
       title: 'Skills',
-      entries: plain.map((skill) => ({
-        key: `skill:${skill.slug}`,
-        name: skill.slug,
-        text: skill.description,
-        step: () => ({ id: uniqueId(document, skill.slug), type: 'skill', skill: skill.slug, input: {} }),
-      })),
+      entries: catalog.skills
+        .filter((skill) => !skill.allowed_tools?.length && matches(skill.slug, skill.description))
+        .map((skill) => ({
+          key: `skill:${skill.slug}`,
+          name: skill.slug,
+          text: skill.description,
+          meta: tier(skill) || undefined,
+          step: () => ({ id: uniqueId(document, skill.slug), type: 'skill', skill: skill.slug, input: {} }),
+        })),
     },
     {
-      title: 'Agent skills',
-      entries: agents.map((skill) => ({
-        key: `agent:${skill.slug}`,
-        name: skill.slug,
-        text: `${skill.description} ${agentLimitsText(skill)}.`,
-        step: () => ({ id: uniqueId(document, skill.slug), type: 'agent', skill: skill.slug, input: {} }),
-      })),
+      title: 'Approval',
+      entries: allTools
+        .filter((tool) => tool.access === 'asks_person' && matches(tool.name, tool.description, 'approval', 'decision'))
+        .map((tool) => toolEntry(tool, ACCESS.asks_person.sentence)),
     },
   ]
-  if (place.parent === null && matches('for each', 'loop')) {
+  if (place.parent === null && matches('loop', 'for each', 'for_each')) {
     groups.push({
-      title: 'For each',
+      title: 'Loop',
       entries: [{
         key: 'for_each',
         name: 'for_each',
@@ -511,44 +583,80 @@ function AddStep({
       }],
     })
   }
+  const assistantTools = allTools.filter((tool) => tool.assistant)
+  const assistantMatches = assistantTools.filter((tool) => matches(tool.name, tool.description))
+  const nothing = tools.length === 0 && groups.every((group) => group.entries.length === 0) && assistantMatches.length === 0
+  const list = (entries: Entry[]) => (
+    <ul className="add-step-list">
+      {entries.map((entry) => (
+        <li key={entry.key}>
+          <button type="button" className="add-step-entry" onClick={() => onChoose(entry.step(), place)}>
+            <code>{entry.name}</code>
+            {entry.meta && <span className="small">{entry.meta}</span>}
+            <span className="muted small">{entry.text}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
   return (
     <section
       className="panel canvas-inspector"
-      aria-labelledby="add-step-heading"
+      aria-labelledby="components-heading"
       onKeyDown={(event) => {
-        if (event.key === 'Escape') onCancel()
+        if (event.key === 'Escape' && fromSlot) onCancel()
       }}
     >
-      <h2 id="add-step-heading">Add a step {label}</h2>
+      <h2 id="components-heading" tabIndex={-1}>
+        Components
+      </h2>
+      <p>
+        Adds {label}.{' '}
+        {fromSlot && (
+          <button type="button" className="link-button" onClick={onUseSelected}>
+            Use the selected step
+          </button>
+        )}
+      </p>
+      <p className="muted small">Choose a + on the canvas to add somewhere else.</p>
       <div className="field">
         <label htmlFor={filterId}>Filter</label>
         <input id={filterId} ref={filterRef} value={filter} onChange={(event) => setFilter(event.target.value)} />
       </div>
-      <button type="button" className="add-step-entry" onClick={() => onNewSkill(filter.trim())}>
+      <button type="button" className="add-step-entry" onClick={() => onNewSkill(filter.trim(), place)}>
         <strong>New skill{filter.trim() && ` “${filter.trim()}”`}…</strong>
-        <span className="muted small">One model call you describe here: extract, classify, summarise, judge or rewrite.</span>
+        <span className="muted small">One model call you describe here. Give it tools to make it an agent.</span>
       </button>
+      {tools.length > 0 && (
+        <>
+          <h3>Tools</h3>
+          {toolGroups.map((group) =>
+            group.entries.length === 0 ? null : (
+              <div key={group.title} role="group" aria-label={group.title}>
+                <h4>{group.title}</h4>
+                {list(group.entries)}
+              </div>
+            ),
+          )}
+        </>
+      )}
       {groups.map((group) =>
         group.entries.length === 0 ? null : (
           <div key={group.title} role="group" aria-label={group.title}>
             <h3>{group.title}</h3>
-            <ul className="add-step-list">
-              {group.entries.map((entry) => (
-                <li key={entry.key}>
-                  <button type="button" className="add-step-entry" onClick={() => onChoose(entry.step())}>
-                    <code>{entry.name}</code>
-                    <span className="muted small">{entry.text}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            {list(group.entries)}
           </div>
         ),
       )}
-      {groups.every((group) => group.entries.length === 0) && <p className="muted">Nothing matches “{filter}”.</p>}
-      <button type="button" className="secondary" onClick={onCancel}>
-        Cancel
-      </button>
+      {assistantTools.length > 0 && (assistantMatches.length > 0 || !wanted) && (
+        // Opened by a filter that matches one of them; closed otherwise, as they are rarely a workflow's.
+        <details key={wanted ? 'filtered' : 'all'} open={wanted !== '' && assistantMatches.length > 0}>
+          <summary>The library assistant's tools ({assistantTools.length})</summary>
+          <p className="muted small">Tools the library assistant uses to read the library and write drafts.</p>
+          {list((wanted ? assistantMatches : assistantTools).map((tool) => toolEntry(tool)))}
+        </details>
+      )}
+      {nothing && <p className="muted">Nothing matches “{filter}”.</p>}
     </section>
   )
 }
@@ -559,12 +667,14 @@ function WorkflowSettings({
   isNew,
   problems,
   headingRef,
+  triggerRef,
   onChange,
 }: {
   document: WorkflowDoc
   isNew: boolean
   problems: CanvasProblem[]
   headingRef: RefObject<HTMLHeadingElement | null>
+  triggerRef: RefObject<HTMLHeadingElement | null> // focused when the trigger's node is chosen
   onChange: (next: WorkflowDoc, message: string) => void
 }) {
   const inputs: WorkflowInputDoc[] = Array.isArray(document.inputs) ? document.inputs : []
@@ -576,7 +686,7 @@ function WorkflowSettings({
       <h2 id="inspector-heading" tabIndex={-1} ref={headingRef}>
         Workflow settings
       </h2>
-      <p className="muted small">Select a step to edit it, or a + to add one.</p>
+      <p className="muted small">Select a step to edit it. Components adds one.</p>
       {isNew && (
         <TextField label="Slug" value={document.slug ?? ''} hint="a-z, 0-9 and -; it names the workflow for good." problems={about('slug')}
           onChange={(slug) => set({ slug }, `Slug set to ${slug}.`)} />
@@ -593,7 +703,7 @@ function WorkflowSettings({
         problems={about('limits')}
         onChange={(text) => set({ limits: { ...(document.limits ?? {}), token_budget: Number(text.trim()) } }, `Token budget set to ${text.trim()}.`)}
       />
-      <TriggerSettings document={document} problems={about('trigger')} onChange={onChange} />
+      <TriggerSettings document={document} problems={about('trigger')} headingRef={triggerRef} onChange={onChange} />
       <h3>Run inputs</h3>
       {about('inputs').length > 0 && <ProblemList problems={about('inputs')} />}
       {inputs.map((input, index) => (
@@ -669,9 +779,10 @@ const TRIGGER_CHOICES: { type: TriggerDoc['type']; label: string }[] = [
 ]
 
 /** The trigger: who or what queues a run. Each choice writes the document's `trigger`; the API checks it on Check and Save. */
-function TriggerSettings({ document, problems, onChange }: {
+function TriggerSettings({ document, problems, headingRef, onChange }: {
   document: WorkflowDoc
   problems: CanvasProblem[]
+  headingRef: RefObject<HTMLHeadingElement | null>
   onChange: (next: WorkflowDoc, message: string) => void
 }) {
   const name = useId()
@@ -679,8 +790,10 @@ function TriggerSettings({ document, problems, onChange }: {
   const integers = (document.inputs ?? []).filter((input) => input.type === 'integer')
   const set = (next: TriggerDoc, message: string) => onChange({ ...document, trigger: next }, message)
   return (
-    <fieldset className="source-row">
-      <legend>Trigger</legend>
+    <fieldset className="source-row" aria-labelledby="workflow-trigger">
+      <h3 id="workflow-trigger" className="fieldset-heading" tabIndex={-1} ref={headingRef}>
+        Trigger
+      </h3>
       <div className="trigger-options">
         {TRIGGER_CHOICES.map((choice) => (
           <label key={choice.type} className="inline-label">

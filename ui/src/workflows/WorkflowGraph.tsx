@@ -14,7 +14,8 @@ import '@xyflow/react/dist/base.css'
 
 import type { Place } from './canvasEdit'
 import type { WorkflowDoc } from './definitions'
-import { graphOf, nearestSlot, type GraphNode, type GraphSlot } from './graph'
+import type { ToolAccess } from '../api'
+import { graphOf, KIND_LABEL, nearestSlot, TRIGGER_NODE, type GraphNode, type GraphSlot } from './graph'
 
 type StepNodeType = Node<{ node: GraphNode; mark?: string; tone?: string }, 'step'>
 type SlotNodeType = Node<{ slot: GraphSlot; active: boolean; onAdd: (place: Place) => void }, 'slot'>
@@ -29,31 +30,44 @@ export interface Editing {
   adding: Place | null // the slot whose Add step chooser is open
 }
 
-const KIND_LABEL: Record<GraphNode['kind'], string> = { input: 'Input', tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' }
-
 function StepNode({ data }: NodeProps<StepNodeType>) {
   const { node, mark, tone } = data
   const classes = ['step-node', `step-node-${node.kind}`]
   if (tone) classes.push(tone) // a run's status: its word is the mark, the tone a second cue
   else if (mark) classes.push('is-marked')
-  if (node.when) classes.push('is-conditional')
   if (node.problems > 0) classes.push('has-problems')
   return (
-    <div className={classes.join(' ')}>
+    <div className="step-frame">
       <Handle type="target" position={Position.Top} id="top" className="step-handle" isConnectable={false} />
       <Handle type="target" position={Position.Right} id="right-in" className="step-handle" isConnectable={false} />
-      <div className="step-node-head">
-        <span className="step-node-kind">{KIND_LABEL[node.kind]}</span>
-        {node.kind !== 'input' && <span className="step-node-id">{node.title}</span>}
-        {mark && <span className="step-node-mark">{mark}</span>}
-      </div>
-      <div className="step-node-sub">{node.subtitle}</div>
-      {node.when && <div className="step-node-when">{node.when}</div>}
-      {node.problems > 0 && (
-        <div className="step-node-problems">
-          {node.problems} problem{node.problems === 1 ? '' : 's'}
+      {node.when && (
+        <div className="step-gate" title={node.when}>
+          {node.when}
         </div>
       )}
+      <div className={classes.join(' ')}>
+        <div className="step-node-head">
+          <span className="step-node-kind">{KIND_LABEL[node.kind]}</span>
+          <span className="step-node-id">{node.title}</span>
+          {mark && <span className="step-node-mark">{mark}</span>}
+        </div>
+        <div className="step-node-sub">{node.subtitle}</div>
+        {node.note && <div className="step-node-note">{node.note}</div>}
+        {node.rows.length > 0 && (
+          <ul className="step-node-rows">
+            {node.rows.map((row) => (
+              <li key={row} className="step-node-row">
+                {row}
+              </li>
+            ))}
+          </ul>
+        )}
+        {node.problems > 0 && (
+          <div className="step-node-problems">
+            {node.problems} problem{node.problems === 1 ? '' : 's'}
+          </div>
+        )}
+      </div>
       <Handle type="source" position={Position.Bottom} id="bottom" className="step-handle" isConnectable={false} />
       <Handle type="source" position={Position.Right} id="right-out" className="step-handle" isConnectable={false} />
     </div>
@@ -96,6 +110,7 @@ export default function WorkflowGraph({
   onSelect,
   problems,
   skillLabel,
+  toolAccess,
   editing,
   marks,
   markTones,
@@ -105,6 +120,7 @@ export default function WorkflowGraph({
   onSelect: (stepId: string | null) => void
   problems?: Record<string, number>
   skillLabel?: (slug: string) => string
+  toolAccess?: (tool: string) => ToolAccess | null | undefined
   editing?: Editing
   marks?: Record<string, string> // a word on each step a preview points out ("Added"), or its status in a run
   markTones?: Record<string, string> // classes for a run's marks (`run-failed is-stale`), in place of `is-marked`
@@ -116,7 +132,7 @@ export default function WorkflowGraph({
     globalThis.document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(refocus.current)}"]`)?.focus()
     refocus.current = null
   })
-  const graph = graphOf(document, { problems, skillLabel, slots: editing !== undefined })
+  const graph = graphOf(document, { problems, skillLabel, toolAccess, slots: editing !== undefined })
   const byId = new Map(graph.nodes.map((node) => [node.id, node]))
   const touching = new Set(
     selected ? graph.edges.filter((e) => e.source === selected || e.target === selected).map((e) => e.id) : [],
@@ -134,8 +150,9 @@ export default function WorkflowGraph({
     style: { width: node.width, height: node.height },
     data: { node, mark: markOf(node.id), tone: markTones && Object.hasOwn(markTones, node.id) ? markTones[node.id] : undefined },
     selected: node.id === selected,
-    selectable: node.kind !== 'input',
-    draggable: editing !== undefined && node.kind !== 'input',
+    selectable: true,
+    className: node.kind === 'trigger' ? 'is-trigger' : undefined, // chosen, never dragged
+    draggable: editing !== undefined && node.kind !== 'trigger',
     zIndex: drag?.id === node.id ? 10 : undefined,
     ariaLabel: markOf(node.id) ? `${markOf(node.id)}. ${node.ariaLabel}` : node.ariaLabel,
     top: node.y + (node.parent ? (byId.get(node.parent)?.y ?? 0) : 0),
@@ -170,11 +187,9 @@ export default function WorkflowGraph({
     sourceHandle: edge.adjacent ? 'bottom' : 'right-out',
     targetHandle: edge.adjacent ? 'top' : 'right-in',
     pathOptions: edge.adjacent ? undefined : { offset: 16 + 12 * edge.lane, borderRadius: 6 },
-    label: edge.when ? 'when' : undefined,
     className: [
       'step-edge',
-      edge.when ? 'is-when' : '',
-      selected ? (touching.has(edge.id) ? 'is-touching' : 'is-dimmed') : '',
+      selected && selected !== TRIGGER_NODE ? (touching.has(edge.id) ? 'is-touching' : 'is-dimmed') : '', // no edge meets the trigger
     ].join(' '),
     focusable: false,
     selectable: false,
@@ -208,7 +223,7 @@ export default function WorkflowGraph({
   function keyed(event: KeyboardEvent) {
     if (!editing || !event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
     const id = (event.target as HTMLElement).closest('.react-flow__node')?.getAttribute('data-id')
-    if (!id || byId.get(id)?.kind === 'input' || !byId.has(id)) return
+    if (!id || id === TRIGGER_NODE || !byId.has(id)) return
     event.preventDefault()
     event.stopPropagation()
     refocus.current = id

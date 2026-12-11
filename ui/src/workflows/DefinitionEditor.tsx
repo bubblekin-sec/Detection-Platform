@@ -38,6 +38,7 @@ import { BLANK_SKILL, isSkillDirty, slugFrom, type SkillEdit, type SkillProblem 
 import { SkillForm } from './SkillForm'
 import { storeEntries, useAssistant } from './useAssistant'
 import { WorkflowCanvas, type CanvasProblem, type CanvasSide } from './WorkflowCanvas'
+import { TRIGGER_NODE } from './graph'
 
 const WorkflowGraph = lazy(() => import('./WorkflowGraph'))
 
@@ -255,7 +256,7 @@ export function DefinitionEditor({
   const [skillFailure, setSkillFailure] = useState<string | null>(null)
   const [savingSkill, setSavingSkill] = useState(false)
   const [catalogVersion, setCatalogVersion] = useState(0)
-  const [tools, setTools] = useState<ToolInfo[] | null>(null) // the skill form's list
+  const [tools, setTools] = useState<ToolInfo[] | null>(null) // the skill form's list, and what each tool touches in a workflow's preview
   const inspectorHeading = useRef<HTMLHeadingElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const prose = useRef<HTMLTextAreaElement>(null)
@@ -348,9 +349,8 @@ export function DefinitionEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followedId, hasLoaded])
 
-  // The skill form on a skill's own page lists the tools it may allow.
+  // The skill form on a skill's own page lists the tools it may allow; a workflow's JSON preview says what each touches.
   useEffect(() => {
-    if (kind !== 'skill') return
     let current = true
     listTools()
       .then((found) => current && setTools(found))
@@ -1172,6 +1172,7 @@ export function DefinitionEditor({
                   state={followed}
                   version={runVersion}
                   selected={selected !== null && allSteps(current as WorkflowDoc).some((step) => step.id === selected) ? selected : null}
+                  triggerSelected={selected === TRIGGER_NODE}
                   stale={stale}
                   staleText={staleText}
                   unsaved={slug === null}
@@ -1290,7 +1291,13 @@ export function DefinitionEditor({
               fallback="The graph can't be drawn until each step has the right shape. Save lists what to fix."
             >
               <Suspense fallback={<p className="muted">Loading graph…</p>}>
-                <WorkflowGraph document={preview} selected={null} onSelect={() => {}} problems={stepProblems} />
+                <WorkflowGraph
+                  document={preview}
+                  selected={null}
+                  onSelect={() => {}}
+                  problems={stepProblems}
+                  toolAccess={(name) => tools?.find((tool) => tool.name === name)?.access}
+                />
               </Suspense>
             </GraphBoundary>
           </aside>

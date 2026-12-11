@@ -58,7 +58,7 @@ export function scheduleDays(trigger: { days?: unknown }): Day[] | undefined {
 }
 
 /** "a, b and c". */
-function listed(words: string[]): string {
+export function listed(words: string[]): string {
   return words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
 }
 
@@ -108,7 +108,7 @@ export interface SkillDoc {
   limits?: { max_output_tokens?: number; max_turns?: number; max_step_tokens?: number }
 }
 
-export const KIND_TEXT = { tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'For each' } as const
+export const KIND_TEXT = { tool: 'Tool', skill: 'Skill', agent: 'Agent', for_each: 'Loop' } as const
 
 /** The skill a skill or agent step runs. */
 export function skillOf(step: StepDoc): string | null {
@@ -166,7 +166,8 @@ export function stepReferences(step: StepDoc): { field: string; reference: Refer
 
 /** A value in a sentence. A string that would read as another type ("true", "5", "") keeps its quotes: the engine
  * compares by JSON type. */
-function literalText(value: unknown): string {
+/** A value as written in a condition: a string that would read as another type keeps its quotes ("true", "5"). */
+export function literalText(value: unknown): string {
   if (typeof value !== 'string') return JSON.stringify(value)
   return /^(|true|false|null|-?\d+(\.\d+)?)$/.test(value) ? `"${value}"` : value
 }

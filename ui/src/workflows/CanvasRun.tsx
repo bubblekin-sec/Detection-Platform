@@ -74,6 +74,7 @@ export function CanvasRun({
   state,
   version,
   selected,
+  triggerSelected = false,
   stale,
   staleText,
   unsaved,
@@ -92,6 +93,7 @@ export function CanvasRun({
   state: WorkflowRunState
   version: StepDoc[] | null // the run's own version's steps (useRunVersion), once loaded
   selected: string | null
+  triggerSelected?: boolean // the trigger's node: what the run was given
   stale: boolean
   staleText: string
   unsaved: boolean // never saved: Run saves it as version 1 first
@@ -180,6 +182,18 @@ export function CanvasRun({
       {run &&
         (selected ? (
           <StepDetail run={run} selected={selected} version={version} ended={ended} />
+        ) : triggerSelected ? (
+          <>
+            <h3>Trigger</h3>
+            {Object.keys(run.input).length === 0 ? (
+              <p className="muted">The run was given no input.</p>
+            ) : (
+              <>
+                <p className="muted small">What the run was given:</p>
+                <OutputView value={run.input} />
+              </>
+            )}
+          </>
         ) : (
           <>
             <p className="muted">Select a step on the canvas to see what it was given and what it returned.</p>

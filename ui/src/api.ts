@@ -556,8 +556,19 @@ export interface ToolInfo {
   input_schema: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] }
   output_schema: Record<string, unknown>
   data_query_version: number | null // a saved data query's latest version; null for a tool built into the platform
+  kind?: ToolKind // where it comes from (optional in fixtures; the API always sends it)
+  access?: ToolAccess | null // what it touches (api/app/workflows/tool_kinds.py)
+  assistant?: boolean // one of the library assistant's own tools
+}
+export type ToolKind = 'code' | 'data_query' | 'hunting_query'
+export type ToolAccess = 'computes' | 'reads_platform' | 'reads_tenant' | 'outside_service' | 'writes_draft' | 'asks_person'
+/** One tool with the workflows and agent skills whose latest versions use it. */
+export interface ToolDetail extends ToolInfo {
+  workflows: string[]
+  skills: string[]
 }
 export const listTools = () => request<ToolInfo[]>('GET', '/api/tools')
+export const getTool = (name: string) => request<ToolDetail>('GET', `/api/tools/${encodeURIComponent(name)}`)
 export const listDefinitionVersions = (kind: DefinitionKind, slug: string) =>
   request<VersionSummary[]>('GET', `${definitionsPath(kind)}/${encodeURIComponent(slug)}/versions`)
 /** The latest version, or `version`. */

@@ -14,6 +14,7 @@ from app.workflows import LOCAL_IDENTITY, caps, runner_alive
 from app.models import Article
 from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
 from app.hunting.saved import latest_hunting_queries
+from app.workflows.tool_kinds import ASSISTANT_TOOL_NAMES, Access, Kind, tool_access
 from app.workflows.reviews import DecisionSummary, carry_requests, runs_with_decision, summaries
 from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
@@ -352,20 +353,49 @@ def skill_schema() -> Response:
 class ToolOut(ToolInfo):
     data_query_version: int | None = None  # a saved data query's latest version; null for any other tool
     hunting_query_version: int | None = None  # a saved hunting query's latest version; null for any other tool
+    kind: Kind = "code"  # where it comes from (app/workflows/tool_kinds.py)
+    access: Access | None = None  # what it touches; null only for a code tool nobody described (a test fails)
+    assistant: bool = False  # one of the library assistant's own tools
 
 
-@router.get("/api/tools")
-def list_tools(request: Request, session: SessionDep) -> list[ToolOut]:
-    """Every tool a workflow step can name, by name, with its input and output JSON Schemas (the editor's palette)."""
+class ToolDetail(ToolOut):
+    workflows: list[str]  # workflows whose latest version has a tool step naming it
+    skills: list[str]  # skills whose latest version lists it in allowed_tools
+
+
+def _tool_outs(request: Request, session: Session) -> list[ToolOut]:
     registry = request.app.state.workflow_registry
     built_in = registry.code_tool_names()
     saved = {version.name: version.version for version in latest_queries(session)}
     hunting = {version.name: version.version for version in latest_hunting_queries(session)}
-    return [ToolOut(name=tool.name, description=tool.description, for_agents=tool.for_agents,
-                    input_schema=tool.input_schema(), output_schema=tool.output_schema(),
-                    data_query_version=None if tool.name in built_in else saved.get(tool.name),
-                    hunting_query_version=None if tool.name in built_in or tool.name in saved else hunting.get(tool.name))
-            for tool in registry]
+    found = []
+    for tool in registry:
+        data_query = None if tool.name in built_in else saved.get(tool.name)
+        hunting_query = None if tool.name in built_in or data_query is not None else hunting.get(tool.name)
+        kind: Kind = "data_query" if data_query is not None else "hunting_query" if hunting_query is not None else "code"
+        found.append(ToolOut(name=tool.name, description=tool.description, for_agents=tool.for_agents,
+                             input_schema=tool.input_schema(), output_schema=tool.output_schema(),
+                             data_query_version=data_query, hunting_query_version=hunting_query, kind=kind,
+                             access=tool_access(tool.name, kind),
+                             assistant=kind == "code" and tool.name in ASSISTANT_TOOL_NAMES))
+    return found
+
+
+@router.get("/api/tools")
+def list_tools(request: Request, session: SessionDep) -> list[ToolOut]:
+    """Every tool a workflow step can name, by name, with its input and output JSON Schemas (the editor's palette),
+    where it comes from (`kind`) and what it touches (`access`)."""
+    return _tool_outs(request, session)
+
+
+@router.get("/api/tools/{name}")
+def get_tool(name: str, request: Request, session: SessionDep) -> ToolDetail:
+    """One tool, with the workflows and agent skills whose latest versions use it."""
+    tool = next((found for found in _tool_outs(request, session) if found.name == name), None)
+    if tool is None:
+        raise _not_found(f"Tool '{name}'")
+    workflows, skills = tool_callers(session, name)
+    return ToolDetail(**tool.model_dump(), workflows=workflows, skills=skills)
 
 
 @router.get("/api/workflows")

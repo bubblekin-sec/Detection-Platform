@@ -5,18 +5,21 @@ import {
   listDataQueries,
   listDefinitions,
   listHuntingQueries,
+  listTools,
   type DataQuerySummary,
   type DefinitionKind,
   type DefinitionSummary,
   type HuntingQuerySummary,
+  type ToolInfo,
 } from '../api'
 import { formatDate } from '../format'
 import { dataQueryHref, definitionHref, followLink, huntingQueryHref } from '../routes'
+import { accessWords, ACCESS_ORDER, callersLabel, firstSentence, toolHref, widestAccess } from './access'
 import { HUNTING_PLATFORMS, TIER_TEXT } from './definitions'
 
 /**
- * The team's library of skills, workflows, data queries and hunting queries (`/library?q=`): one table per kind, since what tells entries apart
- * differs by kind. Each name opens its latest version.
+ * The team's library (`/library?q=`): workflows, agents, skills, built-in tools, data queries and hunting queries,
+ * one table per kind, since what tells entries apart differs by kind. Each name opens its latest version.
  */
 export function LibraryPage({
   search = '',
@@ -36,6 +39,8 @@ export function LibraryPage({
     hunting: HuntingQuerySummary[]
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [tools, setTools] = useState<ToolInfo[] | null>(null)
+  const [toolsError, setToolsError] = useState<string | null>(null)
 
   useEffect(() => {
     let current = true
@@ -47,6 +52,12 @@ export function LibraryPage({
     ])
       .then(([workflow, skill, query, hunting]) => current && setLists({ workflow, skill, query, hunting }))
       .catch((failure) => current && setError(`Could not load the library: ${describeError(failure)}`))
+    // Loaded on their own: without them the rest of the library still lists, only what agents touch is unknown.
+    if (!archived) {
+      listTools()
+        .then((list) => current && setTools(list))
+        .catch((failure) => current && setToolsError(`Could not load the tools: ${describeError(failure)}`))
+    }
     return () => {
       current = false
     }
@@ -61,7 +72,12 @@ export function LibraryPage({
   const matches = (entry: DefinitionSummary) =>
     !needle || [entry.name, entry.slug, entry.description].some((text) => text.toLowerCase().includes(needle))
   const workflows = lists?.workflow.filter(matches) ?? []
-  const skills = lists?.skill.filter(matches) ?? []
+  const agents = lists?.skill.filter((entry) => entry.allowed_tools?.length && matches(entry)) ?? []
+  const skills = lists?.skill.filter((entry) => !entry.allowed_tools?.length && matches(entry)) ?? []
+  const allTools = archived ? [] : (tools ?? []).filter((tool) => (tool.kind ?? 'code') === 'code')
+  const toolMatches = (tool: ToolInfo) => !needle || [tool.name, tool.description].some((text) => text.toLowerCase().includes(needle))
+  const builtIn = allTools.filter((tool) => !tool.assistant && toolMatches(tool))
+  const assistantTools = allTools.filter((tool) => tool.assistant && toolMatches(tool))
   const queries =
     lists?.query.filter((entry) => !needle || [entry.name, entry.description, entry.dataset].some((text) => text.toLowerCase().includes(needle))) ?? []
   const hunting =
@@ -73,7 +89,7 @@ export function LibraryPage({
         ),
     ) ?? []
   const total = lists ? lists.workflow.length + lists.skill.length + lists.query.length + lists.hunting.length : 0
-  const shown = workflows.length + skills.length + queries.length + hunting.length
+  const shown = workflows.length + agents.length + skills.length + queries.length + hunting.length + builtIn.length + assistantTools.length
   const go = (event: MouseEvent<HTMLAnchorElement>, href: string) => followLink(event, () => onNavigate(href))
 
   return (
@@ -84,7 +100,7 @@ export function LibraryPage({
           <p className="muted">
             {archived
               ? "Workflows and skills taken out of use. They can't be run, changed or used in a workflow until they are restored."
-              : "The team's skills, workflows, data queries and hunting queries. Every save is a new version; earlier ones stay viewable and runnable."}
+              : "The team's workflows, agents, skills, tools, data queries and hunting queries. Every save is a new version; earlier ones stay viewable and runnable."}
           </p>
         </div>
         {!archived && <div className="library-actions">
@@ -138,10 +154,19 @@ export function LibraryPage({
           </button>
         </p>
       )}
+      {toolsError && lists && (
+        <p className="banner banner-error" role="alert">
+          {toolsError}
+        </p>
+      )}
       {workflows.length > 0 && (
         <DefinitionTable kind="workflow" title={`Workflows (${workflows.length})`} entries={workflows} onOpen={go} />
       )}
+      {agents.length > 0 && <AgentTable entries={agents} tools={tools} onOpen={go} />}
       {skills.length > 0 && <DefinitionTable kind="skill" title={`Skills (${skills.length})`} entries={skills} onOpen={go} />}
+      {lists && (builtIn.length > 0 || assistantTools.length > 0) && (
+        <ToolTable entries={builtIn} assistant={assistantTools} filtered={needle !== ''} onOpen={go} />
+      )}
       {queries.length > 0 && <QueryTable entries={queries} onOpen={go} />}
       {hunting.length > 0 && <HuntingQueryTable entries={hunting} onOpen={go} />}
     </section>
@@ -206,24 +231,9 @@ function DefinitionTable({
                     </>
                   ) : (
                     <>
+                      <td className="library-optional">{entry.model_tier ? TIER_TEXT[entry.model_tier] : ''}</td>
                       <td className="library-optional">
-                        {entry.model_tier ? TIER_TEXT[entry.model_tier] : ''}
-                        {entry.allowed_tools?.length ? <span className="muted"> · agent</span> : null}
-                      </td>
-                      <td className="library-optional">
-                        {entry.used_by?.length
-                          ? entry.used_by.map((slug, index) => (
-                              <span key={slug}>
-                                {index > 0 && ', '}
-                                <a
-                                  href={definitionHref('workflow', slug)}
-                                  onClick={(event) => onOpen(event, definitionHref('workflow', slug))}
-                                >
-                                  {slug}
-                                </a>
-                              </span>
-                            ))
-                          : 'None'}
+                        <UsedBy entry={entry} onOpen={onOpen} />
                       </td>
                     </>
                   )}
@@ -241,6 +251,140 @@ function DefinitionTable({
   )
 }
 
+type Open = (event: MouseEvent<HTMLAnchorElement>, href: string) => void
+
+/** The workflows whose latest version calls a skill. */
+function UsedBy({ entry, onOpen }: { entry: DefinitionSummary; onOpen: Open }) {
+  if (!entry.used_by?.length) return <>None</>
+  return (
+    <>
+      {entry.used_by.map((slug, index) => (
+        <span key={slug}>
+          {index > 0 && ', '}
+          <a href={definitionHref('workflow', slug)} onClick={(event) => onOpen(event, definitionHref('workflow', slug))}>
+            {slug}
+          </a>
+        </span>
+      ))}
+    </>
+  )
+}
+
+/** Skills that list tools: a model that decides which of them to call, turn by turn. */
+function AgentTable({ entries, tools, onOpen }: { entries: DefinitionSummary[]; tools: ToolInfo[] | null; onOpen: Open }) {
+  return (
+    <section className="library-section" aria-labelledby="library-agents">
+      <h2 id="library-agents">Agents ({entries.length})</h2>
+      <p className="muted small">Skills that may call tools: the model decides which, within the skill's limits.</p>
+      <div className="table-wrap">
+        <table className="library-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Tier</th>
+              <th scope="col">Tools</th>
+              <th scope="col">Touches</th>
+              <th scope="col">Used by</th>
+              <th scope="col">Latest</th>
+              <th scope="col">Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry) => {
+              const href = definitionHref('skill', entry.slug)
+              const names = entry.allowed_tools ?? []
+              const widest = tools ? widestAccess(names, tools) : null
+              return (
+                <tr key={entry.slug}>
+                  <th scope="row" className="library-name">
+                    <a href={href} onClick={(event) => onOpen(event, href)}>
+                      {entry.name}
+                    </a>
+                    <code className="muted">{entry.slug}</code>
+                    {entry.description && <span className="library-description muted">{entry.description}</span>}
+                  </th>
+                  <td className="library-optional">{entry.model_tier ? TIER_TEXT[entry.model_tier] : ''}</td>
+                  <td className="library-optional" title={names.join(', ')}>
+                    {names.length}
+                  </td>
+                  <td className="library-optional">{accessWords(widest)?.label ?? ''}</td>
+                  <td className="library-optional">
+                    <UsedBy entry={entry} onOpen={onOpen} />
+                  </td>
+                  <td>v{entry.latest_version}</td>
+                  <td className="small">
+                    {formatDate(entry.updated_at)} · {entry.author}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+const rank = (tool: ToolInfo) => (tool.access && ACCESS_ORDER.includes(tool.access) ? ACCESS_ORDER.indexOf(tool.access) : ACCESS_ORDER.length)
+const byReach = (a: ToolInfo, b: ToolInfo) =>
+  rank(a) - rank(b) || a.name.localeCompare(b.name)
+
+/** The tools built into the platform, by what they touch; the library assistant's own tucked away below. */
+function ToolTable({ entries, assistant, filtered, onOpen }: { entries: ToolInfo[]; assistant: ToolInfo[]; filtered: boolean; onOpen: Open }) {
+  const rows = (tools: ToolInfo[]) =>
+    [...tools].sort(byReach).map((tool) => {
+      const href = toolHref(tool)
+      return (
+        <tr key={tool.name}>
+          <th scope="row" className="library-name">
+            <a href={href} onClick={(event) => onOpen(event, href)}>
+              <code>{tool.name}</code>
+            </a>
+            {tool.description && <span className="library-description muted">{firstSentence(tool.description)}</span>}
+          </th>
+          <td className="library-optional">{accessWords(tool.access)?.label ?? ''}</td>
+          <td className="library-optional">{callersLabel(tool.for_agents)}</td>
+        </tr>
+      )
+    })
+  const head = (
+    <thead>
+      <tr>
+        <th scope="col">Name</th>
+        <th scope="col">Touches</th>
+        <th scope="col">Called by</th>
+      </tr>
+    </thead>
+  )
+  return (
+    <section className="library-section" aria-labelledby="library-tools">
+      <h2 id="library-tools">Tools ({entries.length})</h2>
+      <p className="muted small">
+        Built into the platform; runs always use the current one. Saved data and hunting queries are tools too, listed under their own headings.
+      </p>
+      {entries.length > 0 && (
+        <div className="table-wrap">
+          <table className="library-table">
+            {head}
+            <tbody>{rows(entries)}</tbody>
+          </table>
+        </div>
+      )}
+      {assistant.length > 0 && (
+        <details key={filtered ? 'filtered' : 'all'} open={filtered}>
+          <summary>The library assistant's tools ({assistant.length})</summary>
+          <div className="table-wrap">
+            <table className="library-table">
+              {head}
+              <tbody>{rows(assistant)}</tbody>
+            </table>
+          </div>
+        </details>
+      )}
+    </section>
+  )
+}
+
 /** Saved data queries: read-only queries over the platform's datasets, each a tool under its name. */
 function QueryTable({
   entries,
@@ -252,6 +396,7 @@ function QueryTable({
   return (
     <section className="library-section" aria-labelledby="library-data-queries">
       <h2 id="library-data-queries">Data queries ({entries.length})</h2>
+      <p className="muted small">Each reads this platform's datasets, read-only. Steps and agents may call them.</p>
       <div className="table-wrap">
         <table className="library-table">
           <thead>
@@ -302,6 +447,7 @@ function HuntingQueryTable({
   return (
     <section className="library-section" aria-labelledby="library-hunting-queries">
       <h2 id="library-hunting-queries">Hunting queries ({entries.length})</h2>
+      <p className="muted small">Each sends its query to the security platform tenant. Only a workflow's fixed step runs them.</p>
       <div className="table-wrap">
         <table className="library-table">
           <thead>

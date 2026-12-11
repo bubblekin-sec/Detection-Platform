@@ -293,6 +293,6 @@ describe('Running from the canvas', () => {
 
     expect(await screen.findByRole('button', { name: 'Assistant' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Save as v1 and run' })).toBeInTheDocument()
-    expect(document.querySelectorAll('.step-node')).toHaveLength(0)
+    expect([...document.querySelectorAll('.step-node')].map((node) => node.textContent)).toEqual(['TriggerManualSomeone starts itNo run input'])
   })
 })

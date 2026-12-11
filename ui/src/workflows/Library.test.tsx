@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../App'
-import type { DefinitionSummary, DefinitionVersion, WorkflowRun } from '../api'
+import type { DefinitionSummary, DefinitionVersion, ToolInfo, WorkflowRun } from '../api'
 import { fakeApi } from '../test/fakeApi'
 // A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
 import seed from './fixtures/article-coverage.workflow.json?raw'
@@ -41,6 +41,7 @@ function routes(extra: Parameters<typeof fakeApi>[0] = {}) {
     'GET /api/skills': () => ({ status: 200, body: skills }),
     'GET /api/data-queries': () => ({ status: 200, body: [] }),
     'GET /api/hunting-queries': () => ({ status: 200, body: [] }),
+    'GET /api/tools': () => ({ status: 200, body: [] }),
     'GET /api/workflows/article-coverage': () => ({ status: 200, body: version(4) }),
     'GET /api/workflows/article-coverage/versions': () => ({ status: 200, body: versions }),
     'GET /api/workflows/article-coverage/versions/1': () => ({ status: 200, body: version(1) }),
@@ -363,6 +364,11 @@ describe('Skill page', () => {
   })
 })
 
+const catalogTool: ToolInfo = {
+  name: 'catalog_candidates', description: 'Finds rules in the catalog. Read-only.', for_agents: true,
+  input_schema: { properties: {} }, output_schema: {}, data_query_version: null, kind: 'code', access: 'reads_platform', assistant: false,
+}
+
 describe('Agent steps', () => {
   const agentSkill: DefinitionSummary = {
     ...skill('judge-coverage-agent', 'strong', ['coverage-eval-agent']),
@@ -377,6 +383,7 @@ describe('Agent steps', () => {
 
   it('marks agent skills in the list and says what one may call', async () => {
     routes({
+      'GET /api/tools': () => ({ status: 200, body: [catalogTool] }),
       'GET /api/skills': () => ({ status: 200, body: [...skills, agentSkill] }),
       'GET /api/skills/judge-coverage-agent': () => ({ status: 200, body: { ...version(1, agentDocument), slug: 'judge-coverage-agent', name: 'Judge (agent)' } }),
       'GET /api/skills/judge-coverage-agent/versions': () => ({ status: 200, body: versions.slice(3) }),
@@ -385,8 +392,9 @@ describe('Agent steps', () => {
     open('/library')
 
     const row = (await screen.findByRole('link', { name: 'judge coverage-agent' })).closest('tr')!
-    expect(row).toHaveTextContent('strong model · agent')
-    expect(screen.getByRole('link', { name: 'judge coverage' }).closest('tr')).not.toHaveTextContent('agent')
+    expect(row.closest('section')).toHaveAccessibleName('Agents (1)')
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['strong model', '1', 'Reads this platform', 'coverage-eval-agent', 'v2', expect.any(String)])
+    expect(screen.getByRole('link', { name: 'judge coverage' }).closest('section')).toHaveAccessibleName(/^Skills/)
 
     await user.click(screen.getByRole('link', { name: 'judge coverage-agent' }))
     expect(await screen.findByText('strong model · up to 3,000 output tokens per turn')).toBeInTheDocument()
@@ -551,5 +559,65 @@ describe('Definition editor', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByText("'new-skill' already exists: open it to edit it, or choose another slug.")).toBeInTheDocument()
+  })
+})
+
+describe('Tools', () => {
+  const tool = (name: string, access: ToolInfo['access'], extra: Partial<ToolInfo> = {}): ToolInfo => ({
+    name, description: `Does ${name}. More detail here.`, for_agents: false, input_schema: { properties: {} }, output_schema: {},
+    data_query_version: null, kind: 'code', access, assistant: false, ...extra,
+  })
+  const tools = [
+    tool('virustotal_lookup', 'outside_service'),
+    tool('get_article', 'reads_platform', { for_agents: true }),
+    tool('check_techniques', 'computes'),
+    tool('list_library', 'reads_platform', { assistant: true }),
+    tool('recent_rules', 'reads_platform', { kind: 'data_query', data_query_version: 2 }),
+  ]
+
+  it('lists built-in tools by reach, the assistant’s tucked away, and saved queries under their own heading', async () => {
+    routes({ 'GET /api/tools': () => ({ status: 200, body: tools }) })
+    open('/library')
+    const section = (await screen.findByRole('heading', { name: 'Tools (3)' })).closest('section')!
+    const names = within(section).getAllByRole('rowheader').map((cell) => cell.querySelector('code')!.textContent)
+    expect(names).toEqual(['check_techniques', 'get_article', 'virustotal_lookup', 'list_library'])
+    const row = within(section).getByRole('link', { name: 'get_article' }).closest('tr')!
+    expect(row).toHaveTextContent('Does get_article.Reads this platformSteps and agents')
+    expect(row).not.toHaveTextContent('More detail')
+    expect(within(section).getByText("The library assistant's tools (1)").closest('details')).not.toHaveAttribute('open')
+    expect(within(section).queryByText('recent_rules')).not.toBeInTheDocument()
+  })
+
+  it('says the tools could not load and still lists the rest', async () => {
+    routes({ 'GET /api/tools': () => ({ status: 500, body: { detail: { errors: ['boom'] } } }) })
+    open('/library')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Could not load the tools:/)
+    expect(screen.getByRole('heading', { name: 'Workflows (1)' })).toBeInTheDocument()
+  })
+
+  it('shows a built-in tool’s page with what it touches, who may call it and who uses it', async () => {
+    routes({
+      'GET /api/tools/get_article': () => ({ status: 200, body: { ...tools[1], workflows: ['article-coverage'], skills: [] } }),
+      'GET /api/tools/nope': () => ({ status: 404, body: { detail: { errors: ["Tool 'nope' not found."] } } }),
+      'GET /api/tools/recent_rules': () => ({ status: 200, body: { ...tools[4], workflows: [], skills: [] } }),
+      'GET /api/data-queries/recent_rules': () => ({ status: 404, body: { detail: { errors: ['gone'] } } }),
+    })
+    const user = userEvent.setup()
+    open('/library/tools/get_article')
+    expect(await screen.findByText('Built-in tool · Reads this platform · Steps and agents')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'get_article', level: 1 })).toBeInTheDocument()
+    expect(screen.getByText(/^Reads this platform\. Reads this platform's articles/)).toBeInTheDocument()
+    expect(screen.getByText("A workflow's fixed step may call it, and an agent skill may list it.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('aria-current', 'page')
+    await user.click(screen.getByRole('link', { name: 'article-coverage' }))
+    expect(window.location.pathname).toBe('/library/workflows/article-coverage')
+
+    cleanup()
+    open('/library/tools/nope')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No tool is named nope.')
+
+    cleanup()
+    open('/library/tools/recent_rules')
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/library/data-queries/recent_rules'))
   })
 })

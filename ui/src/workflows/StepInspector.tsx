@@ -1,13 +1,16 @@
 import { useId, useState, type RefObject } from 'react'
 
+import { accessWords, firstSentence, toolHref } from './access'
 import { movesFor, nudge, placeOf, sourcesBefore, STEP_ID, type Place, type WiringNote } from './canvasEdit'
 import {
   agentLimitsText,
   allSteps,
   KIND_TEXT,
+  literalText,
   parseReference,
   TIER_TEXT,
   type ConditionDoc,
+  type SkillDoc,
   type StepDoc,
   type WorkflowDoc,
   type WorkflowInputDoc,
@@ -354,6 +357,15 @@ function ToolField({ step, catalog, problems, onChange }: {
         ))}
       </select>
       {tool && <p className="muted small">{tool.description}</p>}
+      {tool && accessWords(tool.access) && (
+        <p className="small">
+          {accessWords(tool.access)!.label}. {accessWords(tool.access)!.sentence}{' '}
+          <a href={toolHref(tool)} target="_blank" rel="noreferrer">
+            About this tool
+          </a>{' '}
+          <span className="muted">(opens in a new tab)</span>
+        </p>
+      )}
       <Messages problems={problems} />
     </div>
   )
@@ -384,7 +396,60 @@ function SkillField({ step, catalog, problems, onChange, onEdit }: { step: StepD
           </button>
         </p>
       )}
+      {step.skill && <SkillInstructions document={catalog.skillDoc(step.skill)} />}
+      {step.type === 'agent' && step.skill && <AgentTools document={catalog.skillDoc(step.skill)} catalog={catalog} />}
       <Messages problems={problems} />
+    </div>
+  )
+}
+
+/** What the skill tells the model, closed until asked for. */
+function SkillInstructions({ document }: { document: SkillDoc | undefined }) {
+  const words = document?.instructions?.trim().split(/\s+/).filter(Boolean).length ?? 0
+  return (
+    <details className="inspector-instructions">
+      <summary className="small">{document ? `Instructions · ${words} word${words === 1 ? '' : 's'}` : 'Instructions'}</summary>
+      {document ? <p className="skill-instructions small">{document.instructions || 'None.'}</p> : <p className="muted small">Loading the skill…</p>}
+    </details>
+  )
+}
+
+/** The tools an agent skill may call, each with what it touches, and its limits. */
+function AgentTools({ document, catalog }: { document: SkillDoc | undefined; catalog: Catalog }) {
+  if (!document) return null
+  const names = document.allowed_tools ?? []
+  const { max_turns: turns, max_step_tokens: tokens } = document.limits ?? {}
+  return (
+    <div className="agent-tools">
+      <h4>Tools it may call ({names.length})</h4>
+      <ul className="plain-list">
+        {names.map((name) => {
+          const tool = catalog.tools.get(name)
+          return (
+            <li key={name}>
+              {tool ? (
+                <>
+                  <a href={toolHref(tool)} target="_blank" rel="noreferrer">
+                    <code>{name}</code>
+                  </a>
+                  {accessWords(tool.access) && <span className="muted"> · {accessWords(tool.access)!.label}</span>}
+                  <div className="muted small">{firstSentence(tool.description)}</div>
+                </>
+              ) : (
+                <>
+                  <code>{name}</code> <span className="field-error">Not a tool here: saving the skill is refused.</span>
+                </>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {turns || tokens ? (
+        <p className="muted small">
+          Up to {[turns && `${turns} turns`, tokens && `${tokens.toLocaleString('en-US')} tokens`].filter(Boolean).join(' and ')}.
+        </p>
+      ) : null}
+      {names.length > 0 && <p className="muted small">Tool links open in a new tab.</p>}
     </div>
   )
 }
@@ -726,7 +791,7 @@ function WhenField({ step, document, sources, catalog, problems, notes, onChange
               ))}
             </fieldset>
           ) : (
-            <ValuesText values={values} onChange={(list) => write({ values: list })} />
+            <ValuesText values={values} type={typeof field?.type === 'string' ? field.type : undefined} onChange={(list) => write({ values: list })} />
           )}
           <Messages problems={problems.filter((p) => p.rest.startsWith('when.in') || p.rest.startsWith('when.not_in'))} />
         </>
@@ -735,29 +800,69 @@ function WhenField({ step, document, sources, catalog, problems, notes, onChange
   )
 }
 
-function ValuesText({ values, onChange }: { values: unknown[]; onChange: (values: unknown[]) => void }) {
+/**
+ * A condition's values as comma-separated text. Shown as written in a condition, so a string that reads as another type
+ * keeps its quotes ("true", "5") and editing never re-types it. Typed by the tested field when its type is known;
+ * otherwise true, false and numbers are read as such and a quoted part stays text.
+ */
+function ValuesText({ values, type, onChange }: { values: unknown[]; type: string | undefined; onChange: (values: unknown[]) => void }) {
   const inputId = useId()
-  const text = values.map((value) => (typeof value === 'string' ? value : JSON.stringify(value))).join(', ')
+  const text = values.map(literalText).join(', ')
   const [draft, setDraft] = useDraft(text)
+  const [error, setError] = useState<string | null>(null)
   const apply = () => {
-    if (draft === text) return
-    const list = draft.split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
-      try {
-        const parsed: unknown = JSON.parse(part)
-        return typeof parsed === 'object' ? part : parsed
-      } catch {
-        return part
-      }
-    })
+    if (draft === text) return setError(null)
+    const parts = draft.split(',').map((part) => part.trim()).filter(Boolean)
+    const list: unknown[] = []
+    for (const part of parts) {
+      const value = typedValue(part, type)
+      if (value instanceof Error) return setError(value.message)
+      list.push(value)
+    }
+    setError(null)
     onChange(list)
   }
+  const hint =
+    type === 'string'
+      ? 'Read as text.'
+      : type === 'integer' || type === 'number'
+        ? 'Read as numbers.'
+        : type === 'boolean'
+          ? 'true or false.'
+          : 'true, false and numbers are read as such; quote one to keep it text: "5".'
   return (
     <div className="field">
       <label htmlFor={inputId}>Values (comma-separated)</label>
-      <input id={inputId} value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={apply}
+      <input id={inputId} value={draft} aria-invalid={error ? true : undefined} onChange={(event) => setDraft(event.target.value)} onBlur={apply}
         onKeyDown={(event) => event.key === 'Enter' && apply()} />
-      <p className="muted small">true, false and numbers are read as such; anything else as text.</p>
+      <p className="muted small">{hint} A value containing a comma: edit it in the JSON view.</p>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <p className="small source-result">
+        <span className="muted">Writes</span> <code>{JSON.stringify(values)}</code>
+      </p>
     </div>
   )
+}
+
+/** One part of a condition's values, typed by the tested field's type when known: an Error says why it can't be. */
+function typedValue(part: string, type: string | undefined): unknown {
+  const unquoted = /^"(.*)"$/s.exec(part)?.[1]
+  if (type === 'string') return unquoted ?? part
+  if (type === 'integer' || type === 'number') {
+    const number = Number(unquoted ?? part)
+    if (!Number.isFinite(number) || (unquoted ?? part) === '') return new Error(`Not a number: ${part}.`)
+    return type === 'integer' && !Number.isInteger(number) ? new Error(`Not a whole number: ${part}.`) : number
+  }
+  if (type === 'boolean') {
+    const word = unquoted ?? part
+    return word === 'true' ? true : word === 'false' ? false : new Error(`Not true or false: ${part}.`)
+  }
+  if (unquoted !== undefined) return unquoted
+  try {
+    const parsed: unknown = JSON.parse(part)
+    return typeof parsed === 'object' && parsed !== null ? part : parsed
+  } catch {
+    return part
+  }
 }
 

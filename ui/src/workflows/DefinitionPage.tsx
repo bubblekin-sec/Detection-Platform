@@ -6,11 +6,13 @@ import {
   getDefinition,
   listDefinitions,
   listDefinitionVersions,
+  listTools,
   listWorkflowRuns,
   startWorkflowRun,
   type DefinitionKind,
   type DefinitionSummary,
   type DefinitionVersion,
+  type ToolInfo,
   type VersionSummary,
   type WorkflowRunSummary,
 } from '../api'
@@ -72,6 +74,7 @@ export function DefinitionPage({
   const [definition, setDefinition] = useState<DefinitionVersion | null | undefined>(undefined)
   const [versions, setVersions] = useState<VersionSummary[]>([])
   const [skills, setSkills] = useState<DefinitionSummary[]>([])
+  const [tools, setTools] = useState<Map<string, ToolInfo>>(new Map())
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
   const [archiving, setArchiving] = useState(false)
@@ -95,6 +98,11 @@ export function DefinitionPage({
     listDefinitions('skill')
       .then((list) => current && setSkills(list))
       .catch(() => {}) // tiers and "used by" are extras
+    if (kind === 'workflow') {
+      listTools()
+        .then((list) => current && setTools(new Map(list.map((tool) => [tool.name, tool]))))
+        .catch(() => {}) // so is what each tool touches
+    }
     return () => {
       current = false
     }
@@ -244,6 +252,7 @@ export function DefinitionPage({
                 selected={selected}
                 onSelect={setSelected}
                 skillLabel={skillLabel}
+                toolAccess={(tool) => tools.get(tool)?.access}
               />
             </Suspense>
           </GraphBoundary>

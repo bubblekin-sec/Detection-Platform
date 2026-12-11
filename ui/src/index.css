@@ -1829,10 +1829,38 @@ a.tab {
   max-width: none;
 }
 
-.step-node {
+/* A node: the condition's pill (when there is one) above the card. Edges land on the pill. */
+.step-frame {
   box-sizing: border-box;
   width: 100%;
   height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.step-gate {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: 20px;
+  margin-bottom: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step-node {
+  box-sizing: border-box;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1840,26 +1868,24 @@ a.tab {
   color: var(--text);
   font-size: 0.82rem;
   display: grid;
+  grid-auto-rows: max-content; /* a line that clips its text never collapses to nothing */
   align-content: start;
   gap: 2px;
 }
 
+/* Three tones: tools plain, model steps blue, a person's decision amber. The kind word says it too. */
 .step-node-skill,
 .step-node-agent {
   background: var(--tag-seed-bg);
 }
 
-.step-node-for_each {
-  background: var(--bg);
+.step-node-approval {
+  background: var(--partial-bg);
 }
 
-.step-node-input {
+.step-node-for_each,
+.step-node-trigger {
   background: var(--bg);
-  white-space: pre-line;
-}
-
-.step-node.is-conditional {
-  border-style: dashed;
 }
 
 .step-node.has-problems {
@@ -1884,16 +1910,42 @@ a.tab {
   color: var(--tag-seed-text);
 }
 
+.step-node-approval .step-node-kind {
+  color: var(--partial);
+}
+
 .step-node-id {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-weight: 600;
 }
 
+.step-node-trigger .step-node-id {
+  font-family: inherit;
+}
+
 .step-node-sub,
-.step-node-when {
+.step-node-note,
+.step-node-row {
   color: var(--muted);
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.step-node-note {
+  font-size: 0.75rem;
+}
+
+.step-node-rows {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.75rem;
+}
+
+.step-node-row {
+  line-height: 20px;
 }
 
 .step-node-problems {
@@ -1902,12 +1954,12 @@ a.tab {
 }
 
 /* Selected: a heavier accent border. Focused: an outline ring outside it, so keyboard users can tell the two apart. */
-.react-flow__node.selected > .step-node {
+.react-flow__node.selected .step-node {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.react-flow__node:focus-visible > .step-node {
+.react-flow__node:focus-visible .step-node {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
@@ -1924,10 +1976,6 @@ a.tab {
 .react-flow__edge-path {
   stroke: var(--muted);
   stroke-width: 1.25;
-}
-
-.step-edge.is-when .react-flow__edge-path {
-  stroke-dasharray: 5 4;
 }
 
 .step-edge.is-touching .react-flow__edge-path {
@@ -1980,6 +2028,19 @@ table.wiring td {
 .json-view .code-block {
   width: 100%;
   box-sizing: border-box;
+}
+
+.inspector-instructions {
+  margin: 6px 0;
+}
+
+.inspector-instructions .skill-instructions {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.agent-tools h4 {
+  margin: 8px 0 4px;
 }
 
 .skill-instructions {
@@ -2217,19 +2278,23 @@ table.wiring td {
   font-size: 1rem;
 }
 
-.draft-approval-facts {
+.draft-approval-facts,
+.tool-facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 6px 16px;
   margin: 12px 0;
 }
 
-.draft-approval-facts dt {
+.draft-approval-facts dt,
+.tool-facts dt {
   font-weight: 600;
 }
 
-.draft-approval-facts dd {
+.draft-approval-facts dd,
+.tool-facts dd {
   margin: 0;
+  max-width: 75ch;
 }
 
 .draft-approval-tools {
@@ -2324,6 +2389,12 @@ table.wiring td {
   font-size: 0.9rem;
 }
 
+.canvas-inspector h4 {
+  margin: 10px 0 4px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
 .canvas-inspector p {
   margin: 0;
 }
@@ -2367,6 +2438,11 @@ table.wiring td {
 
 .source-row legend {
   padding: 0 4px;
+}
+
+.fieldset-heading {
+  margin: 0;
+  font-size: 0.95rem;
 }
 
 .trigger-options {
@@ -2503,6 +2579,10 @@ button.add-step-entry:hover {
 
 .workflow-graph.is-editing .react-flow__node-step {
   cursor: grab;
+}
+
+.workflow-graph.is-editing .react-flow__node-step.is-trigger {
+  cursor: pointer;
 }
 
 /* ---------- A tool the assistant asked for (src/workflows/ToolRequestPage) ---------- */
@@ -2873,6 +2953,7 @@ button.add-step-entry:hover {
 /* Beside the canvas: the selected step's details, or the assistant. */
 .side-switch {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 12px;
 }

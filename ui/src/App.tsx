@@ -12,6 +12,7 @@ import { parseCoverageView } from './workflows/coverage'
 import { CoverageRunPage } from './workflows/CoverageRunPage'
 import { RunsPage } from './workflows/RunsPage'
 import { AssistantPage } from './workflows/AssistantPage'
+import { ToolPage } from './workflows/ToolPage'
 import { ToolRequestPage } from './workflows/ToolRequestPage'
 import { DefinitionEditor } from './workflows/DefinitionEditor'
 import { DefinitionPage, type Notice } from './workflows/DefinitionPage'
@@ -69,7 +70,7 @@ const NAV = [
   { href: '/', label: 'Dashboard', pages: ['dashboard'] },
   { href: '/articles', label: 'Articles', pages: ['articles', 'article'] },
   { href: '/review', label: 'Review', pages: ['review'] },
-  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query', 'hunting-query-edit', 'hunting-query-new'] },
+  { href: '/library', label: 'Library', pages: ['library', 'definition', 'definition-edit', 'definition-new', 'assistant', 'tool-request', 'tool', 'data-query', 'data-query-edit', 'data-query-new', 'hunting-query', 'hunting-query-edit', 'hunting-query-new'] },
   { href: '/workflow-runs', label: 'Runs', pages: ['workflow-runs', 'workflow-run'] },
   { href: '/sources', label: 'Sources', pages: ['sources'] },
 ]
@@ -230,6 +231,9 @@ export function App() {
         )}
         {page.page === 'assistant' && <AssistantPage onNavigate={navigate} />}
         {page.page === 'tool-request' && <ToolRequestPage key={page.id} id={page.id} onNavigate={navigate} />}
+        {page.page === 'tool' && (
+          <ToolPage key={page.name} name={page.name} onNavigate={navigate} onRedirect={(href) => navigate(href, { replace: true })} />
+        )}
         {page.page === 'definition' && (
           <DefinitionPage
             key={`${page.kind}/${page.slug}/${page.version}`}

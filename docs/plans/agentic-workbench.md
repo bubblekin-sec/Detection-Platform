@@ -1,7 +1,7 @@
 # Plan: Agentic workbench
 
 Status: agreed by the owner on 2026-12-11, who accepted every recommendation in "Decisions" (Q1 to Q8). Increment 1 is
-built (2026-12-11; see its notes), and so are increments 2 and 3 (2026-12-11); increment 4 is next. **A session picking this up starts at "Handoff".** The plan reviews
+built (2026-12-11; see its notes), and so are increments 2, 3 and 4 (2026-12-11); increment 5 is next. **A session picking this up starts at "Handoff".** The plan reviews
 the workflow builder against the owner's workbench target, sets the MVP and orders the work; it replaces the order of
 the remaining increments in [workflow-builder.md](workflow-builder.md) "Building with the assistant". Update this line
 when an increment lands.
@@ -583,6 +583,28 @@ touches.
 - UI: node cards in three tones (plain, model-written, approval), not a hue per kind; the trigger as the first node;
   the gate row; the Components view; library sections and a read-only tool page; the agent step's instructions and
   tools; the `ValuesText` re-typing fix.
+
+**Built 2026-12-11**, from a `ui-designer` brief.
+
+- Host: `api/app/workflows/tool_kinds.py` gives each registered tool a `kind` (`code`, `data_query`,
+  `hunting_query`) and an `access` (`computes`, `reads_platform`, `reads_tenant`, `outside_service`, `writes_draft`,
+  `asks_person`); data queries read the platform, hunting queries and `PLATFORM_READ_TOOLS` the tenant, `LOOKUP_TOOLS`
+  an outside service, and a code tool takes its entry in `CODE_TOOL_ACCESS`, which a test keeps in step with the
+  registry. `GET /api/tools` adds `kind`, `access` and `assistant` (one of the library assistant's tools);
+  `GET /api/tools/{name}` adds the workflows and agent skills whose latest versions use it (`tool_callers`).
+- Canvas: the cards, three tones and the trigger node are in `graph.ts` and `WorkflowGraph.tsx`; a tool step whose
+  tool asks a person is an Approval. Choosing the trigger shows the settings with focus on Trigger, and in the Runs view
+  what the run was given. A `when` is a pill above its card; the edge's "when" label and the dashed edge are gone.
+  The optional approval decision mark was left out.
+- Components replaces the add-step chooser as a side view of its own; adding switches back to Details on the new step.
+- Inspector: a tool's access sentence and About this tool (a new tab, so the edit stays); a skill or agent step's
+  instructions (closed); an agent's tools with their access, a tool the platform doesn't have, and its limits.
+- Library: Workflows, Agents, Skills, Tools, Data queries, Hunting queries; tools load on their own, so a failure says
+  so and the rest still lists. The tool page is `/library/tools/:name`; a saved query's name redirects to its page.
+- `ValuesText` shows values as literals and reads them by the tested field's type; an untyped field keeps a quoted
+  value as text.
+- Tests: `api/tests/test_tool_kinds.py`; `ui/src/workflows/Canvas.test.tsx`, `Library.test.tsx`, `library.test.ts`.
+  Rendered in headless Chrome against the test database.
 
 ### 5. Scenario C on synthetic data (depends on Q4 and Q8)
 

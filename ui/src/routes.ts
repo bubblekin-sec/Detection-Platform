@@ -16,6 +16,7 @@ export type Route =
   | { page: 'definition-new'; kind: DefinitionKind } // ?draft=<id>
   | { page: 'assistant' }
   | { page: 'tool-request'; id: number } // a draft of kind tool_request
+  | { page: 'tool'; name: string } // a tool built into the platform
   | { page: 'data-query'; name: string; version: number | null } // ?view=overview|json|history
   | { page: 'data-query-edit'; name: string } // ?from=<version> or ?draft=<id>
   | { page: 'data-query-new' } // ?draft=<id>
@@ -63,6 +64,8 @@ export function route(path: string): Route {
   if (path === '/library/assistant') return { page: 'assistant' }
   const toolRequest = /^\/library\/tool-requests\/(\d+)$/.exec(path)
   if (toolRequest) return { page: 'tool-request', id: Number(toolRequest[1]) }
+  const tool = /^\/library\/tools\/([a-z][a-z0-9_]{0,63})$/.exec(path)
+  if (tool) return { page: 'tool', name: tool[1] }
   if (path === '/library/new/data-query') return { page: 'data-query-new' }
   const query = /^\/library\/data-queries\/([a-z][a-z0-9_]{2,62})(?:\/versions\/(\d+)|\/(edit))?$/.exec(path)
   if (query) {
