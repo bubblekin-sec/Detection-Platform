@@ -182,7 +182,7 @@ describe('Workflow page', () => {
   })
 
   it('runs an earlier version with its inputs and opens the run', async () => {
-    const run = { id: 77, workflow: 'article-coverage', workflow_version: 1, status: 'queued', steps: [] } as unknown as WorkflowRun
+    const run = { id: 77, workflow: 'article-coverage', workflow_version: 1, status: 'queued', steps: [], skill_versions: {}, started_by: 'local' } as unknown as WorkflowRun
     const api = routes({
       'POST /api/workflows/article-coverage/runs': (body) =>
         (body as { input: { article_id: number } }).input.article_id === 404

@@ -3,7 +3,9 @@
 Status: slices 1 (engine core), 2 (behaviours and catalog), 3 (coverage workflow and run page), 4 (gap drafts) and
 5 (library and graph) done on 2026-12-02, 6 (agent step) on 2026-12-03, and 7 (assistant tool set), 8 (canvas) and
 9 (triggers and export) on 2026-12-04; see their notes. Every planned slice is built. Work since is in "After the slices"
-and "Building with the assistant" (increments 1 and 2 of 6 done on 2026-12-10).
+and "Building with the assistant" (increments 1 and 2 of 6 done on 2026-12-10). The remaining increments are now ordered
+by [agentic-workbench.md](agentic-workbench.md), a review against the owner's workbench target with the MVP it sets
+(agreed on 2026-12-11); work after that date is recorded there.
 
 Engineers compose **workflows** from **tools** and **skills** in a workbench, run them on a trigger, and review the
 result. The first workflow assesses detection coverage for a threat intelligence article and drafts rules for the gaps.
@@ -661,6 +663,9 @@ switches between **Details**, **Assistant** and, later, **Runs**.
 5. **A starting point that asks what you want**: one primary New workflow, opening on "Describe what it should do".
 6. **Ask the assistant to fix a failed run**: step statuses and errors only, never step outputs (they can carry article
    text that would steer what it drafts).
+
+Reordered by the owner on 2026-12-11 ([agentic-workbench.md](agentic-workbench.md), "Increments"): 3 is built as that
+plan's increment 2 and takes 5 with it; 4 and 6 follow its MVP, and 6's rule also excludes step inputs.
 
 Judged not worth building: a drag palette (slots do it, and by keyboard), connecting by dragging edges (an edge can't carry
 a field path, `$input` or `$item`), pan and zoom, multi-select.

@@ -32,9 +32,6 @@ import {
   reportOf,
   RUN_STATUS_TEXT,
   stepLabel,
-  stepModel,
-  stepSummary,
-  stepTokens,
   stoppedAt,
   VERDICT_TEXT,
   type Behaviour,
@@ -42,18 +39,11 @@ import {
   type CoverageView,
   type DraftState,
 } from './coverage'
-import { queuedBy } from './definitions'
+import { queuedBy, storedSteps, type StepDoc } from './definitions'
 import { OutputView } from './OutputView'
+import { RunSteps } from './RunSteps'
 import { useWorkflowRun } from './useWorkflowRun'
 import { VerdictBadge } from './VerdictBadge'
-
-const STEP_STATUS: Record<WorkflowStep['status'], string> = {
-  running: 'Running',
-  succeeded: 'Done',
-  partially_succeeded: 'Done with errors',
-  failed: 'Failed',
-  skipped: 'Skipped',
-}
 
 const RELATION: Record<string, string> = {
   exact: 'same technique',
@@ -93,15 +83,15 @@ export function CoverageRunPage({
   const { run, active } = state
   const articleId = run ? articleIdOf(run) : null
 
-  // Another workflow's steps, from the version the run uses: what each ran, and which one is the result.
-  const [steps, setSteps] = useState<DefinedStep[] | null>(null)
-  const pinned = run && run.workflow !== COVERAGE_WORKFLOW ? `${run.workflow_version}@${run.workflow}` : null
+  // The workflow's steps, from the version the run uses: what each ran, its condition, and which one is the result.
+  const [steps, setSteps] = useState<StepDoc[] | null>(null)
+  const pinned = run ? `${run.workflow_version}@${run.workflow}` : null
   useEffect(() => {
     if (!pinned) return
     const at = pinned.indexOf('@')
     let current = true
     getDefinition('workflow', pinned.slice(at + 1), Number(pinned.slice(0, at)))
-      .then((found) => current && setSteps(definedSteps(found.document)))
+      .then((found) => current && setSteps(storedSteps(found.document)))
       .catch(() => current && setSteps([])) // labels fall back to step ids; the result to the last finished step
     return () => {
       current = false
@@ -366,32 +356,25 @@ export function CoverageRunPage({
   )
 }
 
-/** One top-level step of the run's workflow version: what it runs. */
-interface DefinedStep {
-  id: string
-  type: string
-  uses: string | null // the skill or tool
-}
-
-function definedSteps(document: Record<string, unknown>): DefinedStep[] {
-  const steps = Array.isArray(document.steps) ? document.steps : []
-  return steps.flatMap((step) => {
-    if (typeof step !== 'object' || step === null) return []
-    const { id, type, skill, tool } = step as Record<string, unknown>
-    if (typeof id !== 'string') return []
-    const uses = typeof skill === 'string' ? skill : typeof tool === 'string' ? tool : null
-    return [{ id, type: typeof type === 'string' ? type : 'step', uses }]
-  })
-}
-
-/** A finished run's result: its workflow's last step, when that step succeeded; never an earlier step's output. */
-function resultOf(run: WorkflowRun, steps: DefinedStep[] | null): WorkflowStep | undefined {
+/**
+ * A finished run's result: what its workflow's last step returned, or, when that step's `when` skipped it, the last step
+ * that did run (a workflow that ends in two branches always skips one). Never the output of a step before one that
+ * failed.
+ */
+function resultOf(run: WorkflowRun, steps: StepDoc[] | null): { step: WorkflowStep; skipped: string[] } | undefined {
   if (run.status !== 'succeeded' && run.status !== 'partially_succeeded') return undefined
-  const lastId = steps && steps.length > 0 ? steps[steps.length - 1].id : undefined
   const top = run.steps.filter((step) => step.item_key === '')
-  const last = lastId ? top.find((step) => step.step_id === lastId) : top.at(-1)
-  // A for_each whose items partly failed is partially_succeeded; its output still lists every item's outcome.
-  return last && (last.status === 'succeeded' || last.status === 'partially_succeeded') ? last : undefined
+  const ordered = steps && steps.length > 0 ? steps.map(({ id }) => top.find((step) => step.step_id === id)) : top
+  const skipped: string[] = []
+  for (const step of ordered.toReversed()) {
+    if (step?.status === 'skipped') {
+      skipped.unshift(step.step_id)
+      continue
+    }
+    // A for_each whose items partly failed is partially_succeeded; its output still lists every item's outcome.
+    return step && (step.status === 'succeeded' || step.status === 'partially_succeeded') ? { step, skipped } : undefined
+  }
+  return undefined
 }
 
 /** The run's inputs other than the article, which the subject line shows. */
@@ -413,12 +396,14 @@ function OtherInputs({ input }: { input: Record<string, unknown> }) {
 }
 
 /** A run of a workflow other than the coverage check: its result, formatted by shape or as JSON. */
-function FinalOutput({ run, steps }: { run: WorkflowRun; steps: DefinedStep[] | null }) {
+function FinalOutput({ run, steps }: { run: WorkflowRun; steps: StepDoc[] | null }) {
   const [json, setJson] = useState(false)
   if (steps === null && run.workflow !== COVERAGE_WORKFLOW && run.steps.length > 0) return null // still loading
-  const last = resultOf(run, steps)
-  if (!last) return null
-  const used = steps?.find((step) => step.id === last.step_id)?.uses
+  const result = resultOf(run, steps)
+  if (!result) return null
+  const { step: last, skipped } = result
+  const defined = steps?.find((step) => step.id === last.step_id)
+  const used = defined?.skill ?? defined?.tool
   const version = used ? run.skill_versions[used] : undefined
   return (
     <section className="panel run-result" aria-labelledby="final-output">
@@ -442,6 +427,18 @@ function FinalOutput({ run, steps }: { run: WorkflowRun; steps: DefinedStep[] | 
         From step <code>{last.step_id}</code>
         {used && ` · ${version ? `skill ${used} v${version}` : used}`}
         {last.model && ` · ${last.model}`}
+        {skipped.length > 0 && (
+          <>
+            {' · '}
+            {skipped.map((id, index) => (
+              <Fragment key={id}>
+                {index > 0 && ', '}
+                <code>{id}</code>
+              </Fragment>
+            ))}{' '}
+            {skipped.length === 1 ? 'was skipped' : 'were skipped'}
+          </>
+        )}
       </p>
       {json ? (
         <pre className="code-block code-block-wrap" aria-label="Result JSON">
@@ -879,120 +876,3 @@ function ByTechnique({
     </table>
   )
 }
-
-/** Another workflow's step summary: the sizes of its output's lists ("6 iocs"), if it has any. */
-function genericSummary(step: WorkflowStep): string | null {
-  if (step.status !== 'succeeded' && step.status !== 'partially_succeeded') return null
-  const output = step.output
-  if (typeof output !== 'object' || output === null || Array.isArray(output)) return null
-  const lists = Object.entries(output).filter(([, value]) => Array.isArray(value)) as [string, unknown[]][]
-  return lists.length > 0 ? lists.map(([key, value]) => `${value.length} ${key.replace(/_/g, ' ')}`).join(', ') : null
-}
-
-/** The run's top-level steps with what each produced; expanded when there is no report or result to show instead.
- * Coverage's steps are named in its own words; another workflow's by id and what each ran, with its output. */
-function RunSteps({ run, open, coverage, steps: defined }: { run: WorkflowRun; open: boolean; coverage: boolean; steps: DefinedStep[] | null }) {
-  const steps = run.steps.filter((step) => step.item_key === '')
-  const fixes = corrections(run)
-  const list = (
-    <>
-      {steps.length === 0 ? (
-        <p className="muted">No step has started yet.</p>
-      ) : (
-        <ol className="run-steps">
-          {steps.map((step) => {
-            const summary = coverage ? stepSummary(step) : genericSummary(step)
-            const model = stepModel(run, step)
-            const took = duration(step.started_at, step.finished_at)
-            const what = defined?.find((candidate) => candidate.id === step.step_id)
-            const version = what?.uses ? run.skill_versions[what.uses] : undefined
-            return (
-              <li key={step.step_id}>
-                <span className="run-step-name">
-                  {coverage ? (
-                    stepLabel(step.step_id)
-                  ) : (
-                    <>
-                      <code>{step.step_id}</code>
-                      {what?.uses && (
-                        <span className="muted small">
-                          {' '}
-                          {what.type} {what.uses}
-                          {version ? ` v${version}` : ''}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </span>
-                <span className={`run-step-status status-${step.status}`}>{STEP_STATUS[step.status]}</span>
-                <span className="muted small">
-                  {[summary, model, stepTokens(run, step) > 0 && `${number(stepTokens(run, step))} tokens`, took,
-                    step.reused_from !== null && `reused from run #${step.reused_from}`]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-                {step.error && <span className="warning">{step.error}</span>}
-                {!coverage && step.output !== null && step.output !== undefined && (
-                  <details className="run-step-output">
-                    <summary className="small">Show output</summary>
-                    <OutputView value={step.output} />
-                  </details>
-                )}
-              </li>
-            )
-          })}
-        </ol>
-      )}
-      {(fixes.droppedQuotes.length > 0 || fixes.techniqueChanges.length > 0) && (
-        <>
-          {fixes.droppedQuotes.length > 0 && (
-            <>
-              <h4>Dropped: quote not found in the article</h4>
-              <ul className="small">
-                {fixes.droppedQuotes.map((item, index) => (
-                  <li key={index}>
-                    {item.summary} <span className="muted">“{item.quote}”</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {fixes.techniqueChanges.length > 0 && (
-            <>
-              <h4>Technique ids corrected</h4>
-              <ul className="small">
-                {fixes.techniqueChanges.map((change) => (
-                  <li key={change}>{change}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </>
-      )}
-      <p className="muted small">
-        {[
-          fixes.attackVersion && `ATT&CK ${fixes.attackVersion}`,
-          ...Object.entries(run.skill_versions).map(([slug, version]) => `${slug} v${version}`),
-          `started by ${run.started_by}`,
-        ]
-          .filter(Boolean)
-          .join(' · ')}
-      </p>
-    </>
-  )
-  if (open) {
-    return (
-      <section className="panel run-details" aria-labelledby="run-steps-heading">
-        <h2 id="run-steps-heading">Steps</h2>
-        {list}
-      </section>
-    )
-  }
-  return (
-    <details className="panel run-details">
-      <summary>Run details</summary>
-      {list}
-    </details>
-  )
-}
-

@@ -294,18 +294,6 @@ export function stepSummary(step: WorkflowStep): string | null {
   }
 }
 
-/** Tokens a step used; a for_each's are its items' sub-steps. */
-export function stepTokens(run: WorkflowRun, step: WorkflowStep): number {
-  if (!(step.step_id in LOOP_STEPS) || step.item_key !== '') return step.tokens_used
-  return loopSteps(run, step.step_id).reduce((sum, sub) => sum + sub.tokens_used, step.tokens_used)
-}
-
-/** The model a step used; a for_each's is the one its items' skill steps used. */
-export function stepModel(run: WorkflowRun, step: WorkflowStep): string | null {
-  if (!(step.step_id in LOOP_STEPS) || step.item_key !== '') return step.model
-  return loopSteps(run, step.step_id).find((sub) => sub.model)?.model ?? null
-}
-
 export function duration(from: string | null, to: string | null): string | null {
   if (!from || !to) return null
   const seconds = Math.max(0, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 1000))

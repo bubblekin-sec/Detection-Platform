@@ -20,6 +20,7 @@ from workflow_engine import (
 )
 from workflow_engine.assistant_tools import ToolInfo
 from workflow_engine.generate import json_schema
+from workflow_engine.step_inputs import step_input
 from workflow_engine.store import (
     FINISHED, Definition, DefinitionVersion, NotRerunnable, Run, SkillMissing, definition_version, definition_versions,
     StillUsed, TriggerFire, archive_definition, archived_slug, is_archived, latest_definitions, latest_skill,
@@ -112,6 +113,28 @@ class StepOut(BaseModel):
     trace: dict[str, Any] | None = None  # an agent step's turns and tool calls
     started_at: datetime
     finished_at: datetime | None
+
+
+class StepDecisionOut(BaseModel):
+    """A step's `when`, as this run decided it."""
+
+    reference: str
+    compared: Any  # what the reference resolved to
+    held: bool
+
+
+class StepInputOut(BaseModel):
+    """What a step was given, as wired: each input after its reference was resolved, before the tool or skill
+    checked it or applied a default. It can hold fetched text (an article's, say), like an output: untrusted."""
+
+    step_id: str
+    item_key: str
+    type: str
+    input: dict[str, Any] | None  # a for_each's is {"items": ...}; null for a step its `when` skipped, or with `error`
+    in_loop: bool  # a for_each sub-step, given `item`
+    item: Any
+    when: StepDecisionOut | None
+    error: str | None  # a reference that can't be resolved
 
 
 class WorkflowRunSummary(BaseModel):
@@ -601,6 +624,27 @@ def get_run(run_id: int, session: SessionDep) -> WorkflowRunOut:
     if run is None:
         raise _not_found(f"Workflow run {run_id}")
     return _run_out(session, run)
+
+
+@router.get("/api/workflow-runs/{run_id}/steps/{step_id}/input",
+            responses={409: {"description": "The run's workflow version no longer reads as a workflow."}})
+def get_step_input(run_id: int, step_id: str, session: SessionDep, item_key: str = "") -> StepInputOut:
+    """What one step of a run was given, and what its `when` compared: worked out again from the run's pinned
+    version, its input and the stored outputs of the steps before it (`workflow_engine.step_inputs`); nothing about
+    it is stored. `item_key` names the item for a step inside a for_each. Apart from the run route because an input
+    repeats earlier outputs (an article's text, say), and that route is polled."""
+    run = session.get(Run, run_id)
+    if run is None:
+        raise _not_found(f"Workflow run {run_id}")
+    definition = _parsed(WorkflowDefinition, session.get(DefinitionVersion, run.workflow_version_id))
+    if definition is None:
+        raise HTTPException(status_code=409, detail={"errors": [
+            f"Workflow run {run_id}'s version no longer reads as a workflow, so its steps' inputs can't be worked out."]})
+    try:
+        given = step_input(definition, run.input, step_results(session, run_id), step_id, item_key)
+    except LookupError as missing:
+        raise HTTPException(status_code=404, detail={"errors": [f"{str(missing)[0].upper()}{str(missing)[1:]}."]}) from None
+    return StepInputOut.model_validate(given, from_attributes=True)
 
 
 @router.post("/api/workflow-runs/{run_id}/rerun", status_code=202,

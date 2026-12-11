@@ -14,7 +14,7 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
 - **Run page** (`ui/src/workflows/CoverageRunPage.tsx`): a workflow run at `/workflow-runs/:id`. A back link to the
   Runs list when opened from it (with its filters), otherwise to its subject, a meta line (workflow version, run, status in words, duration, tokens of budget, "Re-run of #N"), worker
   banners shared with detection runs (`WorkerBanners`), one outcome banner with the next action (Retry failed steps,
-  Resume), then the result. The steps list is expanded while there is no result, and folded into "Run details"
+  Resume), then the result. The steps list (`RunSteps.tsx`) opens expanded while there is no result, and folded
   after.
 - **Gap-first grouped list** (`.verdict-group`, `.behaviour-row`): items grouped by verdict, gaps first (Not covered,
   Partly covered, Not assessed, Covered), with counts in the group headings and in a tally whose counts link to the
@@ -49,7 +49,12 @@ Patterns adopted for more than one screen. Tokens and components live in `ui/src
   clipped past 2,000 characters); short-string lists and ATT&CK ids are chips; arrays of flat objects are tables
   with copyable rows; an empty list says "None". Everything is a text node: article and model text never becomes
   HTML or a link. A Formatted/JSON toggle (JSON wraps, `.code-block-wrap`); the result is only ever the workflow's
-  last step, never an earlier step's output.
+  last step, or, when its `when` skipped that one, the last step that ran (the caption names the skipped step).
+- **Step row** (`ui/src/workflows/RunSteps.tsx`, `.run-steps`): name and what it ran, status in words, facts; then, as
+  closed `<details>` in this order, Show input, Show tool calls (N), Show items (N), Show output. Content is rendered and
+  fetched only while open. A skipped step has no input and says why in a sentence instead, fetched with its row.
+  The panel is one `<details>` headed Steps: open at first while there is no result, then as the person leaves it. A loop's items are one line
+  each (number, the item compactly, status) and open to the same rows.
 - **Switched side column** (`ui/src/workflows/WorkflowCanvas.tsx`, `.side-switch`): beside the canvas, one column with
   pressed-button choices (Details, Assistant) rather than a third column; a hidden choice says what it is doing ("Assistant
   · replying"). Choosing an insertion slot goes back to Details.

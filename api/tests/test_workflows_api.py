@@ -69,6 +69,39 @@ def test_a_missing_article_fails_the_run_with_the_tools_message(db_client, db_se
     assert (run["status"], run["error"]) == ("failed", "Step 'first' failed: Article 999 not found.")
 
 
+def test_a_steps_input_and_what_its_condition_compared_are_served_from_what_the_run_stored(
+        db_client, db_session, article, monkeypatch, test_settings):
+    first, again = TWO_STEPS["steps"]
+    document = {**TWO_STEPS, "steps": [
+        first, {**again, "when": {"value": "$steps.first.output.title", "in": ["Another article"]}}]}
+    db_client.put("/api/workflows/article-twice", json=document)
+    run_id = db_client.post("/api/workflows/article-twice/runs", json={"input": {"article_id": article.id}}).json()["id"]
+    url = f"/api/workflow-runs/{run_id}/steps"
+    queued = db_client.get(f"{url}/first/input")
+
+    run_worker_once(monkeypatch, test_settings)
+
+    assert db_client.get(f"{url}/first/input").json() == {
+        "step_id": "first", "item_key": "", "type": "tool", "input": {"article_id": article.id}, "in_loop": False,
+        "item": None, "when": None, "error": None}
+    skipped = db_client.get(f"{url}/again/input").json()
+    assert (skipped["input"], skipped["when"]) == (None, {
+        "reference": "$steps.first.output.title", "compared": "Synthetic intrusion", "held": False})
+    for response, message in [
+        (queued, "'first' did not start in this run."),
+        (db_client.get(f"{url}/nope/input"), "This run's workflow version has no step 'nope'."),
+        (db_client.get(f"{url}/first/input", params={"item_key": "0"}),
+         "'first' is not inside a for_each, so it has no item 0."),
+        (db_client.get("/api/workflow-runs/999999/steps/first/input"), "Workflow run 999999 not found."),
+    ]:
+        assert (response.status_code, response.json()["detail"]["errors"]) == (404, [message])
+
+    db_session.execute(update(DefinitionVersion).values(document={"name": "Article twice", "steps": "not a list"}))
+    db_session.commit()
+    unreadable = db_client.get(f"{url}/first/input")
+    assert unreadable.status_code == 409 and "no longer reads as a workflow" in unreadable.json()["detail"]["errors"][0]
+
+
 def test_an_invalid_document_is_rejected_per_field_and_nothing_is_saved(db_client, db_session):
     document = {**TWO_STEPS, "steps": [{"id": "first", "type": "tool", "tool": "get_article", "input": {"article_id": "$input.nope"}}]}
 

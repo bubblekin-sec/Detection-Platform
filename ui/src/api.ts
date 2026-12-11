@@ -319,6 +319,19 @@ export interface WorkflowStep {
   trace: AgentTrace | null // an agent step's turns and tool calls (api/workflow_engine/agent.py)
 }
 
+/** What a step was given, worked out again from what the run stored (`GET .../steps/{step_id}/input`). It can hold
+ * fetched text, like an output: render as text. */
+export interface WorkflowStepInput {
+  step_id: string
+  item_key: string
+  type: string
+  input: Record<string, unknown> | null // as wired; a for_each's is {items}; null when its `when` skipped it, or with `error`
+  in_loop: boolean
+  item: unknown // the for_each item, when `in_loop`
+  when: { reference: string; compared: unknown; held: boolean } | null
+  error: string | null // a reference that could not be resolved
+}
+
 export type AgentStop = 'answered' | 'turn_limit' | 'token_limit' | 'budget' | 'cancelled' | 'failed'
 export type AgentCallStatus = 'ok' | 'error' | 'invalid_input' | 'refused' | 'too_large'
 
@@ -435,6 +448,12 @@ export const searchWorkflowRuns = (filters: RunFilters) => {
   return request<WorkflowRunSummary[]>('GET', `/api/workflow-runs?${query}`)
 }
 export const getWorkflowRun = (id: number) => request<WorkflowRun>('GET', `/api/workflow-runs/${id}`)
+/** One step's input and what its `when` compared; `itemKey` names the item for a step inside a for_each. */
+export const getWorkflowStepInput = (runId: number, stepId: string, itemKey = '') =>
+  request<WorkflowStepInput>(
+    'GET',
+    `/api/workflow-runs/${runId}/steps/${encodeURIComponent(stepId)}/input${itemKey === '' ? '' : `?item_key=${encodeURIComponent(itemKey)}`}`,
+  )
 /** Queue a run of the latest version, or of `version`. 422: input errors ("input.<name>: ..."); 409: the version no
  * longer fits the current skills or tools (a summary, then field-path errors). */
 export const startWorkflowRun = (workflow: string, input: Record<string, unknown>, version?: number) =>

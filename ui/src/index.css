@@ -1702,14 +1702,14 @@ mark.hl-negative { box-shadow: inset 0 -2px 0 var(--danger); }
   padding: 0;
 }
 
-.run-steps li {
+.run-steps > li {
   display: grid;
   grid-template-columns: 160px 130px minmax(0, 1fr);
   gap: 2px 12px;
   padding: 6px 0;
 }
 
-.run-steps li + li {
+.run-steps > li + li {
   border-top: 1px solid var(--border);
 }
 
@@ -1747,10 +1747,10 @@ mark.hl-negative { box-shadow: inset 0 -2px 0 var(--danger); }
   .coverage-header {
     flex-direction: column;
   }
-  .run-steps li {
+  .run-steps > li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .run-steps li > .muted,
+  .run-steps > li > .muted,
   .run-steps .warning {
     grid-column: 1 / -1;
   }
@@ -2656,7 +2656,65 @@ button.add-step-entry:hover {
 
 .run-step-output {
   grid-column: 1 / -1;
-  margin: 4px 0 8px;
+  margin: 2px 0;
+}
+
+.run-step-output > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--accent);
+}
+
+/* What a disclosure opens sits indented under its step, and long unbroken values (a token, a hash) wrap. */
+.run-step-output > :not(summary) {
+  margin: 4px 0 12px 5px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.run-step-why {
+  grid-column: 2 / -1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A for_each's items: one line each, opening to that item's steps. */
+.run-items {
+  list-style: none;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--border);
+}
+
+.run-items summary {
+  overflow-wrap: anywhere;
+}
+
+.run-items > li {
+  padding: 4px 0;
+}
+
+.agent-calls summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--accent);
+}
+
+.agent-calls .call-part {
+  margin: 8px 0 2px;
+  font-weight: 600;
+}
+
+/* The steps panel's heading is its summary: one element whether it opens expanded or folded. */
+.run-details > summary > h2 {
+  display: inline;
+  font-size: 1rem;
+}
+
+@media (max-width: 1000px) {
+  .run-step-why {
+    grid-column: 1 / -1;
+  }
 }
 
 .run-subject-cell {

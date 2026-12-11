@@ -75,6 +75,7 @@ fails if any other import appears, including one from the host application.
 | `triggers.py` | `queue_checked_run` (every new run; re-runs keep their run's pinned versions), `fire_trigger`, `fire_due_schedules`, `triggered_workflows`, `run_trigger`, `recent_fires` |
 | `export.py` | `export_definitions`: the library's latest versions as JSON files with a manifest, for git |
 | `importing.py` | `plan_import`, `apply_import`: load such a folder into a library, previewed first |
+| `step_inputs.py` | `step_input`: what a step of a run was given and what its `when` compared, worked out again from what the run stored; the two resolution functions the runner shares with it |
 | `runner.py` | `claim_and_run_next`, the only function a host needs to execute runs; the skill prompt framing |
 | `generate.py` | Writes `schema/workflow-v1.schema.json` and `sql/*.sql`; a test fails if they are stale |
 | `tests/` | The engine's own tests, on PostgreSQL and SQL Server |
@@ -168,6 +169,14 @@ fails if any other import appears, including one from the host application.
      immediate for a queued run, and for a running one whose runner is gone (when you pass a liveness check, step 9).
      Otherwise it sets `cancel_requested` and the run stops before its next step; a request during the last step is
      too late and the run ends `succeeded`.
+   - `GET /api/workflow-runs/{id}/steps/{step_id}/input?item_key=`: `step_inputs.step_input(definition, run.input,
+     store.step_results(session, run_id), step_id, item_key)`, with `definition` parsed from the run's pinned version
+     (`run.workflow_version_id`). Inputs are not stored: this resolves the step's references again through the functions
+     the runner uses, so it holds for finished, running, skipped and reused steps. The input is as wired, before a tool
+     applies its defaults; it is null for a step its `when` skipped, with the value compared in `when`. A for_each's is
+     `{"items": …}` as resolved, null when the list came from a skipped step (it then ran no items). `LookupError`
+     (no such step, or it did not start, or the item is missing) is a 404 with its message. Keep it apart from the
+     polled run route: an input repeats earlier outputs, and can hold fetched text, so render it as text.
    - `POST /api/workflow-runs/{id}/rerun`: `store.queue_rerun` (202). It raises `LookupError` for an unknown run and
      `NotRerunnable` (a 409, with a message for people) unless the run is `failed`, `cancelled` or
      `partially_succeeded` and has not been re-run already. See "Run and step statuses".

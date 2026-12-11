@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 // A copy of the seeded definition (api/app/workflows/seed/), so the UI tests stay inside the UI project.
 import seed from './fixtures/article-coverage.workflow.json?raw'
-import { conditionText, describePath, parseReference, splitError, type WorkflowDoc } from './definitions'
+import { conditionText, describePath, parseReference, skippedText, splitError, type WorkflowDoc } from './definitions'
 import { graphOf, INPUT_NODE, nearestSlot } from './graph'
 import { lineColumn, locate, scanJson } from './jsonLocate'
 
@@ -24,6 +24,20 @@ describe('references and conditions', () => {
     expect(conditionText({ value: '$item.verdict', not_in: ['covered', 'not_assessed'] })).toBe(
       'Only when item.verdict is none of covered, not_assessed',
     )
+  })
+
+  it('says why a run skipped a step, keeping apart values that differ only by type', () => {
+    const needed = '$steps.existing.output.needed'
+    expect(skippedText({ reference: needed, compared: false }, { value: needed, in: [true] })).toBe(
+      'Skipped: existing.output.needed was false; it runs only when it is true.',
+    )
+    expect(skippedText({ reference: needed, compared: 'true' }, { value: needed, in: [true] })).toBe(
+      'Skipped: existing.output.needed was "true"; it runs only when it is true.',
+    )
+    expect(skippedText({ reference: '$item.vip', compared: null }, { value: '$item.vip', not_in: [null, 'x'] })).toBe(
+      'Skipped: item.vip was not given; it runs only when it is none of null, x.',
+    )
+    expect(skippedText({ reference: '$item.text', compared: 'a'.repeat(900) }, undefined)).toHaveLength(225) // 200 characters of the value, then …
   })
 
   it('names error paths by step id', () => {

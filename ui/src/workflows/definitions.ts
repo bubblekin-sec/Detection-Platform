@@ -164,22 +164,46 @@ export function stepReferences(step: StepDoc): { field: string; reference: Refer
   return found
 }
 
+/** A value in a sentence. A string that would read as another type ("true", "5", "") keeps its quotes: the engine
+ * compares by JSON type. */
 function literalText(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value)
+  if (typeof value !== 'string') return JSON.stringify(value)
+  return /^(|true|false|null|-?\d+(\.\d+)?)$/.test(value) ? `"${value}"` : value
+}
+
+function subjectText(value: string): string {
+  const reference = parseReference(value)
+  return reference ? referenceText(reference) : value
+}
+
+/** "is low", "is one of low, medium", "is not low". */
+function predicateText(when: ConditionDoc): string {
+  const negated = when.in === undefined
+  const values = (negated ? when.not_in : when.in) ?? []
+  const listed = values.map(literalText)
+  return listed.length === 1
+    ? `${negated ? 'is not' : 'is'} ${listed[0]}`
+    : `${negated ? 'is none of' : 'is one of'} ${listed.join(', ')}`
 }
 
 /** A `when` condition in words: "Only when existing.output.needed is true". */
 export function conditionText(when: ConditionDoc): string {
-  const reference = parseReference(when.value)
-  const subject = reference ? referenceText(reference) : when.value
-  const negated = when.in === undefined
-  const values = (negated ? when.not_in : when.in) ?? []
-  const listed = values.map(literalText)
-  const predicate =
-    listed.length === 1
-      ? `${negated ? 'is not' : 'is'} ${listed[0]}`
-      : `${negated ? 'is none of' : 'is one of'} ${listed.join(', ')}`
-  return `Only when ${subject} ${predicate}`
+  return `Only when ${subjectText(when.value)} ${predicateText(when)}`
+}
+
+const COMPARED = 200 // characters of a compared value shown in a sentence
+
+/** What a run's condition compared: "existing.output.needed was false". The value can be fetched text. */
+export function comparedText(decision: { reference: string; compared: unknown }): string {
+  const { compared } = decision
+  const text = compared === null || compared === undefined ? 'not given' : literalText(compared)
+  return `${subjectText(decision.reference)} was ${text.length > COMPARED ? `${text.slice(0, COMPARED)}…` : text}`
+}
+
+/** Why a run skipped a step: "Skipped: existing.output.needed was false; it runs only when it is true." `when` is the
+ * step's condition, when the definition is at hand. */
+export function skippedText(decision: { reference: string; compared: unknown }, when: ConditionDoc | undefined): string {
+  return `Skipped: ${comparedText(decision)}${when ? `; it runs only when it ${predicateText(when)}` : ''}.`
 }
 
 /** The trigger in one sentence, for the definition page and the canvas. */
@@ -205,6 +229,22 @@ export function queuedBy(trigger: { type: string; key: string } | null | undefin
   if (!trigger) return null
   const { text, articleId } = firedFor(trigger)
   return { text: `Queued by ${text}`, articleId }
+}
+
+/**
+ * A stored version's top-level steps, read defensively: a version can stop reading as a workflow (the run route answers
+ * 409 then), so only objects with a string id are kept, and a for_each's `steps` only when they are such a list.
+ */
+export function storedSteps(document: unknown): StepDoc[] {
+  const read = (value: unknown): StepDoc[] =>
+    Array.isArray(value)
+      ? value.flatMap((step) =>
+          typeof step === 'object' && step !== null && typeof (step as StepDoc).id === 'string'
+            ? [{ ...(step as StepDoc), steps: read((step as StepDoc).steps) }]
+            : [],
+        )
+      : []
+  return typeof document === 'object' && document !== null ? read((document as WorkflowDoc).steps) : []
 }
 
 /** Every step in document order, each for_each followed by its sub-steps. */

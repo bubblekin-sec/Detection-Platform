@@ -24,6 +24,7 @@ from workflow_engine.definitions import AgentStep, ForEachStep, SkillDefinition,
 from workflow_engine.ports import ModelClient, ModelError
 from workflow_engine.quotes import escape_markup
 from workflow_engine.registry import ToolContext, ToolError, ToolRegistry
+from workflow_engine.step_inputs import NO_ITEM, resolver, wired_input
 from workflow_engine.store import (
     CANCELLED, FAILED, PARTIALLY_SUCCEEDED, RUNNING, SKIPPED, SUCCEEDED, DefinitionVersion, Run, RunnerAlive,
     StepResult, claim_next_run, close_open_steps, fail_orphaned_runs, fail_stalled_runs, step_results,
@@ -231,7 +232,7 @@ def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -
                 output, executed, failed_items = _run_for_each(context, step, position, outputs, changed)
                 partial = partial or failed_items > 0
             else:
-                ok, output, executed, _ = _run_call(context, step, position, "", outputs, _NO_ITEM, changed)
+                ok, output, executed, _ = _run_call(context, step, position, "", outputs, NO_ITEM, changed)
                 if not ok:
                     raise _Stop(FAILED, f"Step '{step.id}' failed: {output}")
             changed = changed or executed
@@ -240,9 +241,6 @@ def _execute(owner: _Owner, registry: ToolRegistry, model: ModelClient | None) -
         owner.finish(stop.status, stop.error)
         return
     owner.finish(PARTIALLY_SUCCEEDED if partial else SUCCEEDED)
-
-
-_NO_ITEM = object()
 
 
 def _run_call(
@@ -260,8 +258,7 @@ def _run_call(
     allowance = owner.before_step(step.id)
     if isinstance(allowance, tuple):
         raise _Stop(*allowance)
-    resolve = (lambda value: references.resolve(value, context.run_input, outputs)) if item is _NO_ITEM else (
-        lambda value: references.resolve(value, context.run_input, outputs, item))
+    resolve = resolver(context.run_input, outputs, item)
     if step.when is not None and not step.when.holds(resolve(step.when.value)):
         owner.skip_step(step.id, item_key, position)
         return True, None, True, None
@@ -269,7 +266,7 @@ def _run_call(
     tool_context = ToolContext(run_id=owner.run_id, step_id=step.id)
     trace: dict[str, Any] | None = {} if step.type == "agent" else None
     try:
-        given = {field: resolve(value) for field, value in step.input.items()}
+        given = wired_input(step, resolve)
         if step.type == "tool":
             output = _run_tool(context.registry, step.tool, given, tool_context)
         elif step.type == "skill":

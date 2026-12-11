@@ -251,6 +251,12 @@ objects in lists, not only its outer type (`_misfits` in `validation.py`). The f
 whose nested fields never fitted is now refused when it is saved again or a run of it is queued; triggered runs are
 skipped with the reason.
 
+Step inputs (2026-12-11): `workflow_engine/step_inputs.py` adds `step_input`, which works out what a step of a run was
+given and what its `when` compared from the run's pinned version, its input and the stored outputs. No table, format or
+runner behaviour changed. The host route is `GET /api/workflow-runs/{id}/steps/{step_id}/input?item_key=` (PORTING.md
+step 7), read by the run page's steps (`ui/src/workflows/RunSteps.tsx`). It returns earlier steps' outputs, an article's
+text or a hunting query's rows among them, so it needs the same access rule as the run route.
+
 ### What to copy and what to rewrite
 
 | Path | Action |
