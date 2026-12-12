@@ -552,9 +552,9 @@ page with a note; the run and the Runs list say who decided.
 
 **Built 2026-12-11.**
 
-- `review_requests` and `review_request_runs` (migration 0026). The request is keyed on the re-run chain's first run,
-  the step and `subject`; every run that asked is linked, and a re-run is linked to its source's requests when it is
-  queued (the runner copies a succeeded step without calling its tool), so a run and its re-run both show them.
+- `review_requests` and `review_request_runs` (0026, revised in 0027). The request is keyed on the re-run chain's
+  first run, step, subject and decision snapshot. Changed title, question or evidence needs a fresh decision.
+  A re-run links a request when the step files it or the host records a copied step. Skipped steps inherit nothing.
   `evidence` is one reference (references resolve only as a whole input value, never inside an object), at most
   1,000,000 characters; a NUL or half a surrogate fails the step with the path, and the note loses control characters.
 - A run's `decision` summary is `waiting` while any request waits, else its latest decision; the Decision filter uses

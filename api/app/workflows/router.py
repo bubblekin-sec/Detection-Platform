@@ -15,7 +15,7 @@ from app.models import Article
 from app.workflows.assistant_cap import ASSISTANT_WORKFLOW, check_assistant_cap
 from app.hunting.saved import latest_hunting_queries
 from app.workflows.tool_kinds import ASSISTANT_TOOL_NAMES, Access, Kind, tool_access
-from app.workflows.reviews import DecisionSummary, carry_requests, runs_with_decision, summaries
+from app.workflows.reviews import DecisionSummary, runs_with_decision, summaries
 from app.workflows.saved_queries import latest_queries
 from workflow_engine import (
     Invalid, SkillDefinition, VersionConflict, WorkflowDefinition, validate_skill, validate_workflow,
@@ -704,7 +704,6 @@ def rerun(run_id: int, request: Request, session: SessionDep) -> WorkflowRunOut:
         run = queue_rerun(session, run_id, started_by=LOCAL_IDENTITY, token_budget=budget, now=datetime.now(UTC))
     except NotRerunnable as refused:
         raise HTTPException(status_code=409, detail={"errors": [f"{str(refused)[0].upper()}{str(refused)[1:]}."]}) from None
-    carry_requests(session, run_id, run.id)  # a copied request_review step asks nothing; its requests carry over
     return _run_out(session, run)
 
 

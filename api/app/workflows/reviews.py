@@ -5,19 +5,17 @@ the evidence wired from earlier steps. It files a `ReviewRequest` and the run fi
 the run waits for the answer (agentic workbench Q1; WB 17 stands). A person approves or rejects it once, with a note,
 on the run page; the request records who and when. A run that pauses until a decision is a later engine change.
 
-One request per re-run chain, step and subject: the key is the chain's first run (`origin_run`, as drafted rules use),
-so a re-run that reaches the step again finds the request it filed, decided or not, and records that it asked
-(`ReviewRequestRun`). A re-run is also linked, when it is queued, to every request its source run was (`carry_requests`):
-the runner copies a succeeded step into a re-run without calling its tool, so a copied `request_review` never asks.
-Inside a for_each, each item needs its own `subject`, or every item finds the first one's.
+A decision covers one title, question and evidence snapshot per chain, step and subject.
+A copied step links its original request in the same transaction that records the copy.
 """
 
+import hashlib
 import json
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import Connection, event, func, literal, select, update
 from sqlalchemy.sql import Select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -26,6 +24,7 @@ from app.models import ReviewRequest, ReviewRequestRun
 from app.text import lone_surrogates, without_invisible
 from app.workflows.drafts import origin_run
 from workflow_engine import ToolContext, ToolError, ToolRegistry
+from workflow_engine.store import StepResult
 
 MAX_TITLE = 200
 MAX_QUESTION = 2000
@@ -47,7 +46,7 @@ class ReviewRequestInput(BaseModel):
                                                     "of it ($steps.<id>.output...). Shown as untrusted data.")
     subject: str = Field(default="", max_length=MAX_SUBJECT,
                          description="What this request is about, when one step asks about several (each item of a "
-                                     "for_each). Requests are one per run chain, step and subject.")
+                                     "for_each). Changed wording or evidence requires a new decision.")
 
 
 class ReviewRequestOutput(BaseModel):
@@ -91,16 +90,19 @@ def file_request(session: Session, run_id: int, step_id: str, given: ReviewReque
                         "a smaller part of the earlier output.")
     origin = origin_run(session, run_id)
     subject = without_invisible(given.subject)
+    snapshot = json.dumps([title, question, given.evidence], sort_keys=True, separators=(",", ":"), default=str)
+    material_hash = hashlib.sha256(snapshot.encode()).hexdigest()
     inserted = session.execute(
         insert(ReviewRequest)
         .values(run_id=run_id, origin_run_id=origin, step_id=step_id, subject=subject,
-                title=title, question=question,
+                title=title, question=question, material_hash=material_hash,
                 evidence=given.evidence, status="waiting")
-        .on_conflict_do_nothing(constraint="uq_review_requests_origin_step_subject")
+        .on_conflict_do_nothing(constraint="uq_review_requests_material")
         .returning(ReviewRequest.id)
     ).scalar_one_or_none()
     request = session.scalars(select(ReviewRequest).where(
         ReviewRequest.origin_run_id == origin, ReviewRequest.step_id == step_id, ReviewRequest.subject == subject,
+        ReviewRequest.material_hash == material_hash,
     )).one()
     session.execute(insert(ReviewRequestRun).values(review_request_id=request.id, run_id=run_id).on_conflict_do_nothing())
     session.commit()
@@ -172,13 +174,25 @@ def runs_with_decision(status: str) -> Select:
     return select(latest.c.run_id).where(latest.c.status == status, latest.c.run_id.not_in(waiting))
 
 
-def carry_requests(session: Session, source_run_id: int, rerun_id: int) -> None:
-    """Link a re-run, as it is queued, to the requests its source run was linked to. Committed."""
-    linked = select(ReviewRequestRun.review_request_id).where(ReviewRequestRun.run_id == source_run_id)
-    for request_id in session.scalars(linked).all():
-        session.execute(insert(ReviewRequestRun).values(review_request_id=request_id, run_id=rerun_id)
-                        .on_conflict_do_nothing())
-    session.commit()
+def _after_flush(session: Session, flush_context) -> None:
+    for row in session.new:
+        if isinstance(row, StepResult) and row.reused_from is not None:
+            _link_copied_review(session.connection(), row)
+
+
+def _link_copied_review(connection: Connection, step: StepResult) -> None:
+    """Copied results bypass the tool. Only link a request belonging to this source run and step."""
+    if not isinstance(step.output, dict):
+        return
+    request_id = step.output.get("review_id")
+    if type(request_id) is not int or not 0 < request_id <= 2_147_483_647:
+        return
+    source = (select(ReviewRequest.id, literal(step.run_id))
+              .join(ReviewRequestRun, ReviewRequestRun.review_request_id == ReviewRequest.id)
+              .where(ReviewRequestRun.run_id == step.reused_from, ReviewRequest.id == request_id,
+                     ReviewRequest.step_id == step.step_id))
+    connection.execute(insert(ReviewRequestRun).from_select(["review_request_id", "run_id"], source)
+                       .on_conflict_do_nothing())
 
 
 def nul_characters(value: Any, path: str) -> list[str]:
@@ -203,12 +217,16 @@ def waiting_count(session: Session) -> int:
 
 
 def register_review_tools(registry: ToolRegistry, session_factory: sessionmaker[Session]) -> None:
+    # Only this host's sessions own review tables. Engine-only sessions must never query them.
+    if not event.contains(session_factory, "after_flush", _after_flush):
+        event.listen(session_factory, "after_flush", _after_flush)
+
     @registry.tool(
         name="request_review",
         description="Ask a person to decide: files a review request with a title, the question and the evidence "
                     "(wired from earlier steps), which a person approves or rejects with a note on the run page. The "
                     "run finishes; nothing in it waits for the answer, so make this the workflow's last step. A re-run "
-                    "that reaches it again finds the request already filed. Calls no model.",
+                    "reuses a request only for identical title, question, subject and evidence. Calls no model.",
         input_model=ReviewRequestInput, output_model=ReviewRequestOutput,
     )
     def request_review(given: ReviewRequestInput, context: ToolContext) -> ReviewRequestOutput:

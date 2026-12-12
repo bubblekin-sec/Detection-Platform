@@ -346,12 +346,12 @@ REVIEW_REQUEST_STATUSES = ("waiting", "approved", "rejected")
 class ReviewRequest(Base):
     """A decision a workflow asks a person for (app/workflows/reviews.py): filed by a `request_review` step, the last
     of its run, which finishes; the request waits until someone approves or rejects it, once. One per re-run chain,
-    step and subject: a re-run that reaches the step finds the request already filed. Host-side, not a `wf_` table."""
+    step, subject and decision material. Host-side, not a `wf_` table."""
 
     __tablename__ = "review_requests"
     __table_args__ = (
         CheckConstraint(f"status IN {REVIEW_REQUEST_STATUSES}", name="ck_review_requests_status"),
-        UniqueConstraint("origin_run_id", "step_id", "subject", name="uq_review_requests_origin_step_subject"),
+        UniqueConstraint("origin_run_id", "step_id", "subject", "material_hash", name="uq_review_requests_material"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -362,6 +362,7 @@ class ReviewRequest(Base):
     subject: Mapped[str] = mapped_column(String(200), default="")  # what is decided, when one step asks about several
     title: Mapped[str] = mapped_column(String(200))
     question: Mapped[str] = mapped_column(Text)
+    material_hash: Mapped[str] = mapped_column(String(64))
     # Wired from earlier steps: tenant rows, a model's findings. Untrusted; shown as data.
     evidence: Mapped[Any] = mapped_column(JSONType, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="waiting", index=True)

@@ -1,16 +1,19 @@
 """A person's decision as part of a workflow: the `request_review` tool, its requests and their routes
 (app/workflows/reviews.py, review_router.py)."""
 
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.models import ReviewRequest, ReviewRequestRun
+from app.models import Article, ReviewRequest, ReviewRequestRun
 from app.workflows import build_registry
 from tests.helpers import coverage_run
 from tests.test_workflow_skills_api import AGENT
 from tests.test_workflows_api import article, run_worker_once  # noqa: F401 (the fixture)
 from workflow_engine import ToolContext, ToolError
+from workflow_engine.store import StepResult
 
 ASKS = {
     "name": "Asks a person",
@@ -82,6 +85,7 @@ def test_a_re_run_shows_every_request_of_the_run_it_re_runs_even_those_it_copied
     assert db_client.get(f"/api/workflow-runs/{first['id']}").json()["decision"]["waiting"] == 2
 
     rerun = db_client.post(f"/api/workflow-runs/{first['id']}/rerun").json()
+    assert rerun["decision"] is None
     run_worker_once(monkeypatch, test_settings)
 
     again = db_client.get(f"/api/workflow-runs/{rerun['id']}").json()
@@ -91,6 +95,56 @@ def test_a_re_run_shows_every_request_of_the_run_it_re_runs_even_those_it_copied
     assert [request["subject"] for request in asked] == ["WS-1", "WS-3"]
     waiting = [run["id"] for run in db_client.get("/api/workflow-runs", params={"decision": "waiting"}).json()]
     assert waiting == [rerun["id"], first["id"]]
+
+
+def test_an_unrelated_engine_session_does_not_link_host_reviews(tool, db_session, article):
+    source = coverage_run(db_session, article.id)
+    request = tool({"title": "Review", "question": "Escalate?"}, run=source)
+    retry = coverage_run(db_session, article.id, rerun_of=source)
+    with sessionmaker(db_session.get_bind())() as independent:
+        independent.add(StepResult(run_id=retry, step_id="ask", position=1, status="succeeded",
+                                   output={"review_id": request.review_id}, reused_from=source,
+                                   started_at=datetime.now(UTC), tokens_used=0))
+        independent.flush()
+        assert independent.scalar(select(ReviewRequestRun).where(ReviewRequestRun.run_id == retry)) is None
+
+
+@pytest.mark.parametrize("only_on_failure", [False, True])
+def test_recovered_item_refreshes_or_skips_review(only_on_failure, db_client, db_session, article,
+                                                 monkeypatch, test_settings):
+    ask = {"id": "ask", "type": "tool", "tool": "request_review",
+           "input": {"title": "Findings", "question": "Escalate?", "evidence": "$steps.collect.output"}}
+    if only_on_failure:
+        ask["when"] = {"value": "$steps.collect.output.failed", "in": [1]}
+    workflow = {
+        "name": "Collect articles", "inputs": [{"name": "ids", "type": "array"}],
+        "limits": {"token_budget": 1000},
+        "steps": [{"id": "collect", "type": "for_each", "items": "$input.ids", "steps": [
+            {"id": "read", "type": "tool", "tool": "get_article", "input": {"article_id": "$item"}},
+        ]}, ask],
+    }
+    assert db_client.put("/api/workflows/collect-articles", json=workflow).status_code == 201
+    missing = article.id + 1
+    first = db_client.post("/api/workflows/collect-articles/runs", json={"input": {"ids": [article.id, missing]}}).json()
+    run_worker_once(monkeypatch, test_settings)
+    (request,) = db_client.get("/api/review-requests", params={"run_id": first["id"]}).json()
+    assert request["evidence"]["failed"] == 1
+    assert db_client.post(f"/api/review-requests/{request['id']}/decision", json={"decision": "approved"}).is_success
+    db_session.add(Article(id=missing, source_id=article.source_id, url="https://s.example.com/b",
+                           title="Recovered", content_text="Evidence", content_hash="1" * 64, word_count=1))
+    db_session.commit()
+    second = db_client.post(f"/api/workflow-runs/{first['id']}/rerun").json()
+    run_worker_once(monkeypatch, test_settings)
+    result = db_client.get(f"/api/workflow-runs/{second['id']}").json()
+    assert result["status"] == "succeeded"
+    requests = db_client.get("/api/review-requests", params={"run_id": second["id"]}).json()
+    if only_on_failure:
+        assert requests == [] and result["decision"] is None
+    else:
+        (new,) = requests
+        assert new["id"] != request["id"] and new["evidence"]["succeeded"] == 2
+        assert result["decision"]["status"] == "waiting"
+    assert db_client.get(f"/api/workflow-runs/{first['id']}").json()["decision"]["status"] == "approved"
 
 
 def test_the_decision_filter_follows_each_runs_summary(tool, db_client, db_session, article):  # noqa: F811
@@ -131,7 +185,7 @@ def test_one_request_per_run_chain_step_and_subject_across_a_re_run(tool, db_ses
     first_run = coverage_run(db_session, article.id)
     first = tool(given, run=first_run)
     rerun = coverage_run(db_session, article.id, rerun_of=first_run)
-    from_rerun = tool({**given, "question": "A different wording"}, run=rerun)
+    from_rerun = tool(given, run=rerun)
     other_subject = tool({**given, "subject": "WS-2"}, run=rerun)
     other_step = tool(given, run=rerun, step="ask_again")
     new_run = tool(given, run=coverage_run(db_session, article.id))
@@ -143,6 +197,24 @@ def test_one_request_per_run_chain_step_and_subject_across_a_re_run(tool, db_ses
     assert (request.question, request.run_id, request.origin_run_id) == ("Escalate?", first_run, first_run)
     asked = db_session.scalars(select(ReviewRequestRun.run_id).where(ReviewRequestRun.review_request_id == first.review_id))
     assert sorted(asked) == [first_run, rerun]
+
+
+@pytest.mark.parametrize("change", [{"title": "New"}, {"question": "New?"}, {"evidence": {"a": 1, "b": 3}}])
+def test_changed_material_needs_a_new_decision(change, tool, db_client, db_session, article):
+    given = {"title": "Review", "question": "Escalate?", "evidence": {"a": 1, "b": 2}}
+    first = coverage_run(db_session, article.id)
+    original = tool(given, run=first)
+    assert db_client.post(f"/api/review-requests/{original.review_id}/decision", json={"decision": "approved"}).is_success
+    second = coverage_run(db_session, article.id, rerun_of=first)
+    revised = tool({**given, **change}, run=second)
+    assert revised.created and revised.status == "waiting"
+    assert db_client.get(f"/api/workflow-runs/{second}").json()["decision"]["status"] == "waiting"
+    assert db_client.get(f"/api/workflow-runs/{first}").json()["decision"]["status"] == "approved"
+    third = coverage_run(db_session, article.id, rerun_of=second)
+    same = {**given, **change}
+    same["evidence"] = dict(reversed(list(same["evidence"].items())))
+    repeated = tool(same, run=third)
+    assert repeated.review_id == revised.review_id
 
 
 def test_a_re_run_finds_a_decided_request_as_it_was_decided(tool, db_client, db_session, article):  # noqa: F811
